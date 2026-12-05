@@ -14,7 +14,6 @@ namespace ServerPerf
 {
     partial class MainWindow : Window
     {
-        const int LiveSlots = 300;   // samples kept for the live charts (10 min at 2 s)
 
         StatStream stream;
         string server;
@@ -31,7 +30,7 @@ namespace ServerPerf
         readonly Ellipse statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 1, 8, 0), Fill = Theme.Dim };
         readonly TextBlock statusText = Text("", 13, Theme.Dim);
         readonly WrapPanel alertPanel = new WrapPanel { Margin = new Thickness(14, 0, 14, 4) };
-        Button navLive, navHistory, navInst;
+        Button navLive, navHistory, navInst, navSettings;
 
         // pages
         readonly FlowPanel tiles = new FlowPanel { MinColumn = 250, MaxColumns = 4 };
@@ -209,8 +208,9 @@ namespace ServerPerf
             var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 2, 0) };
             navHistory = new Button { Content = "History", Margin = new Thickness(0, 0, 2, 0) };
-            navInst = new Button { Content = "Instances" };
-            foreach (var nb in new[] { navLive, navHistory, navInst })
+            navInst = new Button { Content = "Instances", Margin = new Thickness(0, 0, 2, 0) };
+            navSettings = new Button { Content = "Settings" };
+            foreach (var nb in new[] { navLive, navHistory, navInst, navSettings })
             {
                 nb.Padding = new Thickness(16, 4, 16, 5);
                 nb.FontSize = 13;
@@ -220,9 +220,11 @@ namespace ServerPerf
             navLive.Click += (s, e) => ShowPage(0);
             navHistory.Click += (s, e) => ShowPage(1);
             navInst.Click += (s, e) => ShowPage(2);
+            navSettings.Click += (s, e) => ShowPage(3);
             nav.Children.Add(navLive);
             nav.Children.Add(navHistory);
             nav.Children.Add(navInst);
+            nav.Children.Add(navSettings);
             MakeDraggable(header);
             var who = new StackPanel();
             who.Children.Add(hostText);
@@ -265,6 +267,7 @@ namespace ServerPerf
             pages.Children.Add(livePage);
             pages.Children.Add(historyPage);
             pages.Children.Add(BuildInstancesPage());
+            pages.Children.Add(BuildSettingsPage());
             root.Children.Add(pages);
             return WrapInChrome(root, nav);
         }
@@ -274,6 +277,9 @@ namespace ServerPerf
             livePage.Visibility = page == 0 ? Visibility.Visible : Visibility.Collapsed;
             historyPage.Visibility = page == 1 ? Visibility.Visible : Visibility.Collapsed;
             instPage.Visibility = page == 2 ? Visibility.Visible : Visibility.Collapsed;
+            settingsPage.Visibility = page == 3 ? Visibility.Visible : Visibility.Collapsed;
+            navSettings.Tag = page == 3 ? "on" : null;
+            if (page == 3) ShowSettings();
             navLive.Tag = page == 0 ? "on" : null;
             navHistory.Tag = page == 1 ? "on" : null;
             navInst.Tag = page == 2 ? "on" : null;
@@ -422,7 +428,7 @@ namespace ServerPerf
             var disks = Json.Arr(d, "disks").Where(k =>
             {
                 var m = Json.Str(k, "mount");
-                return m != "/boot/efi" && m != "/efi" && m != "/boot/firmware";
+                return m != "/boot/efi" && m != "/efi" && m != "/boot/firmware" && !DiskHidden(m);
             }).ToArray();
             var gpus = Json.Arr(d, "gpus");
             double? cp = Json.Num(cpu, "usage_percent");
@@ -563,7 +569,7 @@ namespace ServerPerf
                 var names = Names.Sensors(sensors.Select(s => Tuple.Create(Json.Str(s, "chip"), Json.Str(s, "label"))).ToList());
                 var order = Enumerable.Range(0, sensors.Length).OrderBy(i => names[i].StartsWith("CPU") ? 0 : 1).ThenBy(i => names[i]).ToList();
                 var ug = new UniformGrid { Columns = 2, Margin = new Thickness(0, 10, 0, 0) };
-                foreach (int i in order)
+                foreach (int i in order.Where(j => !SensorHidden(names[j])))
                 {
                     double? c = Json.Num(sensors[i], "celsius");
                     var cell = new DockPanel { Margin = new Thickness(0, 3, 16, 3) };
@@ -876,7 +882,7 @@ namespace ServerPerf
             bool hasPackage = tempKeys.Any(k => tnames[k] == "CPU package");
             if (!hasPackage) tlist.Add(T("CPU", "cpu_temp", Theme.Orange));
             int pi = 0;
-            foreach (var k in tempKeys.OrderBy(k => tnames[k].StartsWith("CPU") ? 0 : 1).ThenBy(k => tnames[k]))
+            foreach (var k in tempKeys.Where(k => !SensorHidden(tnames[k])).OrderBy(k => tnames[k].StartsWith("CPU") ? 0 : 1).ThenBy(k => tnames[k]))
             {
                 Color c = tnames[k] == "CPU package" ? Theme.Orange : SensorColors[pi++ % SensorColors.Length];
                 tlist.Add(T(tnames[k], k, c));
@@ -896,7 +902,7 @@ namespace ServerPerf
 
             // Storage: how full each filesystem is and how much that changed.
             var diskKeys = series.Keys.Where(k => k.StartsWith("disk:")).Select(k => k.Substring(5))
-                .Where(m => m != "/boot/efi" && m != "/efi" && m != "/boot/firmware").OrderBy(m => m).ToList();
+                .Where(m => m != "/boot/efi" && m != "/efi" && m != "/boot/firmware" && !DiskHidden(m)).OrderBy(m => m).ToList();
             if (diskKeys.Count > 0)
             {
                 StackPanel body;
@@ -970,11 +976,11 @@ namespace ServerPerf
             var menu = new WinForms.ContextMenuStrip();
             menu.Items.Add("Open ServerPerf", null, (s, e) => ShowFromTray());
             menu.Items.Add("Change server...", null, (s, e) => { if (AskServer()) Connect(); });
-            notifyItem = new WinForms.ToolStripMenuItem("Alert notifications") { Checked = true, CheckOnClick = true };
-            notifyItem.CheckedChanged += (s, e) => notifications = notifyItem.Checked;
+            notifyItem = new WinForms.ToolStripMenuItem("Alert notifications") { Checked = notifications, CheckOnClick = true };
+            notifyItem.CheckedChanged += (s, e) => SetNotifications(notifyItem.Checked);
             menu.Items.Add(notifyItem);
             startupItem = new WinForms.ToolStripMenuItem("Start with Windows") { Checked = StartsWithWindows, CheckOnClick = true };
-            startupItem.CheckedChanged += (s, e) => StartsWithWindows = startupItem.Checked;
+            startupItem.CheckedChanged += (s, e) => SetStartup(startupItem.Checked);
             menu.Items.Add(startupItem);
             menu.Items.Add(new WinForms.ToolStripSeparator());
             menu.Items.Add("Quit", null, (s, e) => ExitApp());
