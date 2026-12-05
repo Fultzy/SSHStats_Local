@@ -325,7 +325,11 @@ namespace ServerPerf
                 q.InsertRange(0, seed);
                 if (q.Count > LiveSlots) q.RemoveRange(0, q.Count - LiveSlots);
             }
-            if (lastSample != null) RenderLive(lastSample);
+            if (lastSample != null)
+            {
+                RenderLive(lastSample);
+                foreach (var c in cards.Children.OfType<Border>().Where(b => (b.Tag as string) == "grow").ToList()) MakeGrowable(c);
+            }
         }
 
         void SetStatus(bool ok, string text)
@@ -382,6 +386,7 @@ namespace ServerPerf
             UpdateAlerts(d, host);
             lastSample = d;
             RenderLive(d);
+            foreach (var c in cards.Children.OfType<Border>().Where(b => (b.Tag as string) == "grow").ToList()) MakeGrowable(c);
         }
 
         void RenderLive(Dictionary<string, object> d)
@@ -425,8 +430,8 @@ namespace ServerPerf
 
             // CPU
             var model = (Json.Str(cpu, "model") ?? "").Replace("(R)", "").Replace("(TM)", "").Replace(" CPU", "");
-            cards.Children.Add(TitledCard("Processor", Fmt.Pct(cp), Theme.PctColor(cp ?? 0), out body,
-                model + "  ·  " + Json.Str(cpu, "count") + " threads"));
+            cards.Children.Add(G(TitledCard("Processor", Fmt.Pct(cp), Theme.PctColor(cp ?? 0), out body,
+                model + "  ·  " + Json.Str(cpu, "count") + " threads")));
             body.Children.Add(Live(110, 20, PctF, L("CPU", "cpu", Theme.Accent)));
             body.Children.Add(Caption("last 10 minutes"));
             var cores = Json.Arr(cpu, "per_core_percent");
@@ -459,8 +464,8 @@ namespace ServerPerf
             // Memory
             double? sp = Json.Num(mem, "swap_used_percent");
             bool hasSwap = (Json.Num(mem, "swap_total_bytes") ?? 0) > 0;
-            cards.Children.Add(TitledCard("Memory", Fmt.Pct(mp), Theme.PctColor(mp ?? 0), out body,
-                Fmt.Bytes(Json.Num(mem, "total_bytes")) + " installed"));
+            cards.Children.Add(G(TitledCard("Memory", Fmt.Pct(mp), Theme.PctColor(mp ?? 0), out body,
+                Fmt.Bytes(Json.Num(mem, "total_bytes")) + " installed")));
             body.Children.Add(Live(110, 20, PctF, L("Memory", "mem", Theme.Purple), L("Swap", "swap", Theme.Pink)));
             var legend = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
             legend.Children.Add(Dot(Theme.Purple, "Memory"));
@@ -524,7 +529,7 @@ namespace ServerPerf
             var sensors = Json.Arr(temps, "sensors");
             if (sensors.Length > 0)
             {
-                cards.Children.Add(TitledCard("Temperatures", Fmt.Temp(ct), Theme.TempColor(ct ?? 0), out body, "CPU package and every other sensor"));
+                cards.Children.Add(G(TitledCard("Temperatures", Fmt.Temp(ct), Theme.TempColor(ct ?? 0), out body, "CPU package and every other sensor")));
                 body.Children.Add(Live(70, 50, DegF, L("CPU", "cpu_temp", Theme.Orange)));
                 var names = Names.Sensors(sensors.Select(s => Tuple.Create(Json.Str(s, "chip"), Json.Str(s, "label"))).ToList());
                 var order = Enumerable.Range(0, sensors.Length).OrderBy(i => names[i].StartsWith("CPU") ? 0 : 1).ThenBy(i => names[i]).ToList();
@@ -546,6 +551,47 @@ namespace ServerPerf
                 }
                 body.Children.Add(ug);
             }
+        }
+
+        /// <summary>Mark a card whose first chart may grow to even out the columns.</summary>
+        static Border G(Border b) { b.Tag = "grow"; return b; }
+
+        /// <summary>
+        /// Turn a marked card's stack into a grid whose first chart takes any
+        /// extra height the layout gives the card.
+        /// </summary>
+        static void MakeGrowable(Border card)
+        {
+            var panel = card.Child as StackPanel;
+            if (panel == null || panel.Children.Count != 2) return;
+            var head = panel.Children[0];
+            var body = panel.Children[1] as StackPanel;
+            if (body == null) return;
+            var items = body.Children.Cast<UIElement>().ToList();
+            panel.Children.Clear();
+            body.Children.Clear();
+            var g = new Grid();
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.Children.Add(head);
+            bool grown = false;
+            foreach (var it in items)
+            {
+                var chart = it as Chart;
+                bool star = !grown && chart != null;
+                g.RowDefinitions.Add(new RowDefinition { Height = star ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+                if (star)
+                {
+                    chart.MinHeight = chart.Height;
+                    chart.MaxHeight = chart.Height + 220;
+                    chart.Height = double.NaN;
+                    chart.VerticalAlignment = VerticalAlignment.Stretch;
+                    grown = true;
+                }
+                Grid.SetRow(it, g.RowDefinitions.Count - 1);
+                g.Children.Add(it);
+            }
+            card.Child = g;
+            FlowPanel.SetGrow(card, true);
         }
 
         static string TempWord(double c)
@@ -572,7 +618,7 @@ namespace ServerPerf
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition());
-            double ring = value == null ? double.NaN : chartKey == "cpu_temp" ? (value.Value - 20) / 80 * 100 : value.Value;
+            double ring = value == null ? double.NaN : value.Value;   // temperatures read as 0..100 degrees
             var gauge = new Gauge(84) { Value = ring, Big = big, Color = color };
             g.Children.Add(gauge);
             var right = new StackPanel { Margin = new Thickness(12, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -594,7 +640,7 @@ namespace ServerPerf
         Border RateCard(string title, string k1, string n1, Color c1, string k2, string n2, Color c2, string note)
         {
             StackPanel body;
-            var card = TitledCard(title, null, c1, out body, note);
+            var card = G(TitledCard(title, null, c1, out body, note));
             body.Children.Add(Live(90, 1024, RateF, L(n1, k1, c1), L(n2, k2, c2)));
             var v1 = LiveValues(k1); var v2 = LiveValues(k2);
             Func<double[], double?> now = v => v.Length > 0 && !double.IsNaN(v[v.Length - 1]) ? (double?)v[v.Length - 1] : null;
@@ -756,6 +802,7 @@ namespace ServerPerf
                 StackPanel body;
                 var card = TitledCard(title, null, Theme.Green, out body);
                 var chart = new Chart(170) { Min = min, Max = max, Axes = true, Times = times, TimeFormat = tf, Format = f };
+                if (max <= min && f == pct) chart.MinRange = 20;   // scale to the data, but show at least 0-20%
                 chart.Set(list.Select(t => new Series(t.Item1, vals(t.Item2), t.Item3)).ToArray());
                 body.Children.Add(chart);
                 // legend with min / avg / max
@@ -806,7 +853,7 @@ namespace ServerPerf
                 tlist.Add(T(tnames[k], k, c));
             }
             chartCard("Temperatures", tlist, 20, 100, deg);
-            chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 100, pct);
+            chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 0, pct);
             chartCard("Load average (1 min)", new List<Tuple<string, string, Color>> { T("Load", "load", Theme.Yellow) }, 0, 0, num);
             chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
             chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
