@@ -55,7 +55,10 @@ serverperf                       # the default server saved by install.ps1
 serverperf you@server
 serverperf you@server -Interval 1
 serverperf you@server -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
+serverperf -HideMounts /boot/efi,/mnt/scratch   # disks to leave out (default: EFI partitions)
 ```
+
+Bars stretch to the window width, and the per-core CPU view is a grid sized to fit.
 
 The screen redraws every interval (default 2 s). Colors: green below 70%,
 yellow from 70%, red from 90%. If the connection drops it reconnects every 5 s.
