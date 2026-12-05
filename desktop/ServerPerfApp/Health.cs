@@ -53,55 +53,29 @@ namespace ServerPerf
                 if ((Json.Num(c, "ok") ?? 0) > 0)
                     body.Children.Add(HealthRow(Json.Num(c, "ok"), "Controller", Json.Str(c, "status"), ""));
             }
+            // Each volume with the drives in it, then any drives outside a volume.
+            var placed = new HashSet<object>();
             foreach (var v in vols)
             {
                 string name = Json.Str(v, "name");
                 if (string.IsNullOrEmpty(name)) name = "Volume " + Json.Str(v, "id");
-                body.Children.Add(HealthRow(Json.Num(v, "ok"), name, Json.Str(v, "state"),
-                    Json.Str(v, "raid") + "  ·  " + Json.Str(v, "size")));
+                var row = HealthRow(Json.Num(v, "ok"), name, Json.Str(v, "state"),
+                    Json.Str(v, "raid") + "  ·  " + Json.Str(v, "size"));
+                row.Margin = new Thickness(0, body.Children.Count > 0 ? 10 : 0, 0, 2);
+                body.Children.Add(row);
+                string id = Json.Str(v, "id") ?? "";
+                string dg = id.Substring(id.LastIndexOf(' ') + 1).Split('/')[0];
+                var members = drives.Where(d => Json.Str(d, "group") == dg && Json.Str(d, "controller") == Json.Str(v, "controller")).ToArray();
+                if (members.Length > 0) body.Children.Add(DriveGrid(members, 18));
+                foreach (var d in members) placed.Add(d);
             }
-
-            // drives
-            if (drives.Length > 0)
+            var rest = drives.Where(d => !placed.Contains(d)).ToArray();
+            if (rest.Length > 0)
             {
-                var head = Text("DRIVES", 11, Theme.Dim, FontWeights.SemiBold);
+                var head = Text(vols.Length > 0 ? "OTHER DRIVES" : "DRIVES", 11, Theme.Dim, FontWeights.SemiBold);
                 head.Margin = new Thickness(0, vols.Length > 0 ? 12 : 0, 0, 4);
                 body.Children.Add(head);
-                var ug = new UniformGrid { Columns = drives.Length > 3 ? 2 : 1 };
-                foreach (var d in drives)
-                {
-                    double? ok = Json.Num(d, "ok");
-                    var problems = Json.Arr(d, "problems").OfType<string>().ToArray();
-                    var cell = new DockPanel { Margin = new Thickness(0, 3, 16, 3), Background = Brushes.Transparent };
-                    cell.Children.Add(SevDot(ok));
-                    DockPanel.SetDock(cell.Children[0], Dock.Left);
-                    double? t = Json.Num(d, "temp_c");
-                    var tt = Text(t == null ? "" : Fmt.Temp(t), 13, t >= 50 ? Theme.B(Theme.Yellow) : Theme.Title);
-                    tt.Width = 44; tt.TextAlignment = TextAlignment.Right;
-                    DockPanel.SetDock(tt, Dock.Right);
-                    cell.Children.Add(tt);
-                    var slot = Text(Json.Str(d, "slot"), 13, Theme.Text, FontWeights.SemiBold);
-                    slot.Width = 58;
-                    DockPanel.SetDock(slot, Dock.Left);
-                    cell.Children.Add(slot);
-                    string state = Json.Str(d, "state");
-                    string line = (ok ?? 0) >= 1 ? (problems.Length > 0 && ok < 2 ? problems[0] : state) : Json.Str(d, "model");
-                    cell.Children.Add(Text(line, 13, (ok ?? 0) >= 1 ? Theme.B(SevColor(ok)) : Theme.Dim));
-                    var tip = new List<string>
-                    {
-                        Json.Str(d, "model") + "  " + (Json.Str(d, "size") ?? Fmt.Bytes(Json.Num(d, "size_bytes"))),
-                        "State: " + state + (Json.Str(d, "media") != null ? "  ·  " + Json.Str(d, "media") : ""),
-                    };
-                    if (Json.Str(d, "serial") != null) tip.Add("Serial: " + Json.Str(d, "serial"));
-                    if (Json.Num(d, "media_errors") != null) tip.Add("Media errors: " + Fmt.Num(Json.Num(d, "media_errors"), "0") + ",  other errors: " + Fmt.Num(Json.Num(d, "other_errors"), "0"));
-                    if (Json.Num(d, "reallocated") != null) tip.Add("Reallocated sectors: " + Fmt.Num(Json.Num(d, "reallocated"), "0") + ",  pending: " + Fmt.Num(Json.Num(d, "pending"), "0"));
-                    if (Json.Num(d, "power_on_hours") != null) tip.Add("Powered on: " + Fmt.Num(Json.Num(d, "power_on_hours") / 24 / 365.25, "0.0") + " years");
-                    if (Json.Get(d, "smart_passed") is bool) tip.Add("SMART: " + ((bool)Json.Get(d, "smart_passed") ? "passed" : "FAILING"));
-                    foreach (var p in problems) tip.Add("! " + p);
-                    cell.ToolTip = string.Join("\n", tip);
-                    ug.Children.Add(cell);
-                }
-                body.Children.Add(ug);
+                body.Children.Add(DriveGrid(rest, 0));
             }
             foreach (var e in Json.Arr(h, "errors").OfType<string>())
             {
@@ -118,6 +92,47 @@ namespace ServerPerf
                 body.Children.Add(t);
             }
             return card;
+        }
+
+        static UniformGrid DriveGrid(object[] drives, double indent)
+        {
+            var ug = new UniformGrid { Columns = drives.Length > 2 ? 2 : 1, Margin = new Thickness(indent, 0, 0, 0) };
+            foreach (var d in drives) ug.Children.Add(DriveCell(d));
+            return ug;
+        }
+
+        static DockPanel DriveCell(object d)
+        {
+            double? ok = Json.Num(d, "ok");
+            var problems = Json.Arr(d, "problems").OfType<string>().ToArray();
+            var cell = new DockPanel { Margin = new Thickness(0, 3, 16, 3), Background = Brushes.Transparent };
+            cell.Children.Add(SevDot(ok));
+            DockPanel.SetDock(cell.Children[0], Dock.Left);
+            double? t = Json.Num(d, "temp_c");
+            var tt = Text(t == null ? "" : Fmt.Temp(t), 13, t >= 50 ? Theme.B(Theme.Yellow) : Theme.Title);
+            tt.Width = 44; tt.TextAlignment = TextAlignment.Right;
+            DockPanel.SetDock(tt, Dock.Right);
+            cell.Children.Add(tt);
+            var slot = Text(Json.Str(d, "slot"), 13, Theme.Text, FontWeights.SemiBold);
+            slot.Width = 58;
+            DockPanel.SetDock(slot, Dock.Left);
+            cell.Children.Add(slot);
+            string state = Json.Str(d, "state");
+            string line = (ok ?? 0) >= 1 ? (problems.Length > 0 && ok < 2 ? problems[0] : state) : Json.Str(d, "model");
+            cell.Children.Add(Text(line, 13, (ok ?? 0) >= 1 ? Theme.B(SevColor(ok)) : Theme.Dim));
+            var tip = new List<string>
+            {
+                Json.Str(d, "model") + "  " + (Json.Str(d, "size") ?? Fmt.Bytes(Json.Num(d, "size_bytes"))),
+                "State: " + state + (Json.Str(d, "media") != null ? "  ·  " + Json.Str(d, "media") : ""),
+            };
+            if (Json.Str(d, "serial") != null) tip.Add("Serial: " + Json.Str(d, "serial"));
+            if (Json.Num(d, "media_errors") != null) tip.Add("Media errors: " + Fmt.Num(Json.Num(d, "media_errors"), "0") + ",  other errors: " + Fmt.Num(Json.Num(d, "other_errors"), "0"));
+            if (Json.Num(d, "reallocated") != null) tip.Add("Reallocated sectors: " + Fmt.Num(Json.Num(d, "reallocated"), "0") + ",  pending: " + Fmt.Num(Json.Num(d, "pending"), "0"));
+            if (Json.Num(d, "power_on_hours") != null) tip.Add("Powered on: " + Fmt.Num(Json.Num(d, "power_on_hours") / 24 / 365.25, "0.0") + " years");
+            if (Json.Get(d, "smart_passed") is bool) tip.Add("SMART: " + ((bool)Json.Get(d, "smart_passed") ? "passed" : "FAILING"));
+            foreach (var p in problems) tip.Add("! " + p);
+            cell.ToolTip = string.Join("\n", tip);
+            return cell;
         }
 
         static DockPanel HealthRow(double? ok, string name, string state, string detail)
