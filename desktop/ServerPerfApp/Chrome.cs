@@ -68,8 +68,8 @@ namespace ServerPerf
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 0, 0),
             });
             TextOptions.SetTextFormattingMode(left, TextFormattingMode.Display);
-            left.Children.Add(titleHost);
-            titleHost.Margin = new Thickness(10, 1, 0, 0);
+            left.Children.Add(BuildServerButton());
+            titleHost.Margin = new Thickness(0, 1, 0, 0);
             bar.Children.Add(left);
 
             // Middle: Overview / History as a segmented switch

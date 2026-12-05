@@ -207,6 +207,10 @@ part of Windows 10 and 11. It uses the same server as the console view
   and disk I/O, and temperatures, with charts of the last 10 minutes.
 - **History** tab: charts for the last 1h, 6h, 24h, 7d, 30d or 1y from the recorder,
   with min, average and max, and the alerts logged in that period.
+- **Several servers**: click the server name in the title bar to switch, add or
+  remove servers (kept in `server.txt`, one per line; the first is also the
+  console's default). The others are watched in the background: their alerts
+  pop up, show under the title (click one to switch) and colour the tray icon.
 - **Settings** tab: alert limits (saved on the server in `alerts.json`, so the
   console and recorder use them too), the refresh rate, and which disks and
   temperature sensors the app shows (saved on this PC in `app-settings.json`).

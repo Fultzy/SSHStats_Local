@@ -13,18 +13,49 @@ namespace ServerPerf
 
         static string ServerFile { get { return Path.Combine(Dir, "server.txt"); } }
 
-        public static string Server
+        /// <summary>Every server, one per line; the first is the one shown (and the console's default).</summary>
+        public static System.Collections.Generic.List<string> Servers
         {
             get
             {
-                try { return File.Exists(ServerFile) ? File.ReadAllLines(ServerFile)[0].Trim() : null; }
-                catch (Exception) { return null; }
+                var list = new System.Collections.Generic.List<string>();
+                try
+                {
+                    if (File.Exists(ServerFile))
+                        foreach (var l in File.ReadAllLines(ServerFile))
+                        {
+                            string t = l.Trim();
+                            if (t.Length > 0 && !t.StartsWith("#") && !list.Contains(t)) list.Add(t);
+                        }
+                }
+                catch (Exception) { }
+                return list;
             }
             set
             {
                 Directory.CreateDirectory(Dir);
-                File.WriteAllText(ServerFile, value.Trim() + "\r\n");
+                File.WriteAllText(ServerFile, string.Join("\r\n", value) + "\r\n");
             }
+        }
+
+        /// <summary>The current server. Setting it moves it to the front, adding it if new.</summary>
+        public static string Server
+        {
+            get { var l = Servers; return l.Count > 0 ? l[0] : null; }
+            set
+            {
+                var l = Servers;
+                l.Remove(value.Trim());
+                l.Insert(0, value.Trim());
+                Servers = l;
+            }
+        }
+
+        public static void RemoveServer(string s)
+        {
+            var l = Servers;
+            l.Remove(s);
+            Servers = l;
         }
 
         public static int Port = 22;

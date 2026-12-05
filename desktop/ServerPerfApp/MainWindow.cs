@@ -91,6 +91,7 @@ namespace ServerPerf
                 server = Config.Server;
                 if (string.IsNullOrEmpty(server) && !AskServer()) { ExitApp(); return; }
                 Connect();
+                SyncWatches();
             }));
         }
 
@@ -237,6 +238,8 @@ namespace ServerPerf
             root.Children.Add(header);
             DockPanel.SetDock(alertPanel, Dock.Top);
             root.Children.Add(alertPanel);
+            DockPanel.SetDock(otherAlertPanel, Dock.Top);
+            root.Children.Add(otherAlertPanel);
 
             var liveStack = new StackPanel { Margin = new Thickness(14, 0, 14, 14) };
             liveStack.Children.Add(tiles);
@@ -308,6 +311,7 @@ namespace ServerPerf
             historyLoaded = false;
             instHistoryAt = DateTime.MinValue;
             hostText.Text = server;
+            titleHost.Text = server + "  \u25BE";
             SetStatus(false, "Connecting to " + server + " ...");
             stream = new StatStream(server);
             stream.Line += line => Dispatcher.BeginInvoke(new Action(() => OnSample(line)));
@@ -406,7 +410,7 @@ namespace ServerPerf
             string host = Json.Str(d, "host") ?? server;
             hostText.Text = host;
             Title = "ServerPerf - " + host;
-            titleHost.Text = "\u00b7   " + host;
+            titleHost.Text = host + "  \u25BE";
             var up = TimeSpan.FromSeconds(Json.Num(d, "uptime_seconds") ?? 0);
             string upText = up.Days > 0 ? string.Format("{0}d {1}h", up.Days, up.Hours) : string.Format("{0}h {1:00}m", up.Hours, up.Minutes);
             SetStatus(true, string.Format("Live  ·  {0}  ·  up {1}  ·  updated {2:HH:mm:ss}",
@@ -975,7 +979,12 @@ namespace ServerPerf
         {
             var menu = new WinForms.ContextMenuStrip();
             menu.Items.Add("Open ServerPerf", null, (s, e) => ShowFromTray());
-            menu.Items.Add("Change server...", null, (s, e) => { if (AskServer()) Connect(); });
+            menu.Items.Add("Add a server...", null, (s, e) =>
+            {
+                ShowFromTray();
+                var n = AskServerName("", "Add a server (user@host). SSH key login must already work.");
+                if (n != null) SwitchServer(n);
+            });
             notifyItem = new WinForms.ToolStripMenuItem("Alert notifications") { Checked = notifications, CheckOnClick = true };
             notifyItem.CheckedChanged += (s, e) => SetNotifications(notifyItem.Checked);
             menu.Items.Add(notifyItem);
@@ -992,7 +1001,16 @@ namespace ServerPerf
         }
 
         string trayState;
+
+        /// <summary>State of the server on screen; the tray shows the worst of all servers.</summary>
         void SetTrayState(string state, string tip)
+        {
+            activeState = state;
+            activeTip = tip;
+            UpdateTray();
+        }
+
+        void ApplyTrayState(string state, string tip)
         {
             tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             if (state == trayState) return;
@@ -1039,6 +1057,7 @@ namespace ServerPerf
             exiting = true;
             SavePlacement();
             if (stream != null) stream.Stop();
+            foreach (var w in watches.Values) w.Stream.Stop();
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             Application.Current.Shutdown();
         }
@@ -1065,6 +1084,15 @@ namespace ServerPerf
         // ------------------------------------------------------------ server prompt
         bool AskServer()
         {
+            var n = AskServerName(server ?? "", "Server to watch (user@host). SSH key login must already work.");
+            if (n == null) return false;
+            server = n;
+            try { Config.Server = server; } catch (Exception) { }
+            return true;
+        }
+
+        string AskServerName(string initial, string prompt)
+        {
             var dlg = new Window
             {
                 Title = "ServerPerf - server", Width = 420, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
@@ -1072,21 +1100,16 @@ namespace ServerPerf
             };
             if (IsVisible) { dlg.Owner = this; dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
             var p = new StackPanel { Margin = new Thickness(14) };
-            p.Children.Add(Text("Server to watch (user@host). SSH key login must already work.", 12, Theme.Text));
-            var box = new TextBox { Text = server ?? "", Margin = new Thickness(0, 8, 0, 8), Padding = new Thickness(4) };
+            p.Children.Add(Text(prompt, 12, Theme.Text));
+            var box = new TextBox { Text = initial, Margin = new Thickness(0, 8, 0, 8), Padding = new Thickness(4) };
             p.Children.Add(box);
             var ok = new Button { Content = "OK", Width = 80, IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
             ok.Click += (s, e) => { dlg.DialogResult = true; };
             p.Children.Add(ok);
             dlg.Content = p;
             dlg.Loaded += (s, e) => { box.Focus(); box.SelectAll(); };
-            if (dlg.ShowDialog() == true && box.Text.Trim().Length > 0)
-            {
-                server = box.Text.Trim();
-                try { Config.Server = server; } catch (Exception) { }
-                return true;
-            }
-            return false;
+            if (dlg.ShowDialog() == true && box.Text.Trim().Length > 0) return box.Text.Trim();
+            return null;
         }
     }
 }

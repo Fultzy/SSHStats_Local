@@ -34,7 +34,11 @@ foreach ($f in 'serverperf.ps1', 'serverperf.cmd') {
 Invoke-WebRequest -UseBasicParsing "$base/server/serverstat.py" -OutFile (Join-Path $Dir 'serverstat.py')
 
 if ($Server) {
-    Set-Content -Path (Join-Path $Dir 'server.txt') -Value $Server -Encoding ASCII
+    # Keep any other servers the desktop app added; this one goes first (the default).
+    $sf = Join-Path $Dir 'server.txt'
+    $others = @()
+    if (Test-Path $sf) { $others = @(Get-Content $sf | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne $Server }) }
+    Set-Content -Path $sf -Value (@($Server) + $others) -Encoding ASCII
     Write-Host "Default server: $Server"
 }
 
