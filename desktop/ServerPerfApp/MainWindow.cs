@@ -12,7 +12,7 @@ using WinForms = System.Windows.Forms;
 
 namespace ServerPerf
 {
-    class MainWindow : Window
+    partial class MainWindow : Window
     {
         const int LiveSlots = 300;   // samples kept for the live charts (10 min at 2 s)
 
@@ -202,16 +202,22 @@ namespace ServerPerf
         {
             var root = new DockPanel();
 
-            var header = new DockPanel { Margin = new Thickness(22, 16, 22, 8) };
+            var header = new DockPanel { Margin = new Thickness(22, 14, 22, 8), Background = Brushes.Transparent };
             var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 8, 0) };
+            navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 2, 0) };
             navHistory = new Button { Content = "History" };
+            foreach (var nb in new[] { navLive, navHistory })
+            {
+                nb.Padding = new Thickness(16, 4, 16, 5);
+                nb.FontSize = 13;
+                nb.BorderThickness = new Thickness(0);
+                nb.MinWidth = 92;
+            }
             navLive.Click += (s, e) => ShowPage(false);
             navHistory.Click += (s, e) => ShowPage(true);
             nav.Children.Add(navLive);
             nav.Children.Add(navHistory);
-            DockPanel.SetDock(nav, Dock.Right);
-            header.Children.Add(nav);
+            MakeDraggable(header);
             var who = new StackPanel();
             who.Children.Add(hostText);
             var status = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(1, 2, 0, 0) };
@@ -253,7 +259,7 @@ namespace ServerPerf
             pages.Children.Add(livePage);
             pages.Children.Add(historyPage);
             root.Children.Add(pages);
-            return root;
+            return WrapInChrome(root, nav);
         }
 
         void ShowPage(bool history)
@@ -378,6 +384,7 @@ namespace ServerPerf
             string host = Json.Str(d, "host") ?? server;
             hostText.Text = host;
             Title = "ServerPerf - " + host;
+            titleHost.Text = "\u00b7   " + host;
             var up = TimeSpan.FromSeconds(Json.Num(d, "uptime_seconds") ?? 0);
             string upText = up.Days > 0 ? string.Format("{0}d {1}h", up.Days, up.Hours) : string.Format("{0}h {1:00}m", up.Hours, up.Minutes);
             SetStatus(true, string.Format("Live  ·  {0}  ·  up {1}  ·  updated {2:HH:mm:ss}",
@@ -960,6 +967,7 @@ namespace ServerPerf
             tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             if (state == trayState) return;
             trayState = state;
+            SetChromeState(state);
             var c = state == "crit" ? Theme.Red : state == "warn" ? Theme.Yellow : state == "ok" ? Theme.Green : Color.FromRgb(0x90, 0x90, 0x90);
             using (var bmp = new System.Drawing.Bitmap(32, 32))
             {
