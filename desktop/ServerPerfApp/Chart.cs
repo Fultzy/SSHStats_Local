@@ -169,8 +169,8 @@ namespace ServerPerf
             var v = s.Values;
             var line = new Pen(Theme.B(s.Color), 1.6) { LineJoin = PenLineJoin.Round };
             line.Freeze();
-            var fillBrush = new LinearGradientBrush(Color.FromArgb(90, s.Color.R, s.Color.G, s.Color.B),
-                                                    Color.FromArgb(10, s.Color.R, s.Color.G, s.Color.B), 90);
+            var fillBrush = new LinearGradientBrush(Color.FromArgb(55, s.Color.R, s.Color.G, s.Color.B),
+                                                    Color.FromArgb(4, s.Color.R, s.Color.G, s.Color.B), 90);
             fillBrush.Freeze();
             int i = 0;
             while (i < v.Length)

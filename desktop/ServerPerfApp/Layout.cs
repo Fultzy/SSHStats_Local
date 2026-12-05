@@ -22,6 +22,13 @@ namespace ServerPerf
         public static void SetWide(UIElement e, bool v) { e.SetValue(WideProperty, v); }
         public static bool GetWide(UIElement e) { return (bool)e.GetValue(WideProperty); }
 
+        // A card that can be stretched taller to even out the bottom of the columns.
+        public static readonly DependencyProperty GrowProperty =
+            DependencyProperty.RegisterAttached("Grow", typeof(bool), typeof(FlowPanel),
+                new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsParentMeasure));
+        public static void SetGrow(UIElement e, bool v) { e.SetValue(GrowProperty, v); }
+        public static bool GetGrow(UIElement e) { return (bool)e.GetValue(GrowProperty); }
+
         public int Columns { get; private set; }
         readonly List<Rect> slots = new List<Rect>();
 
@@ -37,28 +44,102 @@ namespace ServerPerf
             int cols = ColumnsFor(width);
             Columns = cols;
             double cw = width / cols;
-            var heights = new double[cols];
             slots.Clear();
-            foreach (UIElement child in InternalChildren)
+            var kids = new List<UIElement>();
+            foreach (UIElement child in InternalChildren) kids.Add(child);
+            var rects = new Rect[kids.Count];
+            double top = 0;
+            int i = 0;
+            while (i < kids.Count)
             {
-                if (GetWide(child))
+                if (GetWide(kids[i]))
                 {
-                    double top = 0;
-                    foreach (var hh in heights) top = Math.Max(top, hh);
-                    child.Measure(new Size(width, double.PositiveInfinity));
-                    slots.Add(new Rect(0, top, width, child.DesiredSize.Height));
-                    for (int i = 0; i < cols; i++) heights[i] = top + child.DesiredSize.Height;
+                    kids[i].Measure(new Size(width, double.PositiveInfinity));
+                    rects[i] = new Rect(0, top, width, kids[i].DesiredSize.Height);
+                    top += kids[i].DesiredSize.Height;
+                    i++;
                     continue;
                 }
-                int c = 0;
-                for (int i = 1; i < cols; i++) if (heights[i] < heights[c] - 1) c = i;
-                child.Measure(new Size(cw, double.PositiveInfinity));
-                slots.Add(new Rect(c * cw, heights[c], cw, child.DesiredSize.Height));
-                heights[c] += child.DesiredSize.Height;
+                // A run of normal cards up to the next wide one.
+                int j = i;
+                while (j < kids.Count && !GetWide(kids[j])) j++;
+                var h = new double[j - i];
+                for (int k = i; k < j; k++)
+                {
+                    kids[k].Measure(new Size(cw, double.PositiveInfinity));
+                    h[k - i] = kids[k].DesiredSize.Height;
+                }
+                var col = Assign(h, cols);
+                var sum = new double[cols];
+                for (int k = 0; k < h.Length; k++) sum[col[k]] += h[k];
+                double tallest = 0;
+                foreach (var v in sum) tallest = Math.Max(tallest, v);
+                // Share each short column's leftover height among its growable cards.
+                if (cols > 1)
+                {
+                    for (int c = 0; c < cols; c++)
+                    {
+                        var growers = new List<int>();
+                        for (int k = 0; k < h.Length; k++) if (col[k] == c && GetGrow(kids[i + k])) growers.Add(k);
+                        if (growers.Count == 0) continue;
+                        double extra = (tallest - sum[c]) / growers.Count;
+                        foreach (var k in growers) h[k] += Math.Min(extra, 220);
+                    }
+                }
+                var y = new double[cols];
+                for (int k = 0; k < h.Length; k++)
+                {
+                    rects[i + k] = new Rect(col[k] * cw, top + y[col[k]], cw, h[k]);
+                    y[col[k]] += h[k];
+                }
+                top += tallest;
+                i = j;
             }
-            double max = 0;
-            foreach (var hh in heights) max = Math.Max(max, hh);
-            return new Size(width, max);
+            slots.AddRange(rects);
+            return new Size(width, top);
+        }
+
+        /// <summary>
+        /// Pick a column for each card so the tallest column is as short as
+        /// possible. Cards keep their order inside a column, and the first row
+        /// stays in order (card 0 left, card 1 next, ...). Small counts are
+        /// searched exhaustively; larger ones fall back to shortest-column-first.
+        /// </summary>
+        static int[] Assign(double[] h, int cols)
+        {
+            int n = h.Length;
+            var best = new int[n];
+            var greedy = new double[cols];
+            for (int k = 0; k < n; k++)
+            {
+                int c = k < cols ? k : 0;
+                if (k >= cols) for (int q = 1; q < cols; q++) if (greedy[q] < greedy[c] - 1) c = q;
+                best[k] = c;
+                greedy[c] += h[k];
+            }
+            if (cols == 1 || n <= cols || n > 11) return best;
+            double bestMax = 0;
+            foreach (var v in greedy) bestMax = Math.Max(bestMax, v);
+            var cur = new int[n];
+            var heights = new double[cols];
+            for (int k = 0; k < cols; k++) { cur[k] = k; heights[k] = h[k]; }
+            Action<int> search = null;
+            search = k =>
+            {
+                double m = 0;
+                foreach (var v in heights) m = Math.Max(m, v);
+                if (m >= bestMax - 0.5) return;   // can't beat the best so far
+                if (k == n) { bestMax = m; Array.Copy(cur, best, n); return; }
+                for (int c = 0; c < cols; c++)
+                {
+                    cur[k] = c;
+                    heights[c] += h[k];
+                    search(k + 1);
+                    heights[c] -= h[k];
+                }
+            };
+            search(cols);
+            return best;
         }
 
         protected override Size ArrangeOverride(Size final)
