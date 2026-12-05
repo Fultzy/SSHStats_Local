@@ -1,0 +1,19 @@
+# Roadmap
+
+Done so far: live console view, history recorder, alerts with Windows pop-ups,
+desktop app (Overview, History, Instances tabs), VMs and containers, PERC RAID
+and SMART disk health, and remembered window size and position.
+
+Next, in this order. Each item is one pull request and gets ticked here when it lands.
+
+- [ ] **1. Settings page in the app.** Change alert limits, the refresh rate,
+      and which disks and sensors are hidden from the app, instead of editing
+      `alerts.json` on the server.
+- [ ] **2. Start with Windows, to the tray.** The app starts at login, quietly in
+      the tray, and keeps watching for alerts.
+- [ ] **3. Multiple servers.** Add more than one server and switch between them
+      from the title bar. Alerts come from all of them.
+- [ ] **4. Services and updates.** Failed systemd services, and pending Ubuntu
+      and security updates (plus "restart required"), with alerts.
+- [ ] **5. Fans and power (IPMI).** The T330's fan speeds, power draw and
+      iDRAC sensors through `ipmitool`, charted and alerted on.
