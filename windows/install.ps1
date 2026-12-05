@@ -15,7 +15,9 @@ param(
     [string]$Server,
     [string]$Dir = (Join-Path $HOME 'serverperf'),
     [string]$Branch = 'main',
-    [string]$Repo = 'Fultzy/SSHStats_Local'
+    [string]$Repo = 'Fultzy/SSHStats_Local',
+    # Skip the desktop app (ServerPerfApp.exe) and only install the console view.
+    [switch]$NoApp
 )
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -47,6 +49,29 @@ $parts = @($userPath -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $Di
 if ($parts -notcontains $bin) { $parts += $bin; Write-Host "Added $bin to your PATH." }
 [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
 $env:Path = ((@($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $Dir.TrimEnd('\') -and $_ -ne $bin }) + $bin) -join ';')
+
+# Desktop app: the .exe GitHub builds for this branch, plus a Start menu shortcut.
+if (-not $NoApp) {
+    $tag = 'app-' + ($Branch -replace '/', '-')
+    $exe = Join-Path $Dir 'ServerPerfApp.exe'
+    try {
+        Get-Process ServerPerfApp -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+        Write-Host 'Downloading ServerPerfApp.exe'
+        Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/releases/download/$tag/ServerPerfApp.exe" -OutFile $exe
+        Unblock-File $exe -ErrorAction SilentlyContinue
+        $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'ServerPerf.lnk'
+        $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+        $sh.TargetPath = $exe
+        $sh.WorkingDirectory = $Dir
+        $sh.Description = 'ServerPerf desktop app'
+        $sh.Save()
+        Write-Host 'Desktop app installed: search "ServerPerf" in the Start menu.'
+        Start-Process $exe
+    } catch {
+        Write-Host "Desktop app not installed: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "(Is there a build for '$Branch' yet? See the repository's Releases page.)" -ForegroundColor DarkGray
+    }
+}
 
 Write-Host ''
 Write-Host 'Done. Type  serverperf  to start the live view.' -ForegroundColor Green

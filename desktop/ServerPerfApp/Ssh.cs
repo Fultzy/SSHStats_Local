@@ -1,0 +1,130 @@
+using System;
+using System.Diagnostics;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ServerPerf
+{
+    /// <summary>Runs serverstat.py on the server through the Windows OpenSSH client.</summary>
+    static class Ssh
+    {
+        public static ProcessStartInfo Start(string server, string remoteCmd)
+        {
+            var args = new StringBuilder();
+            args.Append("-T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 ");
+            args.Append("-p ").Append(Config.Port).Append(' ');
+            args.Append(Quote(server)).Append(' ').Append(Quote(remoteCmd));
+            return new ProcessStartInfo(Config.SshPath, args.ToString())
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+        }
+
+        static string Quote(string s)
+        {
+            return "\"" + s.Replace("\"", "\\\"") + "\"";
+        }
+
+        /// <summary>Run a command and return its output (the last line starting with '{').</summary>
+        public static Task<string> RunJson(string server, string remoteCmd)
+        {
+            return Task.Run(() =>
+            {
+                using (var p = Process.Start(Start(server, remoteCmd)))
+                {
+                    p.StandardInput.Close();
+                    var err = p.StandardError.ReadToEndAsync();
+                    string line, json = null;
+                    while ((line = p.StandardOutput.ReadLine()) != null)
+                        if (line.StartsWith("{")) json = line;
+                    p.WaitForExit();
+                    if (json == null)
+                        throw new Exception(Clean(err.Result, p.ExitCode));
+                    return json;
+                }
+            });
+        }
+
+        public static string Clean(string err, int code)
+        {
+            err = (err ?? "").Trim();
+            if (err.Length > 300) err = err.Substring(err.Length - 300);
+            return err.Length > 0 ? err : "ssh exited with code " + code;
+        }
+    }
+
+    /// <summary>Keeps a --stream running, reconnecting when it drops. Events arrive on a worker thread.</summary>
+    class StatStream
+    {
+        public event Action<string> Line;          // one JSON sample
+        public event Action<string> Status;        // connecting / errors
+
+        readonly string server;
+        volatile bool stopped;
+        Process proc;
+        Thread thread;
+
+        public StatStream(string server) { this.server = server; }
+
+        public void Start()
+        {
+            thread = new Thread(Run) { IsBackground = true, Name = "ssh stream" };
+            thread.Start();
+        }
+
+        public void Stop()
+        {
+            stopped = true;
+            try { if (proc != null && !proc.HasExited) proc.Kill(); } catch (Exception) { }
+        }
+
+        void Run()
+        {
+            while (!stopped)
+            {
+                string error = null;
+                try
+                {
+                    Raise(Status, "Connecting to " + server + " ...");
+                    string cmd = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "{0} {1} --stream -i {2}", Config.Python, Config.RemoteScript, Config.Interval);
+                    var psi = Ssh.Start(server, cmd);
+                    using (var p = Process.Start(psi))
+                    {
+                        proc = p;
+                        p.StandardInput.Close();
+                        var err = p.StandardError.ReadToEndAsync();
+                        string line;
+                        while (!stopped && (line = p.StandardOutput.ReadLine()) != null)
+                        {
+                            if (line.StartsWith("{")) Raise(Line, line);
+                        }
+                        p.WaitForExit(3000);
+                        if (!stopped)
+                            error = Ssh.Clean(err.Wait(1000) ? err.Result : "", p.HasExited ? p.ExitCode : -1);
+                    }
+                }
+                catch (Exception e)
+                {
+                    error = e.Message;
+                }
+                if (stopped) break;
+                Raise(Status, "Connection lost: " + error + "  Retrying in 5 s.");
+                for (int i = 0; i < 50 && !stopped; i++) Thread.Sleep(100);
+            }
+        }
+
+        static void Raise(Action<string> ev, string s)
+        {
+            var h = ev;
+            if (h != null) h(s);
+        }
+    }
+}
