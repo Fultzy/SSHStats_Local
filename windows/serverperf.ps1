@@ -123,17 +123,17 @@ function Build-Frame($d, [int]$width) {
         $area = $barW + 7                              # bar + its percentage
         $numW = ([string]($cores.Count - 1)).Length
         $gap  = 3
-        $minCell = $numW + 1 + 4 + 6 + $gap
+        $minCell = $numW + 1 + 4 + 5 + $gap
         $cols = [math]::Max(1, [math]::Min($cores.Count, [int][math]::Floor(($area + $gap) / $minCell)))
         $rows = [int][math]::Ceiling($cores.Count / $cols)
         $cols = [int][math]::Ceiling($cores.Count / $rows)
         $cell = [int][math]::Floor(($area + $gap) / $cols)
-        $cb   = [math]::Max(4, $cell - $numW - 1 - 6 - $gap)
+        $cb   = [math]::Max(4, $cell - $numW - 1 - 5 - $gap)
         for ($i = 0; $i -lt $cores.Count; $i++) {
             if ($i % $cols -eq 0) { NL; W '       ' }
             W (("{0,$numW} ") -f $i) 'DarkGray'
             Bar $cores[$i] $cb
-            W (' {0,4:0}%' -f $cores[$i]) (Pct-Color $cores[$i])
+            W (' {0,3:0}%' -f $cores[$i]) (Pct-Color $cores[$i])
             if (($i + 1) % $cols -ne 0) { W (' ' * $gap) }
         }
     }
@@ -182,17 +182,26 @@ function Build-Frame($d, [int]$width) {
             W ('  {0,7} / {1,-7} {2,7} free  {3}' -f (Fmt-Bytes $k.used_bytes), (Fmt-Bytes $k.total_bytes), (Fmt-Bytes $k.free_bytes), $k.fs) 'Gray'
         }
     }
-    $io = @($d.disk_io | Where-Object { $_ -and ($_.read_bps -gt 0 -or $_.write_bps -gt 0) })
+    # Every physical disk is always listed, idle or not, so rows below never jump.
+    $io = @($d.disk_io | Where-Object { $_ })
     if ($io.Count -gt 0) {
-        NL; W '  I/O  ' 'DarkGray'
-        foreach ($x in $io) { W ('{0} r {1} w {2}   ' -f $x.name, (Fmt-Rate $x.read_bps), (Fmt-Rate $x.write_bps)) 'Gray' }
+        $nmW  = ($io | ForEach-Object { ([string]$_.name).Length } | Measure-Object -Maximum).Maximum
+        $cellW = $nmW + 29
+        $perRow = [math]::Max(1, [int][math]::Floor(($avail - 7) / $cellW))
+        for ($j = 0; $j -lt $io.Count; $j++) {
+            $x = $io[$j]
+            if ($j % $perRow -eq 0) { NL; W $(if ($j -eq 0) { '  I/O  ' } else { '       ' }) 'DarkGray' }
+            W (([string]$x.name).PadRight($nmW)) 'Gray'
+            W ('  r {0,9}' -f (Fmt-Rate $x.read_bps)) 'Green'
+            W ('  w {0,9}   ' -f (Fmt-Rate $x.write_bps)) 'Yellow'
+        }
     }
 
     # Network
     $net = @($d.network | Where-Object { $_ })
     if ($net.Count -gt 0) {
         NL; NL; W ' NET   ' 'Cyan'
-        foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W ('down {0,-9} ' -f (Fmt-Rate $x.rx_bps)) 'Green'; W ('up {0,-9}  ' -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
+        foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W ('down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'; W ('  up {0,9}    ' -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
     }
 
     # Temperature sensors: a grid of evenly stretched columns.
