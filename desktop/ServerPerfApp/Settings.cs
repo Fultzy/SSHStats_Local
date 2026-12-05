@@ -106,6 +106,8 @@ namespace ServerPerf
             Tuple.Create("failed_units", "Failed services (after a minute)", ""),
             Tuple.Create("security_updates", "Security updates waiting (after a day)", ""),
             Tuple.Create("reboot_required", "Restart needed (after a day)", ""),
+            Tuple.Create("ipmi_status:*", "iDRAC sensor warnings: fans, power, temperatures", ""),
+            Tuple.Create("ipmi_age", "Fan and power readings stopped", ""),
         };
 
         class AlertRow

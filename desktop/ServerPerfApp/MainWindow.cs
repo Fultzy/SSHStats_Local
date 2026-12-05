@@ -330,7 +330,7 @@ namespace ServerPerf
             Dictionary<string, object> h;
             try
             {
-                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write,inst_cpu",
+                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write,inst_cpu,power",
                     Config.Python, Config.RemoteScript));
                 h = Json.Parse(json);
             }
@@ -342,7 +342,7 @@ namespace ServerPerf
             var map = new Dictionary<string, string>
             {
                 { "cpu", "cpu" }, { "mem", "mem" }, { "swap", "swap" }, { "cpu_temp", "cpu_temp" },
-                { "net_rx", "rx" }, { "net_tx", "tx" }, { "io_read", "rd" }, { "io_write", "wr" },
+                { "net_rx", "rx" }, { "net_tx", "tx" }, { "io_read", "rd" }, { "io_write", "wr" }, { "power", "power" },
             };
             foreach (var k in series.Keys.Where(k => k.StartsWith("inst_cpu:"))) map[k] = "i_cpu:" + k.Substring(9);
             foreach (var kv in map)
@@ -401,6 +401,8 @@ namespace ServerPerf
             Push("tx", Json.Arr(d, "network").Sum(x => Json.Num(x, "tx_bps") ?? 0));
             Push("rd", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "read_bps") ?? 0));
             Push("wr", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "write_bps") ?? 0));
+            var ipm = Json.Obj(d, "ipmi");
+            if (ipm != null) Push("power", Json.Num(ipm, "power_watts"));
             foreach (var g in Json.Arr(d, "gpus"))
             {
                 Push("gpu" + Json.Str(g, "index"), Json.Num(g, "usage_percent"));
@@ -563,6 +565,8 @@ namespace ServerPerf
             // Disk health (once the server's health check is set up)
             var health = Json.Obj(d, "disk_health");
             if (health != null) cards.Children.Add(HealthCard(health));
+            var ipmi = Json.Obj(d, "ipmi");
+            if (ipmi != null) cards.Children.Add(IpmiCard(ipmi));
             var sysInfo = Json.Obj(d, "system");
             if (sysInfo != null) cards.Children.Add(SystemCard(sysInfo));
 
@@ -900,6 +904,9 @@ namespace ServerPerf
             chartCard("Load average (1 min)", new List<Tuple<string, string, Color>> { T("Load", "load", Theme.Yellow) }, 0, 0, num);
             chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
             chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
+            chartCard("Power draw", new List<Tuple<string, string, Color>> { T("Power", "power", Theme.Yellow) }, 0, 0, WattF);
+            chartCard("Fans", series.Keys.Where(k => k.StartsWith("fan:")).OrderBy(k => k).Select((k, n) => T(k.Substring(4), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, RpmF);
+            chartCard("iDRAC temperatures", series.Keys.Where(k => k.StartsWith("ipmi_temp:")).OrderBy(k => k).Select((k, n) => T(k.Substring(10), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, deg);
             foreach (var k in series.Keys.Where(k => System.Text.RegularExpressions.Regex.IsMatch(k, @"^gpu\d+$")).OrderBy(k => k))
             {
                 chartCard("GPU " + k.Substring(3), new List<Tuple<string, string, Color>> { T("Usage", k, Theme.Green), T("VRAM", k + "_vram", Theme.Purple) }, 0, 100, pct);

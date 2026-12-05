@@ -15,5 +15,5 @@ Next, in this order. Each item is one pull request and gets ticked here when it 
       from the title bar. Alerts come from all of them.
 - [x] **4. Services and updates.** Failed systemd services, and pending Ubuntu
       and security updates (plus "restart required"), with alerts.
-- [ ] **5. Fans and power (IPMI).** The T330's fan speeds, power draw and
+- [x] **5. Fans and power (IPMI).** The T330's fan speeds, power draw and
       iDRAC sensors through `ipmitool`, charted and alerted on.
