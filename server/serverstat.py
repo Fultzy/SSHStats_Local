@@ -876,6 +876,103 @@ def read_health(path=HEALTH_FILE):
     return h
 
 
+# ---------------------------------------------------------------- services and updates
+class SystemWatcher:
+    """Failed systemd services (every 30 s) and pending apt updates (when the
+    package lists change, at most every 10 minutes), polled in the background
+    so a slow apt check never holds up a reading."""
+
+    def __init__(self):
+        self.data = None
+        self.lock = threading.Lock()
+        self.apt_key = None
+        self.apt = {}
+        self.apt_at = 0
+        self.enabled = bool(shutil.which("systemctl") or os.path.exists("/usr/lib/update-notifier/apt-check"))
+
+    def start(self):
+        if self.enabled:
+            t = threading.Thread(target=self.loop, name="system")
+            t.daemon = True
+            t.start()
+        return self
+
+    def loop(self):
+        while True:
+            try:
+                self.poll()
+            except Exception as e:  # never stop the readings
+                with self.lock:
+                    self.data = {"errors": ["services/updates: %s" % e]}
+            time.sleep(30)
+
+    def poll(self):
+        out = {"failed_units": [], "errors": []}
+        if shutil.which("systemctl"):
+            txt, err = run_json(["systemctl", "list-units", "--state=failed", "--all", "--no-legend", "--plain", "--no-pager"], timeout=20)
+            if err:
+                out["errors"].append(err)
+            for line in (txt or "").splitlines():
+                parts = line.split(None, 4)
+                if len(parts) >= 4 and parts[0] != "●":
+                    out["failed_units"].append({"unit": parts[0], "sub": parts[3],
+                                                "description": parts[4] if len(parts) > 4 else ""})
+        out.update(self.updates())
+        rr = "/var/run/reboot-required"
+        out["reboot_required"] = os.path.exists(rr)
+        if out["reboot_required"]:
+            pk = read(rr + ".pkgs") or ""
+            out["reboot_pkgs"] = sorted(set(pk.split()))
+            try:
+                out["reboot_since"] = int(os.path.getmtime(rr))
+            except OSError:
+                pass
+        with self.lock:
+            self.data = out
+
+    def updates(self):
+        # Recount only when the package lists or installed packages changed.
+        stamps = []
+        for p in ("/var/lib/dpkg/status", "/var/lib/apt/lists", "/var/lib/apt/periodic/update-success-stamp"):
+            try:
+                stamps.append(os.path.getmtime(p))
+            except OSError:
+                stamps.append(None)
+        if stamps != self.apt_key or time.time() - self.apt_at > 6 * 3600:
+            if time.time() - self.apt_at >= 600 or self.apt_key is None:
+                self.apt_key, self.apt_at = stamps, time.time()
+                self.apt = count_updates()
+        res = dict(self.apt)
+        if stamps[2]:
+            res["apt_checked"] = int(stamps[2])
+        elif stamps[1]:
+            res["apt_checked"] = int(stamps[1])
+        return res
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.data) if self.data is not None else None
+
+
+def count_updates():
+    """Pending updates and how many are security fixes, like Ubuntu's login message."""
+    chk = "/usr/lib/update-notifier/apt-check"
+    if os.path.exists(chk):
+        try:
+            p = subprocess.run([chk], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True, timeout=120)
+            m = re.match(r"\s*(\d+);(\d+)", p.stderr or "")
+            if m:
+                return {"updates": int(m.group(1)), "security_updates": int(m.group(2))}
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if shutil.which("apt"):
+        txt, err = run_json(["apt", "list", "--upgradable"], timeout=120, any_exit=True)
+        lines = [l for l in (txt or "").splitlines() if "/" in l and "[upgradable" in l]
+        return {"updates": len(lines), "security_updates": sum(1 for l in lines if "-security" in l)}
+    return {}
+
+
 # ---------------------------------------------------------------- top level
 def uptime_seconds():
     v = read("/proc/uptime")
@@ -883,8 +980,9 @@ def uptime_seconds():
 
 
 class Sampler:
-    def __init__(self, instances=None):
+    def __init__(self, instances=None, system=None):
         self.instances = instances   # an InstanceWatcher, or None
+        self.system = system         # a SystemWatcher, or None
         self.t = time.time()
         self.cpu = cpu_times()
         self.io = diskio_counters()
@@ -910,6 +1008,10 @@ class Sampler:
         if self.instances is not None and self.instances.enabled:
             # Only present when Incus or Docker is installed (older viewers ignore it).
             report["instances"], report["instance_errors"] = self.instances.snapshot()
+        if self.system is not None:
+            sysinfo = self.system.snapshot()
+            if sysinfo is not None:
+                report["system"] = sysinfo   # failed services, pending updates, restart needed
         health = read_health()
         if health is not None:
             report["disk_health"] = health   # only once the root health timer is set up
@@ -973,6 +1075,9 @@ def summarize(r):
     h = r.get("disk_health")
     if h:
         summarize_health(h, put)
+    sy = r.get("system")
+    if sy:
+        summarize_system(sy, put)
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", sum(x["rx_bps"] for x in r["network"]))
@@ -1011,6 +1116,23 @@ def summarize_health(h, put):
     if h.get("age_seconds") is not None:
         put("health_age", h["age_seconds"])
         HEALTH_TEXT["health_age"] = "Disk health check last ran %d min ago (is serverperf-health.timer running?)" % (h["age_seconds"] // 60)
+
+
+def summarize_system(sy, put):
+    if "failed_units" in sy:
+        units = sy["failed_units"]
+        put("failed_units", len(units))
+        HEALTH_TEXT["failed_units"] = "%d failed service%s: %s" % (
+            len(units), "" if len(units) == 1 else "s", ", ".join(u["unit"] for u in units[:4]) + (" ..." if len(units) > 4 else ""))
+    if sy.get("updates") is not None:
+        put("updates", sy["updates"])
+        put("security_updates", sy.get("security_updates") or 0)
+        HEALTH_TEXT["security_updates"] = "%d security update%s waiting (%d updates in all)" % (
+            sy.get("security_updates") or 0, "" if sy.get("security_updates") == 1 else "s", sy["updates"])
+    if "reboot_required" in sy:
+        put("reboot_required", 1 if sy["reboot_required"] else 0)
+        pk = sy.get("reboot_pkgs") or []
+        HEALTH_TEXT["reboot_required"] = "Restart needed to finish updates" + (" (%s)" % ", ".join(pk[:3]) if pk else "")
 
 
 def open_db(path, create=False):
@@ -1067,7 +1189,7 @@ def record(interval, path, alerts_path=None):
     db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
     db.commit()
     engine = AlertEngine(alerts_path or DEFAULT_ALERTS_FILE)
-    s = Sampler(InstanceWatcher(max(5.0, interval)).start())
+    s = Sampler(InstanceWatcher(max(5.0, interval)).start(), SystemWatcher().start())
     time.sleep(min(interval, 1.0))
     try:
         record_loop(db, engine, s, interval)
@@ -1187,6 +1309,10 @@ DEFAULT_RULES = [
     {"metric": "raid_battery:*", "warn": 1, "crit": 2, "for": 0, "hysteresis": 0},
     {"metric": "drive_temp:*", "warn": 50, "crit": 60, "for": 300},
     {"metric": "health_age", "warn": 1800, "for": 0, "hysteresis": 0},
+    # Services and updates
+    {"metric": "failed_units", "warn": 1, "for": 60, "hysteresis": 0},
+    {"metric": "security_updates", "warn": 1, "for": 86400, "hysteresis": 0},
+    {"metric": "reboot_required", "warn": 1, "for": 86400, "hysteresis": 0},
 ]
 
 
@@ -1455,6 +1581,13 @@ def as_text(r):
                 "?" if d.get("media_errors") is None else d["media_errors"], ", ".join(d.get("problems") or [])))
         for e in h.get("errors") or []:
             lines.append("HLTH " + e)
+    sy = r.get("system")
+    if sy:
+        lines.append("SYS  %d failed services  %s updates (%s security)%s" % (
+            len(sy.get("failed_units") or []), sy.get("updates", "?"), sy.get("security_updates", "?"),
+            "  RESTART NEEDED" if sy.get("reboot_required") else ""))
+        for u in sy.get("failed_units") or []:
+            lines.append("FAIL %s  %s" % (u["unit"], u.get("description", "")))
     for s in t["sensors"]:
         lines.append("TEMP %-12s %-16s %5.1f C" % (s["chip"], s["label"], s["celsius"]))
     return "\n".join(lines)
@@ -1533,7 +1666,12 @@ def main():
         watcher.poll()          # one-shot: two quick polls give CPU and network rates
         time.sleep(1.0)
         watcher.poll()
-    s = Sampler(watcher)
+    system = SystemWatcher()
+    if args.stream:
+        system.start()
+    elif system.enabled:
+        system.poll()
+    s = Sampler(watcher, system)
     engine = AlertEngine(args.alerts_file)
     engine.seed(args.db)
 
