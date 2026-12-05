@@ -15,7 +15,9 @@ memory and swap, NVIDIA GPUs (through `nvidia-smi`) and AMD GPUs (through the
 - `server/install.sh` installs or updates it on the server and sets up the history recorder service.
 - `windows/serverperf.ps1` is the live console viewer.
 - `windows/serverperf.cmd` launches it without changing the PowerShell execution policy.
-- `windows/install.ps1` installs or updates the viewer and adds the `serverperf` command.
+- `windows/install.ps1` installs or updates the viewer and the desktop app, and adds the `serverperf` command.
+- `desktop/ServerPerfApp` is the desktop app (C#, WPF, .NET Framework 4.8). GitHub Actions builds
+  `ServerPerfApp.exe` on every push and attaches it to a release named `app-<branch>`.
 
 ## Server setup (Ubuntu)
 
@@ -150,3 +152,24 @@ seconds, and optionally `exclude` (a list of patterns), `hysteresis`, and
 `{"metric": "disk_free:/mnt/bulk", "direction": "below", "warn": 50e9}` (50 GB free).
 The first rule that matches a value wins. Changes apply within a reading, with
 no restart. Remove a rule to turn that alert off.
+
+## Desktop app
+
+`ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
+above downloads it to `$HOME\serverperf`, adds "ServerPerf" to the Start menu and
+starts it (add `-NoApp` to skip it). It needs nothing else: .NET Framework 4.8 is
+part of Windows 10 and 11. It uses the same server as the console view
+(`server.txt`) and the same SSH key login, and both can run at the same time.
+
+- **Live** tab: CPU (with per-core bars), memory and swap, GPUs, each disk, network
+  and disk I/O, and temperatures, with charts of the last 10 minutes.
+- **History** tab: charts for the last 1h, 6h, 24h, 7d, 30d or 1y from the recorder,
+  with min, average and max, and the alerts logged in that period.
+- **Alerts** show in red and yellow under the title, the tray icon turns yellow
+  or red, and Windows shows a notification when an alert starts, turns critical
+  or clears.
+- Closing the window keeps it in the tray. Right-click the tray icon to change
+  the server, turn notifications off, start it with Windows, or quit.
+
+To build it yourself: `dotnet build desktop/ServerPerfApp -c Release` on Windows
+with the .NET SDK installed.

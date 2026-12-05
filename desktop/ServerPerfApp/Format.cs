@@ -1,0 +1,41 @@
+using System;
+using System.Globalization;
+
+namespace ServerPerf
+{
+    static class Fmt
+    {
+        static readonly CultureInfo C = CultureInfo.InvariantCulture;
+
+        public static string Bytes(double? n)
+        {
+            if (n == null) return "?";
+            double v = n.Value;
+            string[] units = { "B", "K", "M", "G", "T", "P" };
+            int u = 0;
+            while (Math.Abs(v) >= 1024 && u < units.Length - 1) { v /= 1024; u++; }
+            return u == 0 ? v.ToString("0", C) + "B" : v.ToString("0.0", C) + units[u];
+        }
+
+        public static string Rate(double? n) { return Bytes(n) + "/s"; }
+
+        public static string Pct(double? p) { return p == null ? "?" : p.Value.ToString("0.0", C) + "%"; }
+
+        public static string Temp(double? c) { return c == null ? "?" : c.Value.ToString("0", C) + "°C"; }
+
+        public static string Num(double? v, string f) { return v == null ? "?" : v.Value.ToString(f, C); }
+
+        public static string Span(double sec)
+        {
+            if (sec < 120) return sec.ToString("0", C) + "s";
+            if (sec < 7200) return (sec / 60).ToString("0", C) + "m";
+            if (sec < 172800) return (sec / 3600).ToString("0.#", C) + "h";
+            return (sec / 86400).ToString("0.#", C) + "d";
+        }
+
+        public static DateTime Local(double unix)
+        {
+            return DateTimeOffset.FromUnixTimeSeconds((long)unix).ToLocalTime().DateTime;
+        }
+    }
+}
