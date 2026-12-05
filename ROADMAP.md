@@ -13,7 +13,7 @@ Next, in this order. Each item is one pull request and gets ticked here when it 
       the tray, and keeps watching for alerts.
 - [x] **3. Multiple servers.** Add more than one server and switch between them
       from the title bar. Alerts come from all of them.
-- [ ] **4. Services and updates.** Failed systemd services, and pending Ubuntu
+- [x] **4. Services and updates.** Failed systemd services, and pending Ubuntu
       and security updates (plus "restart required"), with alerts.
 - [ ] **5. Fans and power (IPMI).** The T330's fan speeds, power draw and
       iDRAC sensors through `ipmitool`, charted and alerted on.

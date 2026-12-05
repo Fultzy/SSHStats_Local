@@ -1,0 +1,60 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace ServerPerf
+{
+    /// <summary>The "Services and updates" card: failed systemd units, pending apt updates, restart needed.</summary>
+    partial class MainWindow
+    {
+        Border SystemCard(Dictionary<string, object> sy)
+        {
+            var failed = Json.Arr(sy, "failed_units");
+            double? upd = Json.Num(sy, "updates"), sec = Json.Num(sy, "security_updates");
+            bool reboot = Json.Get(sy, "reboot_required") is bool && (bool)Json.Get(sy, "reboot_required");
+            double worst = failed.Length > 0 ? 2 : (sec ?? 0) > 0 || reboot ? 1 : 0;
+            string word = failed.Length > 0 ? failed.Length + " failed" : (sec ?? 0) > 0 ? "Updates" : reboot ? "Restart" : "All good";
+            double? checkedAt = Json.Num(sy, "apt_checked");
+            string note = checkedAt == null ? "systemd and apt" :
+                "package lists checked " + Fmt.Span(Math.Max(0, (Json.Num(lastSample, "time") ?? 0) - checkedAt.Value)) + " ago";
+            StackPanel body;
+            var card = TitledCard("Services and updates", word, SevColor(worst), out body, note);
+
+            if (failed.Length == 0)
+                body.Children.Add(HealthRow(0, "Services", "none failed", ""));
+            foreach (var u in failed)
+            {
+                var row = HealthRow(2, Json.Str(u, "unit"), Json.Str(u, "sub"), Json.Str(u, "description"));
+                row.ToolTip = "See why on the server:  systemctl status " + Json.Str(u, "unit") + "\nRestart it:  sudo systemctl restart " + Json.Str(u, "unit");
+                body.Children.Add(row);
+            }
+            if (upd != null)
+            {
+                var row = HealthRow((sec ?? 0) > 0 ? 1 : 0, "Updates",
+                    upd == 0 ? "up to date" : Fmt.Num(upd, "0") + " waiting",
+                    (sec ?? 0) > 0 ? Fmt.Num(sec, "0") + " security" : "");
+                row.ToolTip = "Install them on the server:  sudo apt update && sudo apt upgrade";
+                row.Margin = new Thickness(0, 8, 0, 3);
+                body.Children.Add(row);
+            }
+            if (reboot)
+            {
+                var pk = Json.Arr(sy, "reboot_pkgs").OfType<string>().ToArray();
+                var row = HealthRow(1, "Restart needed", "yes", pk.Length > 0 ? "for " + string.Join(", ", pk.Take(3)) + (pk.Length > 3 ? " ..." : "") : "");
+                row.ToolTip = "Updates are installed but only take effect after:  sudo reboot";
+                body.Children.Add(row);
+            }
+            foreach (var e in Json.Arr(sy, "errors").OfType<string>())
+            {
+                var t = Text(e, 12, Theme.Dim);
+                t.TextWrapping = TextWrapping.Wrap;
+                t.Margin = new Thickness(0, 8, 0, 0);
+                body.Children.Add(t);
+            }
+            return card;
+        }
+    }
+}

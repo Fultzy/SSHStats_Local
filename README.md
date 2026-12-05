@@ -195,6 +195,15 @@ minutes, and a health check that stopped running. If you saved your own
 the new default rules, or add them to yours. Check by hand any time with
 `sudo python3 /usr/local/lib/serverperf/serverstat.py --health`.
 
+## Services and updates
+
+Each reading also has a `system` part: failed systemd services (checked every
+30 s), pending apt updates and how many are security fixes (counted with
+Ubuntu's own `apt-check` whenever the package lists change), and whether a
+restart is needed to finish updates. Alerts: a failed service after a minute,
+security updates waiting for a day, and a pending restart for a day. The
+desktop app shows a "Services and updates" card, the console a `SYSTEM` line.
+
 ## Desktop app
 
 `ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
@@ -217,6 +226,8 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Instances** tab: each running Incus container or VM and Docker container,
   with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
   together, and per-instance CPU and memory history.
+- **Services and updates** card on the Overview: failed services (hover for the
+  command to inspect one), pending and security updates, restart needed.
 - **Disk health** card on the Overview: RAID volumes, cache battery and each drive
   (hover a drive for its serial, error counts and age). Drive temperatures are
   charted on the History tab.

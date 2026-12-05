@@ -563,6 +563,8 @@ namespace ServerPerf
             // Disk health (once the server's health check is set up)
             var health = Json.Obj(d, "disk_health");
             if (health != null) cards.Children.Add(HealthCard(health));
+            var sysInfo = Json.Obj(d, "system");
+            if (sysInfo != null) cards.Children.Add(SystemCard(sysInfo));
 
             // Temperatures
             var sensors = Json.Arr(temps, "sensors");

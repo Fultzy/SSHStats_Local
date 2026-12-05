@@ -103,6 +103,9 @@ namespace ServerPerf
             Tuple.Create("drive:*", "Drive problems", ""),
             Tuple.Create("raid_battery:*", "RAID battery problems", ""),
             Tuple.Create("health_age", "Disk check stopped", ""),
+            Tuple.Create("failed_units", "Failed services (after a minute)", ""),
+            Tuple.Create("security_updates", "Security updates waiting (after a day)", ""),
+            Tuple.Create("reboot_required", "Restart needed (after a day)", ""),
         };
 
         class AlertRow
@@ -324,7 +327,7 @@ namespace ServerPerf
                 }
                 else
                 {
-                    var t = Text("raised as soon as it happens", 12, Theme.Dim);
+                    var t = Text(def.Item2.Contains("after a") ? "" : "raised as soon as it happens", 12, Theme.Dim);
                     Grid.SetColumnSpan(t, 3);
                     AddCell(g, 1, t);
                 }

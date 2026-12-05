@@ -326,6 +326,21 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         foreach ($e in @($hl.errors | Where-Object { $_ })) { NL; W ('       ' + $e) 'DarkGray' }
     }
 
+    # Failed services and pending updates.
+    $sy = $d.system
+    if ($sy) {
+        $fu = @($sy.failed_units | Where-Object { $_ })
+        NL; NL; W ' SYSTEM' 'Cyan'
+        if ($fu.Count -gt 0) { W (' {0} failed: ' -f $fu.Count) 'Red'; W ((($fu | ForEach-Object { $_.unit }) -join ', ')) 'Red' }
+        else { W ' services ok' 'Green' }
+        if ($null -ne $sy.updates) {
+            W '   updates ' 'DarkGray'
+            W ('{0}' -f $sy.updates) $(if ($sy.security_updates -gt 0) { 'Yellow' } else { 'Gray' })
+            if ($sy.security_updates -gt 0) { W (' ({0} security)' -f $sy.security_updates) 'Yellow' }
+        }
+        if ($sy.reboot_required) { W '   restart needed' 'Yellow' }
+    }
+
     # Network
     $net = @($d.network | Where-Object { $_ })
     if ($net.Count -gt 0) {
