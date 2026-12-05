@@ -166,6 +166,34 @@ The user running the script needs to be allowed to ask: add it to the
 `docker` group for Docker, then log in again and rerun `server/install.sh` so the
 recorder restarts. If it isn't allowed, the console and the app say so.
 
+## Disk and RAID health
+
+`server/install.sh` also sets up a small root timer (`serverperf-health.timer`)
+that checks the disks every 5 minutes and saves the result in
+`/var/lib/serverperf/disk-health.json`; every reading includes it. It uses:
+
+- **Dell `perccli`** (or Broadcom `storcli`) for PERC / MegaRAID controllers:
+  controller status, cache battery, each RAID volume's state (optimal, degraded,
+  rebuilding, offline) and each drive's state, media and other error counts,
+  predicted failures, SMART alert flag and temperature. Dell doesn't publish it
+  in apt: download "PERCCLI" for Linux from dell.com/support, then
+  `tar xzf PERCCLI_*.tar.gz && sudo dpkg -i $(find . -name 'perccli_*.deb' | head -1)`.
+- **`smartctl`** (smartmontools, installed by the script) for SMART data of
+  every drive, including ones behind the PERC (`-d megaraid,N`): pass/fail,
+  reallocated and pending sectors, power-on hours.
+
+Drives the check has seen before but can't find any more are reported as
+missing (a failed drive behind a RAID controller can just disappear). After
+replacing one, run `sudo python3 /usr/local/lib/serverperf/serverstat.py --forget-drives`.
+
+Alerts (Windows pop-ups) are raised for a degraded or offline volume, a failed,
+missing or rebuilding drive, one predicted to fail or with pending sectors, a
+controller or battery problem, a drive over 50 °C (60 °C critical) for 5
+minutes, and a health check that stopped running. If you saved your own
+`alerts.json` earlier, run `serverstat.py --alert-rules` after deleting it to see
+the new default rules, or add them to yours. Check by hand any time with
+`sudo python3 /usr/local/lib/serverperf/serverstat.py --health`.
+
 ## Desktop app
 
 `ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
@@ -181,6 +209,9 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Instances** tab: each running Incus container or VM and Docker container,
   with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
   together, and per-instance CPU and memory history.
+- **Disk health** card on the Overview: RAID volumes, cache battery and each drive
+  (hover a drive for its serial, error counts and age). Drive temperatures are
+  charted on the History tab.
 - **Alerts** show in red and yellow under the title, the tray icon turns yellow
   or red, and Windows shows a notification when an alert starts, turns critical
   or clears.

@@ -8,16 +8,18 @@
 # From Windows PowerShell, in one line:
 #   ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
 #
-# Options (after "bash -s --"):  --branch NAME   --no-recorder   --uninstall
+# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --uninstall
 set -euo pipefail
 
 BRANCH=main
 RECORDER=1
+HEALTH=1
 UNINSTALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --branch) BRANCH="$2"; shift 2 ;;
         --no-recorder) RECORDER=0; shift ;;
+        --no-health) HEALTH=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -25,11 +27,15 @@ done
 
 DIR="$HOME/serverperf"
 UNIT=/etc/systemd/system/serverperf-recorder.service
+HUNIT=/etc/systemd/system/serverperf-health.service
+HTIMER=/etc/systemd/system/serverperf-health.timer
+HLIB=/usr/local/lib/serverperf
 URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverstat.py"
 
 if [ "$UNINSTALL" = 1 ]; then
-    sudo systemctl disable --now serverperf-recorder.service 2>/dev/null || true
-    sudo rm -f "$UNIT"
+    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer 2>/dev/null || true
+    sudo rm -f "$UNIT" "$HUNIT" "$HTIMER"
+    sudo rm -rf "$HLIB" /var/lib/serverperf
     sudo systemctl daemon-reload
     echo "Recorder removed. History is still in $DIR/history.db (delete it if you like)."
     exit 0
@@ -73,6 +79,57 @@ UNITEOF
     else
         echo "Recorder did not start. Check: journalctl -u serverperf-recorder -n 30" >&2
         exit 1
+    fi
+fi
+if [ "$HEALTH" = 1 ]; then
+    # Disk and RAID health needs root, so a small root timer checks every
+    # 5 minutes and leaves the result in /var/lib/serverperf for the readings.
+    # It runs a root-owned copy of the script, not the one in your home.
+    echo "Setting up the disk health check (needs sudo)"
+    if ! command -v smartctl >/dev/null; then
+        echo "Installing smartmontools (smartctl) for drive SMART data"
+        sudo apt-get install -y smartmontools >/dev/null || echo "Could not install smartmontools; run: sudo apt-get install smartmontools" >&2
+    fi
+    sudo install -d -m 755 "$HLIB" /var/lib/serverperf
+    sudo install -m 755 "$DIR/serverstat.py" "$HLIB/serverstat.py"
+    PY="$(command -v python3)"
+    sudo tee "$HUNIT" >/dev/null <<UNITEOF
+[Unit]
+Description=ServerPerf disk and RAID health check
+
+[Service]
+Type=oneshot
+ExecStart=$PY $HLIB/serverstat.py --health-write
+Nice=10
+UNITEOF
+    sudo tee "$HTIMER" >/dev/null <<UNITEOF
+[Unit]
+Description=ServerPerf disk and RAID health check every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNITEOF
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now serverperf-health.timer >/dev/null 2>&1
+    sudo systemctl start serverperf-health.service || true
+    if [ -f /var/lib/serverperf/disk-health.json ]; then
+        python3 "$DIR/serverstat.py" --text | grep -E '^(RAID|VD |PD |HLTH)' || true
+    fi
+    RAIDTOOL=""
+    for t in perccli64 perccli storcli64 storcli /opt/MegaRAID/perccli/perccli64 /opt/MegaRAID/storcli/storcli64; do
+        if command -v "$t" >/dev/null 2>&1 || [ -x "$t" ]; then RAIDTOOL="$t"; break; fi
+    done
+    if [ -z "$RAIDTOOL" ] && ls /sys/bus/pci/drivers/megaraid_sas/0000:* >/dev/null 2>&1; then
+        echo
+        echo "A Dell PERC / MegaRAID controller is present, but Dell's perccli tool isn't installed."
+        echo "Drive SMART data works without it; for RAID volume, drive state and battery status,"
+        echo "download PERCCLI for Linux from Dell (search \"PERCCLI\" at dell.com/support), then:"
+        echo "  tar xzf PERCCLI_*.tar.gz && sudo dpkg -i \$(find . -name 'perccli_*.deb' | head -1)"
+        echo "It installs to /opt/MegaRAID/perccli and is picked up on the next check."
     fi
 fi
 echo "Done."

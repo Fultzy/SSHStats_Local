@@ -295,6 +295,37 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         }
     }
 
+    # Disk and RAID health (once the server's health timer is set up).
+    $hl = $d.disk_health
+    if ($hl) {
+        NL; NL; W ' HEALTH' 'Cyan'
+        $sev = { param($o) if ($o -ge 2) { 'Red' } elseif ($o -ge 1) { 'Yellow' } else { 'Green' } }
+        foreach ($c in @($hl.controllers | Where-Object { $_ })) {
+            W (' {0} ' -f $c.model) 'Gray'; W $c.status (& $sev $c.ok)
+            if ($c.battery) { W '  battery ' 'DarkGray'; W $c.battery.state (& $sev $c.battery.ok) }
+        }
+        foreach ($v in @($hl.volumes | Where-Object { $_ })) {
+            W '   ' ; W ('{0} {1} ' -f $(if ($v.name) { $v.name } else { $v.id }), $v.raid) 'Gray'; W $v.state (& $sev $v.ok)
+        }
+        if ($hl.age_seconds -gt 1800) { W ('   checked {0} min ago' -f [int]($hl.age_seconds / 60)) 'Yellow' }
+        $drv = @($hl.drives | Where-Object { $_ })
+        if ($drv.Count -gt 0) {
+            $cellW = 38
+            $perRow = [math]::Max(1, [int][math]::Floor(($avail - 7) / $cellW))
+            for ($j = 0; $j -lt $drv.Count; $j++) {
+                $x = $drv[$j]
+                if ($j % $perRow -eq 0) { NL; W '       ' }
+                W ([string][char]0x25CF + ' ') (& $sev $x.ok)
+                W ((Fit ([string]$x.slot) 8).PadRight(9)) 'Gray'
+                $st = [string]$x.state
+                if ($x.problems -and @($x.problems).Count -gt 0 -and $x.ok -lt 2) { $st = @($x.problems)[0] }
+                W ((Fit $st 16).PadRight(17)) (& $sev $x.ok)
+                W ($(if ($null -ne $x.temp_c) { '{0,3}{1}C' -f $x.temp_c, [char]0xB0 } else { '     ' }) + '   ') (Temp-Color $x.temp_c 55)
+            }
+        }
+        foreach ($e in @($hl.errors | Where-Object { $_ })) { NL; W ('       ' + $e) 'DarkGray' }
+    }
+
     # Network
     $net = @($d.network | Where-Object { $_ })
     if ($net.Count -gt 0) {

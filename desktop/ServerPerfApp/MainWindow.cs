@@ -547,6 +547,10 @@ namespace ServerPerf
                 body.Children.Add(row);
             }
 
+            // Disk health (once the server's health check is set up)
+            var health = Json.Obj(d, "disk_health");
+            if (health != null) cards.Children.Add(HealthCard(health));
+
             // Temperatures
             var sensors = Json.Arr(temps, "sensors");
             if (sensors.Length > 0)
@@ -876,6 +880,8 @@ namespace ServerPerf
             }
             chartCard("Temperatures", tlist, 20, 100, deg);
             chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 0, pct);
+            var driveTemps = series.Keys.Where(k => k.StartsWith("drive_temp:")).OrderBy(k => k).ToList();
+            chartCard("Drive temperatures", driveTemps.Select((k, n) => T("Drive " + k.Substring(11), k, SensorColors[n % SensorColors.Length])).ToList(), 20, 60, deg);
             chartCard("Load average (1 min)", new List<Tuple<string, string, Color>> { T("Load", "load", Theme.Yellow) }, 0, 0, num);
             chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
             chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
