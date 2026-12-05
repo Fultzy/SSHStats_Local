@@ -69,6 +69,15 @@ namespace ServerPerf
             });
             TextOptions.SetTextFormattingMode(left, TextFormattingMode.Display);
             left.Children.Add(BuildServerButton());
+            var term = new Button
+            {
+                Content = new TextBlock { Text = ">_", FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold, Foreground = Theme.Title },
+                BorderThickness = new Thickness(0), Padding = new Thickness(8, 3, 8, 4), Margin = new Thickness(2, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center, ToolTip = "Open an SSH terminal to the server",
+            };
+            WindowChrome.SetIsHitTestVisibleInChrome(term, true);
+            term.Click += (s, e) => OpenServerTerminal();
+            left.Children.Add(term);
             titleHost.Margin = new Thickness(0, 1, 0, 0);
             bar.Children.Add(left);
 

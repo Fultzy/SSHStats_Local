@@ -118,6 +118,12 @@ namespace ServerPerf
             OpenTerminal(server, remote, name);
         }
 
+        void OpenServerTerminal()
+        {
+            string srv = server ?? "";
+            OpenTerminal(srv, null, srv.Substring(srv.IndexOf('@') + 1));
+        }
+
         /// <summary>Open an interactive SSH session in Windows Terminal (or a console window).</summary>
         void OpenTerminal(string srv, string remoteCmd, string title)
         {

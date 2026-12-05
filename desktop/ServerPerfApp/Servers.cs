@@ -67,6 +67,7 @@ namespace ServerPerf
                 mi.Click += (s, e) => act();
                 menu.Items.Add(mi);
             };
+            tool("Open a terminal on " + server, OpenServerTerminal);
             tool("Services on " + server + "...", ShowServices);
             tool("Updates on " + server + "...", ShowUpdates);
             tool("Housekeeping: free space, snapshots, big folders...", ShowHousekeeping);
