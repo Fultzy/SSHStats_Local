@@ -91,6 +91,9 @@ Each row is a chart across the window with min, average and max on the right:
 CPU, CPU temperature, load, memory, swap, GPUs, each disk's used space, disk and
 network rates, and the other temperature sensors.
 
+`-History` also lists the alerts that were raised in that period, with when they
+started and how long they lasted.
+
 On the server: `systemctl status serverperf-recorder` to check it,
 `python3 ~/serverperf/serverstat.py --history 24h` for the raw JSON, and
 `curl -fsSL .../server/install.sh | bash -s -- --uninstall` to remove the service.
@@ -109,3 +112,41 @@ ssh -t you@server python3 ~/serverperf/serverstat.py --stream --text   # live te
 
 `--stream` without `--text` prints one JSON object per line, which is what the
 viewer reads and what a desktop app can read later.
+
+## Alerts
+
+The server checks every reading against limits. While the live view is open,
+an ALERTS line under the title shows what is wrong, the window title counts the
+alerts, and Windows shows a notification when an alert starts, turns critical or
+clears (`serverperf -NoPopups` turns the notifications off). With the recorder
+installed, alerts are also logged while no viewer is open, and `-History` lists them.
+
+Default limits (a value must stay past the limit for the time shown):
+
+| What | Warning | Critical | For |
+|---|---|---|---|
+| CPU temperature | 80°C | 90°C | 30 s |
+| Other temperature sensors (NVMe, board, ...) | 80°C | 90°C | 60 s |
+| GPU temperature | 80°C | 90°C | 30 s |
+| CPU usage | 95% | | 5 min |
+| Memory used | 90% | 97% | 1 min |
+| Swap used | 80% | | 5 min |
+| Each disk's used space | 90% | 95% | at once |
+
+An alert clears once the value is back by more than 2 (degrees or percent), so it
+doesn't flap at the limit.
+
+To change them, save the defaults to a file on the server and edit it:
+
+```
+python3 ~/serverperf/serverstat.py --alert-rules > ~/serverperf/alerts.json
+nano ~/serverperf/alerts.json
+```
+
+Each rule has a `metric` (the same keys as the history, `*` and `?` allowed, for
+example `disk:/mnt/bulk` or `temp:nvme*`), `warn` and/or `crit`, `for` in
+seconds, and optionally `exclude` (a list of patterns), `hysteresis`, and
+`"direction": "below"` for limits on the low side such as
+`{"metric": "disk_free:/mnt/bulk", "direction": "below", "warn": 50e9}` (50 GB free).
+The first rule that matches a value wins. Changes apply within a reading, with
+no restart. Remove a rule to turn that alert off.

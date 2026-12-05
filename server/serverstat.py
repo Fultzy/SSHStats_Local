@@ -11,6 +11,7 @@ and calls nvidia-smi if it is installed.
   serverstat.py --history 24h   JSON history for the last 24 hours (1h, 6h, 7d, 30d, 1y ...)
 """
 import argparse
+import fnmatch
 import json
 import os
 import shutil
@@ -440,6 +441,8 @@ def open_db(path, create=False):
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS rollup (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, key TEXT NOT NULL, level TEXT NOT NULL,"
+               " message TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER)")
     db.commit()
     return db
 
@@ -471,14 +474,31 @@ def roll_up(db, now):
 def prune(db, now):
     db.execute("DELETE FROM samples WHERE t < ?", (int(now - RAW_DAYS * 86400),))
     db.execute("DELETE FROM rollup WHERE t < ?", (int(now - ROLLUP_DAYS * 86400),))
+    db.execute("DELETE FROM alerts WHERE started < ?", (int(now - ROLLUP_DAYS * 86400),))
     db.commit()
 
 
-def record(interval, path, hook=None):
-    """Sample forever into the history database. hook(report, summary) runs each time."""
+def record(interval, path, alerts_path=None):
+    """Sample forever into the history database, logging alerts as they start and clear."""
     db = open_db(path, create=True)
+    # Alerts left open by a previous run (stopped, rebooted) end now.
+    db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
+    db.commit()
+    engine = AlertEngine(alerts_path or DEFAULT_ALERTS_FILE)
     s = Sampler()
     time.sleep(min(interval, 1.0))
+    try:
+        record_loop(db, engine, s, interval)
+    finally:
+        # Stopped (service stop, shutdown): alerts can't be watched any more.
+        try:
+            db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
+            db.commit()
+        except sqlite3.Error:
+            pass
+
+
+def record_loop(db, engine, s, interval):
     last_prune = 0
     while True:
         start = time.time()
@@ -488,17 +508,15 @@ def record(interval, path, hook=None):
             db.execute("INSERT OR REPLACE INTO samples VALUES (?, ?)",
                        (r["time"], json.dumps(summ, separators=(",", ":"))))
             db.commit()
+            _, events = engine.update(summ, start)
+            if events:
+                log_alert_events(db, events)
             roll_up(db, start)
             if start - last_prune > 3600:
                 prune(db, start)
                 last_prune = start
         except sqlite3.Error as e:
             sys.stderr.write("serverstat: database error: %s\n" % e)
-        if hook:
-            try:
-                hook(r, summ)
-            except Exception as e:  # never let a hook stop the recorder
-                sys.stderr.write("serverstat: %s\n" % e)
         time.sleep(max(0.0, interval - (time.time() - start)))
 
 
@@ -540,6 +558,14 @@ def history(path, span, points=120, keys=None):
             st[3] += 1
     series = {k: [round(s / c, 2) if c else None for s, c in zip(sums[k], counts[k])] for k in sums}
     first = db.execute("SELECT MIN(t) FROM %s" % table).fetchone()[0]
+    alerts = []
+    try:
+        for key, level, msg, a, b in db.execute(
+                "SELECT key, level, message, started, ended FROM alerts"
+                " WHERE ended IS NULL OR ended >= ? ORDER BY started", (frm,)):
+            alerts.append({"key": key, "level": level, "message": msg, "started": a, "ended": b})
+    except sqlite3.Error:
+        pass  # database made before alerts existed and opened read-only
     db.close()
     return {
         "version": VERSION,
@@ -548,8 +574,183 @@ def history(path, span, points=120, keys=None):
         "recording_since": first,
         "times": times,
         "series": series,
+        "alerts": alerts,
         "stats": {k: {"max": round(v[0], 2), "min": round(v[1], 2), "avg": round(v[2] / v[3], 2)} for k, v in stats.items()},
     }
+
+
+# ---------------------------------------------------------------- alerts
+# Rules are checked against the same flat keys the history uses. A rule's
+# metric may be a pattern ("disk:*"). A value past "warn" or "crit" for
+# "for" seconds raises an alert; it clears once the value is back by more
+# than "hysteresis". "direction": "below" flips the test (for free space).
+# Override the defaults in ~/serverperf/alerts.json (see --alert-rules).
+
+DEFAULT_ALERTS_FILE = os.path.expanduser("~/serverperf/alerts.json")
+DEFAULT_RULES = [
+    {"metric": "cpu_temp", "warn": 80, "crit": 90, "for": 30},
+    {"metric": "temp:*", "exclude": ["temp:coretemp/*"], "warn": 80, "crit": 90, "for": 60},
+    {"metric": "gpu?_temp", "warn": 80, "crit": 90, "for": 30},
+    {"metric": "cpu", "warn": 95, "for": 300},
+    {"metric": "mem", "warn": 90, "crit": 97, "for": 60},
+    {"metric": "swap", "warn": 80, "for": 300},
+    {"metric": "disk:*", "warn": 90, "crit": 95, "for": 0},
+]
+
+
+def load_rules(path):
+    """Rules from path ({"rules": [...]} or a bare list), else the defaults."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return DEFAULT_RULES, None
+    except (OSError, ValueError) as e:
+        return DEFAULT_RULES, "could not read %s (%s), using default alert rules" % (path, e)
+    rules = data.get("rules") if isinstance(data, dict) else data
+    if not isinstance(rules, list):
+        return DEFAULT_RULES, "%s has no \"rules\" list, using default alert rules" % path
+    return [r for r in rules if isinstance(r, dict) and r.get("metric")], None
+
+
+def metric_name(k):
+    names = {"cpu": "CPU usage", "cpu_temp": "CPU temperature", "mem": "Memory",
+             "swap": "Swap", "load": "Load"}
+    if k in names:
+        return names[k]
+    if k.startswith("disk:"):
+        return "Disk " + k[5:]
+    if k.startswith("disk_free:"):
+        return "Free space on " + k[10:]
+    if k.startswith("temp:"):
+        return k[5:].replace("/", " ") + " temperature"
+    if k.startswith("gpu"):
+        n, _, part = k[3:].partition("_")
+        return "GPU%s %s" % (n, {"temp": "temperature", "vram": "VRAM", "": "usage"}.get(part, part))
+    return k
+
+
+def fmt_value(k, v):
+    if k == "cpu_temp" or k.startswith("temp:") or k.endswith("_temp"):
+        return "%.0f°C" % v
+    if k.startswith("disk_free:") or k == "mem_used":
+        return human(v)
+    if k == "load":
+        return "%.2f" % v
+    return "%.0f%%" % v
+
+
+class AlertEngine:
+    def __init__(self, path=DEFAULT_ALERTS_FILE):
+        self.path = path
+        self.mtime = None
+        self.rules = DEFAULT_RULES
+        self.state = {}   # key -> {"pending": t, "level": str, "since": t, ...}
+        self.reload()
+
+    def reload(self):
+        try:
+            m = os.path.getmtime(self.path)
+        except OSError:
+            m = None
+        if m == self.mtime:
+            return
+        self.mtime = m
+        self.rules, err = load_rules(self.path)
+        if err:
+            sys.stderr.write("serverstat: %s\n" % err)
+
+    def seed(self, db_path):
+        """Pick up alerts the recorder has open, so a new viewer sees them at
+        once instead of waiting out each rule's "for" time again."""
+        try:
+            if not os.path.exists(db_path):
+                return
+            db = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)
+            rows = db.execute("SELECT key, started FROM alerts WHERE ended IS NULL").fetchall()
+            db.close()
+        except sqlite3.Error:
+            return
+        for k, started in rows:
+            self.state[k] = {"pending": started, "since": started, "seeded": True}
+
+    def rule_for(self, key):
+        for r in self.rules:  # first matching rule wins
+            if fnmatch.fnmatchcase(key, r["metric"]) and \
+                    not any(fnmatch.fnmatchcase(key, x) for x in r.get("exclude", [])):
+                return r
+        return None
+
+    def update(self, summ, now):
+        """Check one summary. Returns (active alerts, events); events are the
+        alerts that started, changed level or cleared on this call."""
+        self.reload()
+        events = []
+        seen = set()
+        for k, v in summ.items():
+            r = self.rule_for(k)
+            if r is None:
+                continue
+            seen.add(k)
+            below = r.get("direction") == "below"
+            st = self.state.get(k)
+            held = st.get("level") if st else None
+
+            def past(name):
+                lim = r.get(name)
+                if lim is None:
+                    return False
+                # An alert already at this level holds until the value is
+                # clearly back (hysteresis), so it doesn't flap at the limit.
+                if held == name or (held == "crit" and name == "warn"):
+                    h = r.get("hysteresis")
+                    h = float(h) if h is not None else (2.0 if abs(lim) < 1000 else abs(lim) * 0.02)
+                    lim = lim + h if below else lim - h
+                return v <= lim if below else v >= lim
+
+            level = "crit" if past("crit") else "warn" if past("warn") else None
+            if level is None:
+                if st and st.get("level"):
+                    events.append(dict(st["alert"], event="cleared", value=v, ended=now))
+                self.state.pop(k, None)
+                continue
+            if st is None:
+                st = self.state[k] = {"pending": now}
+            st.setdefault("pending", now)
+            if not st.get("seeded") and now - st["pending"] < float(r.get("for", 0)):
+                continue
+            lim = r.get(level)
+            msg = "%s %s%s (%s %s)" % (metric_name(k), fmt_value(k, v), " full" if k.startswith("disk:") else "",
+                                     "limit" if level == "warn" else "critical",
+                                     fmt_value(k, lim) if lim is not None else "?")
+            if st.get("level") != level:
+                st["since"] = st.get("since") or now
+                st["level"] = level
+                st["alert"] = {"key": k, "level": level, "since": st["since"]}
+                st["alert"].update(message=msg, value=v, limit=lim)
+                events.append(dict(st["alert"], event="started" if held is None else "changed"))
+            else:
+                st["alert"].update(message=msg, value=v)
+        for k in list(self.state):  # value disappeared (disk unmounted, ...)
+            if k not in seen:
+                st = self.state.pop(k)
+                if st.get("level"):
+                    events.append(dict(st["alert"], event="cleared", ended=now))
+        active = [dict(st["alert"]) for st in self.state.values() if st.get("level")]
+        active.sort(key=lambda a: (a["level"] != "crit", a["key"]))
+        return active, events
+
+
+def log_alert_events(db, events):
+    for e in events:
+        if e["event"] in ("started", "changed"):
+            # A level change of an open alert closes the old row first.
+            db.execute("UPDATE alerts SET ended = ? WHERE key = ? AND ended IS NULL", (int(time.time()), e["key"]))
+            db.execute("INSERT INTO alerts (key, level, message, started) VALUES (?, ?, ?, ?)",
+                       (e["key"], e["level"], e["message"], int(time.time())))
+        else:
+            db.execute("UPDATE alerts SET ended = ? WHERE key = ? AND ended IS NULL", (int(e["ended"]), e["key"]))
+    db.commit()
 
 
 def human(n):
@@ -565,6 +766,8 @@ def as_text(r):
     c, m, t = r["cpu"], r["memory"], r["temps"]
     lines = ["%s  up %dh%02dm" % (r["host"], r["uptime_seconds"] // 3600,
                                   r["uptime_seconds"] % 3600 // 60)]
+    for a in r.get("alerts", []):
+        lines.append("%s %s" % ("CRIT " if a["level"] == "crit" else "WARN ", a["message"]))
     lines.append("CPU  %5.1f%%  %s MHz  load %s  temp %s C" % (
         c["usage_percent"] or 0, c["freq_mhz"], c["load_avg"], t["cpu_celsius"]))
     lines.append("     cores: " + " ".join("%3.0f" % x for x in c["per_core_percent"]))
@@ -594,6 +797,8 @@ def main():
     ap.add_argument("--points", type=int, default=120, help="number of points in --history output (default 120)")
     ap.add_argument("--keys", help="comma-separated keys to include in --history (default all)")
     ap.add_argument("--db", default=DEFAULT_DB, help="history database (default %s)" % DEFAULT_DB)
+    ap.add_argument("--alerts-file", default=DEFAULT_ALERTS_FILE, help="alert rules (default %s)" % DEFAULT_ALERTS_FILE)
+    ap.add_argument("--alert-rules", action="store_true", help="print the alert rules in use, as JSON you can save to the alerts file")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
 
@@ -602,23 +807,43 @@ def main():
         print(json.dumps(history(args.db, parse_span(args.history), args.points, keys), separators=(",", ":")))
         return
     if args.record:
+        import signal
+
+        def on_term(*_):
+            raise KeyboardInterrupt  # systemctl stop: finish cleanly
+        signal.signal(signal.SIGTERM, on_term)
         try:
-            record(max(1.0, args.interval or 15.0), args.db)
+            record(max(1.0, args.interval or 15.0), args.db, args.alerts_file)
         except KeyboardInterrupt:
             pass
         return
 
+    if args.alert_rules:
+        rules, err = load_rules(args.alerts_file)
+        if err:
+            sys.stderr.write(err + "\n")
+        print(json.dumps({"rules": rules}, indent=2))
+        return
+
     s = Sampler()
+    engine = AlertEngine(args.alerts_file)
+    engine.seed(args.db)
+
+    def sample():
+        r = s.sample()
+        r["alerts"], _ = engine.update(summarize(r), time.time())
+        return r
+
     try:
         if not args.stream:
             time.sleep(0.5)
-            r = s.sample()
+            r = sample()
             print(as_text(r) if args.text else json.dumps(r, indent=2))
             return
         time.sleep(min(interval, 1.0))
         while True:
             start = time.time()
-            r = s.sample()
+            r = sample()
             if args.text:
                 sys.stdout.write("\033[2J\033[H" + as_text(r) + "\n")
             else:

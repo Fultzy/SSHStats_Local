@@ -25,7 +25,9 @@ param(
     [string[]]$HideMounts = @('/boot/efi', '/efi', '/boot/firmware'),
     # Show recorded history instead of the live view, e.g. 1h, 24h, 7d, 30d.
     # Needs the recorder service on the server (see README).
-    [string]$History
+    [string]$History,
+    # Don't show Windows notifications for alerts (the banner still shows).
+    [switch]$NoPopups
 )
 
 $ErrorActionPreference = 'Stop'
@@ -137,6 +139,7 @@ function Peak([double[]]$vals) {
 function Fmt-Span([double]$sec) {
     if ($sec -lt 120) { return ('{0:0}s' -f $sec) }
     if ($sec -lt 7200) { return ('{0:0}m' -f ($sec / 60)) }
+    if ($sec -ge 172800) { return ('{0:0.#}d' -f ($sec / 86400)) }
     return ('{0:0.0}h' -f ($sec / 3600))
 }
 
@@ -184,6 +187,20 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
     $ts = [DateTimeOffset]::FromUnixTimeSeconds([long]$d.time).ToLocalTime().ToString('HH:mm:ss')
     NL; W " $($d.host)" 'Cyan'
     W ("  up {0}d {1:00}h{2:00}m   updated {3}   Ctrl+C to quit" -f $up.Days, $up.Hours, $up.Minutes, $ts) 'DarkGray'
+
+    # Alerts: one line each, or a single quiet line when all is well.
+    $alerts = @($d.alerts | Where-Object { $_ })
+    NL; W ' ALERTS' 'Cyan'
+    if ($null -eq $d.alerts) { W '  (update serverstat.py on the server to get alerts)' 'DarkGray' }
+    elseif ($alerts.Count -eq 0) { W '  none' 'DarkGray' }
+    for ($i = 0; $i -lt $alerts.Count; $i++) {
+        $a = $alerts[$i]
+        if ($i -gt 0) { NL; W '       ' }
+        $since = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.since).ToLocalTime().ToString('HH:mm')
+        if ($a.level -eq 'crit') { W '  CRITICAL ' 'Red' } else { W '  WARNING  ' 'Yellow' }
+        W $a.message $(if ($a.level -eq 'crit') { 'Red' } else { 'Yellow' })
+        W "  since $since" 'DarkGray'
+    }
     NL
 
     # CPU
@@ -441,6 +458,25 @@ function Show-History([string]$span) {
     NL; W (' ' * $labelW); W ($a + (' ' * [math]::Max(1, $points - $a.Length - $b.Length)) + $b) 'DarkGray'
     if ($rows.Count -eq 0) { NL; W ' Nothing recorded in this period yet.' 'Yellow' }
 
+    # Alerts the recorder logged in this period, newest last.
+    $al = @($h.alerts | Where-Object { $_ })
+    NL; NL; W ' ALERTS' 'Cyan'
+    if ($null -eq $h.alerts) { W '  (update serverstat.py on the server to log alerts)' 'DarkGray' }
+    elseif ($al.Count -eq 0) { W "  none in the last $span" 'DarkGray' }
+    else { W ("  {0} in the last {1}" -f $al.Count, $span) 'DarkGray' }
+    $tf = 'ddd MMM d HH:mm'
+    foreach ($a in ($al | Select-Object -Last 30)) {
+        $st = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.started).ToLocalTime()
+        $end = $(if ($null -eq $a.ended) { 'still active' } else {
+            $e = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.ended).ToLocalTime()
+            'to ' + $e.ToString('HH:mm') + ' (' + (Fmt-Span ([double]$a.ended - [double]$a.started)) + ')' })
+        NL; W ('  ' + $st.ToString($tf) + '  ') 'Gray'
+        if ($a.level -eq 'crit') { W 'CRITICAL ' 'Red' } else { W 'WARNING  ' 'Yellow' }
+        W ([string]$a.message) $(if ($a.level -eq 'crit') { 'Red' } else { 'Yellow' })
+        W ('  ' + $end) $(if ($null -eq $a.ended) { 'Red' } else { 'DarkGray' })
+    }
+    if ($al.Count -gt 30) { NL; W ('  ... {0} older alerts not shown' -f ($al.Count - 30)) 'DarkGray' }
+
     Clear-Host
     foreach ($ln in $script:frame) {
         $used = 0
@@ -452,6 +488,59 @@ function Show-History([string]$span) {
         }
         Write-Host ''
     }
+}
+
+# ---- alerts: Windows notifications when an alert starts, gets worse or clears
+$script:known = @{}        # alert key -> last alert object seen
+$script:balloon = $null
+
+function Show-Popup([string]$title, [string]$text, [bool]$crit) {
+    if ($NoPopups) { return }
+    try {
+        # Windows 10/11 toast, through Windows PowerShell's own app id.
+        [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $esc = { param($x) [Security.SecurityElement]::Escape($x) }
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $audio = $(if ($crit) { "<audio src='ms-winsoundevent:Notification.Reminder'/>" } else { '' })
+        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$(& $esc $title)</text><text>$(& $esc $text)</text></binding></visual>$audio</toast>")
+        $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+        return
+    } catch { }
+    try {
+        # Fallback (PowerShell 7, older Windows): a tray balloon.
+        if (-not $script:balloon) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $script:balloon = New-Object System.Windows.Forms.NotifyIcon
+            $script:balloon.Icon = [System.Drawing.SystemIcons]::Warning
+            $script:balloon.Text = 'ServerPerf'
+            $script:balloon.Visible = $true
+        }
+        $script:balloon.ShowBalloonTip(10000, $title, $text, $(if ($crit) { 'Error' } else { 'Warning' }))
+    } catch { [Console]::Beep(880, 300) }
+}
+
+function Check-Alerts($d) {
+    if ($null -eq $d.alerts) { return }       # old serverstat.py without alerts
+    $now = @{}
+    foreach ($a in @($d.alerts | Where-Object { $_ })) {
+        $now[[string]$a.key] = $a
+        $old = $script:known[[string]$a.key]
+        if ($null -eq $old) {
+            Show-Popup ('{0}: {1}' -f $d.host, $(if ($a.level -eq 'crit') { 'CRITICAL' } else { 'Warning' })) $a.message ($a.level -eq 'crit')
+        } elseif ($old.level -ne 'crit' -and $a.level -eq 'crit') {
+            Show-Popup ('{0}: CRITICAL' -f $d.host) $a.message $true
+        }
+    }
+    foreach ($k in @($script:known.Keys)) {
+        if (-not $now.ContainsKey($k)) { Show-Popup ('{0}: back to normal' -f $d.host) ('Cleared: ' + $script:known[$k].message) $false }
+    }
+    $script:known = $now
+    try {
+        $n = $now.Count
+        $Host.UI.RawUI.WindowTitle = $(if ($n) { "($n alert$(if ($n -gt 1) { 's' })) ServerPerf $($d.host)" } else { "ServerPerf $($d.host)" })
+    } catch { }
 }
 
 if ($History) { Show-History $History; exit 0 }
@@ -477,6 +566,7 @@ try {
             }
             $lastW = $w; $lastH = $h
             Record-History $data
+            Check-Alerts $data
             Build-Frame $data $w $h
             Draw-Frame $w $h
         }
@@ -489,4 +579,5 @@ try {
 }
 finally {
     try { [Console]::CursorVisible = $oldCursor } catch { }
+    if ($script:balloon) { $script:balloon.Dispose() }
 }
