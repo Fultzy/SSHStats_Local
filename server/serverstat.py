@@ -975,6 +975,24 @@ def count_updates():
     return {}
 
 
+UPG_RE = re.compile(r"^(\S+?)/(\S+)\s+(\S+)\s+\S+\s+\[upgradable from: ([^\]]+)\]")
+
+
+def list_upgradable():
+    """The packages waiting to be updated, for the app's Updates window."""
+    out = {"packages": [], "reboot_required": os.path.exists("/var/run/reboot-required")}
+    if not shutil.which("apt"):
+        out["error"] = "apt is not available"
+        return out
+    txt, err = run_json(["apt", "list", "--upgradable"], timeout=120, any_exit=True)
+    for line in (txt or "").splitlines():
+        m = UPG_RE.match(line.strip())
+        if m:
+            out["packages"].append({"name": m.group(1), "to": m.group(3), "from": m.group(4),
+                                    "security": "-security" in m.group(2)})
+    return out
+
+
 # ---------------------------------------------------------------- IPMI (iDRAC): fans, power, board sensors
 # Reading the BMC needs root and /dev/ipmi0, so a small root service
 # (serverperf-ipmi, set up by install.sh) runs "--ipmi-loop" and writes
@@ -1826,6 +1844,7 @@ def main():
     ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
     ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
+    ap.add_argument("--upgradable", action="store_true", help="list packages waiting to be updated as JSON (for the desktop app)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -1852,6 +1871,9 @@ def main():
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.upgradable:
+        print(json.dumps(list_upgradable(), separators=(",", ":")))
         return
     if args.services:
         print(json.dumps(list_services(), separators=(",", ":")))

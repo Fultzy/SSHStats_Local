@@ -218,6 +218,13 @@ every argument and only does these things: start, stop or restart a service,
 read a service's logs, refresh and install apt updates, clear the apt cache,
 restart or shut down the server, and list the biggest folders under a path.
 
+**Install updates** on the card opens the Updates window: the packages
+waiting (security ones first), then one click runs `apt-get update` and
+`apt-get upgrade` on the server with apt's output live in the window. If the
+updates need a restart, it offers one (in 1 minute, with a Cancel button).
+Closing the window or losing the connection doesn't stop an install halfway;
+the full output is also kept in `/var/log/serverperf-admin.log`.
+
 The tradeoff: anyone who can log in as your user (for example with your SSH
 key) can do those things without your sudo password. They can't get a root
 shell or run anything else through it. To leave the controls out, install with

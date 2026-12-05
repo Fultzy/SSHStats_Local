@@ -37,7 +37,7 @@ namespace ServerPerf
                 var row = HealthRow((sec ?? 0) > 0 ? 1 : 0, "Updates",
                     upd == 0 ? "up to date" : Fmt.Num(upd, "0") + " waiting",
                     (sec ?? 0) > 0 ? Fmt.Num(sec, "0") + " security" : "");
-                row.ToolTip = "Install them on the server:  sudo apt update && sudo apt upgrade";
+                row.ToolTip = "Install them with the Install updates button below";
                 row.Margin = new Thickness(0, 8, 0, 3);
                 body.Children.Add(row);
             }
@@ -45,7 +45,7 @@ namespace ServerPerf
             {
                 var pk = Json.Arr(sy, "reboot_pkgs").OfType<string>().ToArray();
                 var row = HealthRow(1, "Restart needed", "yes", pk.Length > 0 ? "for " + string.Join(", ", pk.Take(3)) + (pk.Length > 3 ? " ..." : "") : "");
-                row.ToolTip = "Updates are installed but only take effect after:  sudo reboot";
+                row.ToolTip = "Updates are installed but only take effect after a restart (Restart server button below)";
                 body.Children.Add(row);
             }
             foreach (var e in Json.Arr(sy, "errors").OfType<string>())
@@ -55,11 +55,15 @@ namespace ServerPerf
                 t.Margin = new Thickness(0, 8, 0, 0);
                 body.Children.Add(t);
             }
+            var btns = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
             var all = SmallButton("All services", "Every service on the server, with start, stop, restart and logs");
             all.Click += (s, e) => ShowServices();
-            all.HorizontalAlignment = HorizontalAlignment.Left;
-            all.Margin = new Thickness(0, 10, 0, 0);
-            body.Children.Add(all);
+            btns.Children.Add(all);
+            var updb = SmallButton((upd ?? 0) > 0 ? "Install updates" : reboot ? "Restart server" : "Updates",
+                "See what's waiting, install it with live progress, and restart if needed");
+            updb.Click += (s, e) => ShowUpdates();
+            btns.Children.Add(updb);
+            body.Children.Add(btns);
             return card;
         }
     }

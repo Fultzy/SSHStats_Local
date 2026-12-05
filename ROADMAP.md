@@ -27,7 +27,7 @@ allows only these actions (a narrow sudoers rule), never blanket sudo.
 - [x] **1. Instances.** Start, stop (force stop if it hangs), restart and snapshot
       VMs and containers, and open a shell inside one.
 - [x] **2. Services.** Start or restart a systemd service and read its recent logs.
-- [ ] **3. Updates.** Install pending updates with live progress, then restart if needed.
+- [x] **3. Updates.** Install pending updates with live progress, then restart if needed.
 - [ ] **4. Power.** Restart or shut down the server, and power it on again through
       the iDRAC.
 - [ ] **5. Housekeeping.** Clear the apt cache and old packages, prune old
