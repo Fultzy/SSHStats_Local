@@ -24,6 +24,7 @@ namespace ServerPerf
         bool hintedTray;
         bool exiting;
         bool connected;
+        Dictionary<string, object> lastSample;
 
         // header
         readonly TextBlock hostText = Text("", 26, Theme.Text, FontWeights.SemiBold);
@@ -180,6 +181,20 @@ namespace ServerPerf
             return c;
         }
 
+        /// <summary>A live chart scaled to its data (at least 0..minRange), with its top value labelled.</summary>
+        Chart Live(double height, double minRange, Func<double, string> format, params Tuple<string, string, Color>[] series)
+        {
+            var c = LiveChart(height, 0, 0, series);
+            c.MinRange = minRange;
+            c.TopLabel = true;
+            c.Format = format;
+            return c;
+        }
+
+        static string PctF(double v) { return v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "%"; }
+        static string DegF(double v) { return v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "\u00b0"; }
+        static string RateF(double v) { return Fmt.Rate(v); }
+
         static Tuple<string, string, Color> L(string name, string key, Color c) { return Tuple.Create(name, key, c); }
 
         // ------------------------------------------------------------ layout
@@ -223,10 +238,10 @@ namespace ServerPerf
                 b.Click += (s, e) => LoadHistory(sp);
                 rangeBar.Children.Add(b);
             }
-            DockPanel.SetDock(rangeBar, Dock.Left);
+            DockPanel.SetDock(rangeBar, Dock.Top);
             bar.Children.Add(rangeBar);
-            historyStatus.HorizontalAlignment = HorizontalAlignment.Right;
-            historyStatus.Margin = new Thickness(12, 0, 0, 6);
+            historyStatus.Margin = new Thickness(2, 0, 0, 2);
+            historyStatus.TextWrapping = TextWrapping.Wrap;
             bar.Children.Add(historyStatus);
             DockPanel.SetDock(bar, Dock.Top);
             historyPage.Children.Add(bar);
@@ -271,6 +286,46 @@ namespace ServerPerf
             stream.Line += line => Dispatcher.BeginInvoke(new Action(() => OnSample(line)));
             stream.Status += msg => Dispatcher.BeginInvoke(new Action(() => OnStatus(msg)));
             stream.Start();
+            SeedLive(server);
+        }
+
+        /// <summary>
+        /// Fill the live charts with the recorder's last 10 minutes, so they
+        /// aren't empty right after the app starts. Quietly does nothing
+        /// without the recorder.
+        /// </summary>
+        async void SeedLive(string srv)
+        {
+            Dictionary<string, object> h;
+            try
+            {
+                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write",
+                    Config.Python, Config.RemoteScript));
+                h = Json.Parse(json);
+            }
+            catch (Exception) { return; }
+            if (srv != server || h == null || Json.Get(h, "error") != null) return;
+            var series = Json.Obj(h, "series");
+            if (series == null) return;
+            int per = Math.Max(1, (int)Math.Round((Json.Num(h, "step") ?? 15) / Config.Interval));
+            var map = new Dictionary<string, string>
+            {
+                { "cpu", "cpu" }, { "mem", "mem" }, { "swap", "swap" }, { "cpu_temp", "cpu_temp" },
+                { "net_rx", "rx" }, { "net_tx", "tx" }, { "io_read", "rd" }, { "io_write", "wr" },
+            };
+            foreach (var kv in map)
+            {
+                var vals = Json.Arr(series, kv.Key).Select(x => Json.ToNum(x) ?? double.NaN).ToList();
+                while (vals.Count > 0 && double.IsNaN(vals[vals.Count - 1])) vals.RemoveAt(vals.Count - 1);
+                if (vals.Count == 0) continue;
+                var seed = new List<double>();
+                foreach (var v in vals) for (int i = 0; i < per; i++) seed.Add(v);
+                List<double> q;
+                if (!live.TryGetValue(kv.Value, out q)) live[kv.Value] = q = new List<double>();
+                q.InsertRange(0, seed);
+                if (q.Count > LiveSlots) q.RemoveRange(0, q.Count - LiveSlots);
+            }
+            if (lastSample != null) RenderLive(lastSample);
         }
 
         void SetStatus(bool ok, string text)
@@ -325,6 +380,7 @@ namespace ServerPerf
                 server, upText, Fmt.Local(Json.Num(d, "time") ?? 0)));
 
             UpdateAlerts(d, host);
+            lastSample = d;
             RenderLive(d);
         }
 
@@ -347,20 +403,20 @@ namespace ServerPerf
             tiles.Children.Clear();
             tiles.Children.Add(Tile("CPU", cp, Fmt.Num(cp, "0") + "%", Theme.PctColor(cp ?? 0),
                 Fmt.Num(Json.Num(cpu, "freq_mhz") / 1000.0, "0.00") + " GHz", "load " + Fmt.Num(Json.ToNum(Json.Arr(cpu, "load_avg").FirstOrDefault()), "0.00"),
-                "cpu", 0, 100, Theme.Accent));
+                "cpu", 20, 0, Theme.Accent));
             tiles.Children.Add(Tile("Memory", mp, Fmt.Num(mp, "0") + "%", Theme.PctColor(mp ?? 0),
                 Fmt.Bytes(Json.Num(mem, "used_bytes")) + " used", "of " + Fmt.Bytes(Json.Num(mem, "total_bytes")),
-                "mem", 0, 100, Theme.Purple));
+                "mem", 20, 0, Theme.Purple));
             if (ct != null)
                 tiles.Children.Add(Tile("CPU temp", ct, Fmt.Num(ct, "0") + "°", Theme.TempColor(ct.Value),
-                    TempWord(ct.Value), MaxTempText(temps), "cpu_temp", 20, 100, Theme.Orange));
+                    TempWord(ct.Value), MaxTempText(temps), "cpu_temp", 50, 0, Theme.Orange));
             if (disks.Length > 0)
             {
                 var full = disks.OrderByDescending(k => Json.Num(k, "used_percent") ?? 0).First();
                 double? fp = Json.Num(full, "used_percent");
                 double free = disks.Sum(k => Json.Num(k, "free_bytes") ?? 0);
                 tiles.Children.Add(Tile("Storage", fp, Fmt.Num(fp, "0") + "%", Theme.PctColor(fp ?? 0),
-                    "fullest: " + Names.Mount(Json.Str(full, "mount")), Fmt.Bytes(free) + " free in all", null, 0, 0, Theme.Accent));
+                    "fullest " + Names.Last(Json.Str(full, "mount")), Fmt.Bytes(free) + " free", null, 0, 0, Theme.Accent));
             }
 
             // ---- detail cards
@@ -371,7 +427,7 @@ namespace ServerPerf
             var model = (Json.Str(cpu, "model") ?? "").Replace("(R)", "").Replace("(TM)", "").Replace(" CPU", "");
             cards.Children.Add(TitledCard("Processor", Fmt.Pct(cp), Theme.PctColor(cp ?? 0), out body,
                 model + "  ·  " + Json.Str(cpu, "count") + " threads"));
-            body.Children.Add(LiveChart(110, 0, 100, L("CPU", "cpu", Theme.Accent)));
+            body.Children.Add(Live(110, 20, PctF, L("CPU", "cpu", Theme.Accent)));
             body.Children.Add(Caption("last 10 minutes"));
             var cores = Json.Arr(cpu, "per_core_percent");
             if (cores.Length > 0)
@@ -405,7 +461,7 @@ namespace ServerPerf
             bool hasSwap = (Json.Num(mem, "swap_total_bytes") ?? 0) > 0;
             cards.Children.Add(TitledCard("Memory", Fmt.Pct(mp), Theme.PctColor(mp ?? 0), out body,
                 Fmt.Bytes(Json.Num(mem, "total_bytes")) + " installed"));
-            body.Children.Add(LiveChart(110, 0, 100, L("Memory", "mem", Theme.Purple), L("Swap", "swap", Theme.Pink)));
+            body.Children.Add(Live(110, 20, PctF, L("Memory", "mem", Theme.Purple), L("Swap", "swap", Theme.Pink)));
             var legend = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
             legend.Children.Add(Dot(Theme.Purple, "Memory"));
             if (hasSwap) legend.Children.Add(Dot(Theme.Pink, "Swap"));
@@ -423,7 +479,7 @@ namespace ServerPerf
                 double? gp = Json.Num(g, "usage_percent");
                 string idx = Json.Str(g, "index");
                 cards.Children.Add(TitledCard("GPU " + idx, Fmt.Pct(gp), Theme.PctColor(gp ?? 0), out body, Json.Str(g, "name")));
-                body.Children.Add(LiveChart(90, 0, 100, L("GPU", "gpu" + idx, Theme.Green)));
+                body.Children.Add(Live(90, 20, PctF, L("GPU", "gpu" + idx, Theme.Green)));
                 double? vt = Json.Num(g, "mem_total_bytes"), vu = Json.Num(g, "mem_used_bytes");
                 double? gt = Json.Num(g, "celsius");
                 body.Children.Add(Stats(
@@ -469,7 +525,7 @@ namespace ServerPerf
             if (sensors.Length > 0)
             {
                 cards.Children.Add(TitledCard("Temperatures", Fmt.Temp(ct), Theme.TempColor(ct ?? 0), out body, "CPU package and every other sensor"));
-                body.Children.Add(LiveChart(70, 20, 100, L("CPU", "cpu_temp", Theme.Orange)));
+                body.Children.Add(Live(70, 50, DegF, L("CPU", "cpu_temp", Theme.Orange)));
                 var names = Names.Sensors(sensors.Select(s => Tuple.Create(Json.Str(s, "chip"), Json.Str(s, "label"))).ToList());
                 var order = Enumerable.Range(0, sensors.Length).OrderBy(i => names[i].StartsWith("CPU") ? 0 : 1).ThenBy(i => names[i]).ToList();
                 var ug = new UniformGrid { Columns = 2, Margin = new Thickness(0, 10, 0, 0) };
@@ -500,7 +556,7 @@ namespace ServerPerf
         static string MaxTempText(Dictionary<string, object> temps)
         {
             var hi = Json.Arr(temps, "sensors").Select(s => Json.Num(s, "celsius") ?? 0).DefaultIfEmpty(0).Max();
-            return "hottest sensor " + Fmt.Temp(hi);
+            return "hottest " + Fmt.Temp(hi);
         }
 
         static TextBlock Caption(string s)
@@ -517,15 +573,16 @@ namespace ServerPerf
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition());
             double ring = value == null ? double.NaN : chartKey == "cpu_temp" ? (value.Value - 20) / 80 * 100 : value.Value;
-            var gauge = new Gauge(92) { Value = ring, Big = big, Color = color };
+            var gauge = new Gauge(84) { Value = ring, Big = big, Color = color };
             g.Children.Add(gauge);
-            var right = new StackPanel { Margin = new Thickness(14, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var right = new StackPanel { Margin = new Thickness(12, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             right.Children.Add(Text(title.ToUpperInvariant(), 12, Theme.Dim, FontWeights.SemiBold));
             right.Children.Add(Text(line1, 14, Theme.Text));
             right.Children.Add(Text(line2, 13, Theme.Dim));
             if (chartKey != null)
             {
-                var c = LiveChart(30, min, max, L(title, chartKey, chartColor));
+                var c = LiveChart(28, 0, 0, L(title, chartKey, chartColor));
+                c.MinRange = min;
                 c.Margin = new Thickness(0, 6, 0, 0);
                 right.Children.Add(c);
             }
@@ -538,7 +595,7 @@ namespace ServerPerf
         {
             StackPanel body;
             var card = TitledCard(title, null, c1, out body, note);
-            body.Children.Add(LiveChart(90, 0, 0, L(n1, k1, c1), L(n2, k2, c2)));
+            body.Children.Add(Live(90, 1024, RateF, L(n1, k1, c1), L(n2, k2, c2)));
             var v1 = LiveValues(k1); var v2 = LiveValues(k2);
             Func<double[], double?> now = v => v.Length > 0 && !double.IsNaN(v[v.Length - 1]) ? (double?)v[v.Length - 1] : null;
             Func<double[], double> peak = v => v.Where(x => !double.IsNaN(x)).DefaultIfEmpty(0).Max();
@@ -652,6 +709,13 @@ namespace ServerPerf
             RenderHistory(h, span);
         }
 
+        static readonly Color[] SensorColors =
+        {
+            Color.FromRgb(0x3d, 0xd6, 0xc6), Color.FromRgb(0xb3, 0x88, 0xff), Color.FromRgb(0x4f, 0xc3, 0xf7),
+            Color.FromRgb(0xff, 0x7e, 0xb6), Color.FromRgb(0xff, 0xc8, 0x3d), Color.FromRgb(0x9e, 0xa7, 0xff),
+            Color.FromRgb(0x5c, 0xd6, 0x8a), Color.FromRgb(0xd4, 0xe1, 0x57),
+        };
+
         void RenderHistory(Dictionary<string, object> h, string span)
         {
             var series = Json.Obj(h, "series") ?? new Dictionary<string, object>();
@@ -660,12 +724,25 @@ namespace ServerPerf
             double spanSec = to - from;
             string tf = spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
             var times = Json.Arr(h, "times").Select(x => Json.ToNum(x) ?? 0).ToArray();
-            string status = "One point every " + Fmt.Span(Json.Num(h, "step") ?? 0);
+            // Start the charts where the recording starts, not at an empty left edge.
+            int first = times.Length;
+            foreach (var key in series.Keys)
+            {
+                var arr = Json.Arr(series, key);
+                for (int i = 0; i < arr.Length && i < first; i++)
+                    if (Json.ToNum(arr[i]) != null) { first = i; break; }
+            }
+            if (first >= times.Length - 1) first = 0;
+            first = Math.Max(0, first - 1);
+            times = times.Skip(first).ToArray();
+            if (times.Length > 1) { from = times[0]; spanSec = to - from; }
+            tf = spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
+            string status = "Last " + span + ", one point every " + Fmt.Span(Json.Num(h, "step") ?? 0);
             double? since = Json.Num(h, "recording_since");
-            if (since != null && since > from) status += "  ·  recording since " + Fmt.Local(since.Value).ToString("ddd MMM d, HH:mm");
+            if (first > 0 && since != null) status += "  \u00b7  recording started " + Fmt.Local(since.Value).ToString("ddd MMM d, HH:mm") + ", so the charts begin there";
             historyStatus.Text = status;
 
-            Func<string, double[]> vals = k => Json.Arr(series, k).Select(x => Json.ToNum(x) ?? double.NaN).ToArray();
+            Func<string, double[]> vals = k => Json.Arr(series, k).Skip(first).Select(x => Json.ToNum(x) ?? double.NaN).ToArray();
             Func<double, string> pct = v => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "%";
             Func<double, string> deg = v => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "°";
             Func<double, string> rate = v => Fmt.Rate(v);
@@ -725,7 +802,7 @@ namespace ServerPerf
             int pi = 0;
             foreach (var k in tempKeys.OrderBy(k => tnames[k].StartsWith("CPU") ? 0 : 1).ThenBy(k => tnames[k]))
             {
-                Color c = tnames[k] == "CPU package" ? Theme.Orange : Theme.Palette[(pi++ * 2 + 1) % Theme.Palette.Length];
+                Color c = tnames[k] == "CPU package" ? Theme.Orange : SensorColors[pi++ % SensorColors.Length];
                 tlist.Add(T(tnames[k], k, c));
             }
             chartCard("Temperatures", tlist, 20, 100, deg);

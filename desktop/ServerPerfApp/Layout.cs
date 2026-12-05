@@ -85,6 +85,14 @@ namespace ServerPerf
             return parts.Length >= 2 ? "…/" + parts[parts.Length - 2] + "/" + parts[parts.Length - 1] : m;
         }
 
+        /// <summary>The last part of a mount path: /mnt/bulk -> bulk, / -> /.</summary>
+        public static string Last(string m)
+        {
+            if (string.IsNullOrEmpty(m)) return "?";
+            var parts = m.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 0 ? "/" : parts[parts.Length - 1];
+        }
+
         /// <summary>Names for every sensor in order, numbering repeated chips (jc42 x4 -> RAM 1..4).</summary>
         public static List<string> Sensors(IList<Tuple<string, string>> chipLabels)
         {

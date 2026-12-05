@@ -26,6 +26,8 @@ namespace ServerPerf
         public List<Series> Series = new List<Series>();
         public double Min = 0;
         public double Max = 100;              // Max <= Min: scale to the data
+        public double MinRange = 0;           // when scaling to the data, show at least Min..MinRange
+        public bool TopLabel;                 // small label of the top of the scale, inside the chart
         public int Slots;                     // > 0: fixed number of slots, filled from the right
         public int BridgeGap = 4;
         public bool Axes;                     // y labels on the left, time labels below
@@ -64,8 +66,9 @@ namespace ServerPerf
                 foreach (var v in s.Values)
                     if (!double.IsNaN(v) && v > hi) hi = v;
             lo = 0;
+            hi *= 1.15;  // headroom above the peak
+            if (hi < MinRange) hi = MinRange;
             if (hi <= lo) hi = lo + 1;
-            hi *= 1.1;   // headroom above the peak
         }
 
         Rect Plot()
@@ -88,10 +91,16 @@ namespace ServerPerf
             var grid = new Pen(Theme.GridLine, 1);
             grid.Freeze();
             double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            for (int g = 1; g < 4; g++)
+            int lines = r.Height < 50 ? 0 : r.Height < 100 ? 2 : 4;
+            for (int g = 1; g < lines; g++)
             {
-                double y = Math.Round(r.Top + r.Height * g / 4) + 0.5;
+                double y = Math.Round(r.Top + r.Height * g / lines) + 0.5;
                 dc.DrawLine(grid, new Point(r.Left, y), new Point(r.Right, y));
+            }
+            if (TopLabel && !Axes)
+            {
+                var t = Text(Format(hi), Theme.Dim, dpi, 10);
+                dc.DrawText(t, new Point(r.Left + 5, r.Top + 3));
             }
             if (Axes)
             {
