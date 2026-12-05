@@ -19,6 +19,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 VERSION = 1
@@ -349,6 +350,228 @@ def rates(prev, cur, dt, keys):
     return res
 
 
+# ---------------------------------------------------------------- VMs and containers
+# Incus (and LXD-compatible "incus list" output) and Docker, if installed and
+# this user may use them. Asking them takes a moment, so a background thread
+# polls every few seconds and the samples carry its latest answer.
+SIZE_UNITS = {"": 1, "b": 1, "k": 1e3, "kb": 1e3, "m": 1e6, "mb": 1e6, "g": 1e9, "gb": 1e9,
+              "t": 1e12, "tb": 1e12, "kib": 1024.0, "mib": 1024.0 ** 2, "gib": 1024.0 ** 3,
+              "tib": 1024.0 ** 4}
+
+
+def parse_size(s):
+    """'4GiB' -> 4294967296, '12.5MB' -> 12500000, '1.2kB' -> 1200. None if unknown."""
+    if s is None:
+        return None
+    s = str(s).strip().lower().replace(" ", "")
+    i = 0
+    while i < len(s) and (s[i].isdigit() or s[i] == "."):
+        i += 1
+    try:
+        return float(s[:i]) * SIZE_UNITS[s[i:]]
+    except (ValueError, KeyError):
+        return None
+
+
+def run_json(args, timeout=20):
+    """Run a command; returns (stdout, error message)."""
+    try:
+        p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "%s: %s" % (args[0], e)
+    if p.returncode != 0:
+        err = (p.stderr or "").strip().splitlines()
+        return None, "%s: %s" % (args[0], err[-1] if err else "exit code %d" % p.returncode)
+    return p.stdout, None
+
+
+def incus_instances():
+    exe = shutil.which("incus")
+    if not exe:
+        return [], None
+    out, err = run_json([exe, "list", "--all-projects", "--format", "json"])
+    if err and "all-projects" in err:
+        out, err = run_json([exe, "list", "--format", "json"])
+    if err:
+        if "permission denied" in err.lower() or "socket" in err.lower():
+            err += " (add this user to the incus-admin group: sudo usermod -aG incus-admin $USER)"
+        return [], err
+    try:
+        data = json.loads(out or "[]")
+    except ValueError as e:
+        return [], "incus: bad JSON (%s)" % e
+    res = []
+    ncpu = os.cpu_count() or 1
+    for inst in data if isinstance(data, list) else []:
+        st = inst.get("state") or {}
+        cfg = inst.get("expanded_config") or inst.get("config") or {}
+        mem = st.get("memory") or {}
+        net = st.get("network") or {}
+        rx = tx = 0
+        ipv4 = None
+        for ifname, nic in net.items():
+            if ifname == "lo" or not isinstance(nic, dict):
+                continue
+            c = nic.get("counters") or {}
+            rx += c.get("bytes_received") or 0
+            tx += c.get("bytes_sent") or 0
+            for a in nic.get("addresses") or []:
+                if ipv4 is None and a.get("family") == "inet" and a.get("scope") == "global":
+                    ipv4 = a.get("address")
+        disk = 0
+        for d in (st.get("disk") or {}).values():
+            if isinstance(d, dict):
+                disk += d.get("usage") or 0
+        limit = mem.get("total") or None
+        lm = cfg.get("limits.memory")
+        if not limit and lm:
+            if lm.endswith("%"):
+                try:
+                    limit = float(lm[:-1]) / 100 * memory_section()["total_bytes"]
+                except ValueError:
+                    limit = None
+            else:
+                limit = parse_size(lm)
+        cores = cfg.get("limits.cpu")
+        try:
+            cores = int(cores) if cores and "-" not in cores and "," not in cores else None
+        except ValueError:
+            cores = None
+        status = (inst.get("status") or st.get("status") or "unknown").lower()
+        project = inst.get("project")
+        name = inst.get("name") or "?"
+        res.append({
+            "source": "incus",
+            "name": name if not project or project == "default" else "%s/%s" % (project, name),
+            "type": "vm" if inst.get("type") == "virtual-machine" else "container",
+            "status": status,
+            "image": (cfg.get("image.os") or "") + (" " + cfg.get("image.release") if cfg.get("image.release") else ""),
+            "cpu_limit": cores or ncpu,
+            "mem_used_bytes": mem.get("usage") if status == "running" else None,
+            "mem_limit_bytes": int(limit) if limit else None,
+            "disk_used_bytes": disk or None,
+            "processes": st.get("processes") if status == "running" else None,
+            "ipv4": ipv4,
+            "_cpu_ns": (st.get("cpu") or {}).get("usage"),
+            "_rx": rx, "_tx": tx,
+        })
+    return res, None
+
+
+def docker_instances():
+    exe = shutil.which("docker")
+    if not exe:
+        return [], None
+    out, err = run_json([exe, "ps", "-a", "--format", "{{json .}}"])
+    if err:
+        if "permission denied" in err.lower():
+            return [], err + " (add this user to the docker group: sudo usermod -aG docker $USER)"
+        return [], None   # docker installed but its daemon isn't running: nothing to show
+    items = {}
+    for line in (out or "").splitlines():
+        try:
+            c = json.loads(line)
+        except ValueError:
+            continue
+        name = c.get("Names") or c.get("ID") or "?"
+        items[name] = {
+            "source": "docker", "name": name, "type": "docker",
+            "status": (c.get("State") or "unknown").lower(), "image": c.get("Image") or "",
+            "cpu_limit": os.cpu_count() or 1, "mem_used_bytes": None, "mem_limit_bytes": None,
+            "disk_used_bytes": None, "processes": None, "ipv4": None,
+            "cpu_percent": None, "_rx": None, "_tx": None,
+        }
+    if any(i["status"] == "running" for i in items.values()):
+        out, err2 = run_json([exe, "stats", "--no-stream", "--format", "{{json .}}"], timeout=30)
+        for line in (out or "").splitlines():
+            try:
+                c = json.loads(line)
+            except ValueError:
+                continue
+            i = items.get(c.get("Name"))
+            if not i:
+                continue
+            try:
+                # docker: 100% = one core; we report percent of the whole host.
+                i["cpu_percent"] = round(float(c.get("CPUPerc", "0").rstrip("%")) / (os.cpu_count() or 1), 1)
+            except ValueError:
+                pass
+            used, _, lim = (c.get("MemUsage") or "").partition("/")
+            i["mem_used_bytes"] = parse_size(used)
+            i["mem_limit_bytes"] = parse_size(lim)
+            rx, _, tx = (c.get("NetIO") or "").partition("/")
+            i["_rx"], i["_tx"] = parse_size(rx), parse_size(tx)
+            try:
+                i["processes"] = int(c.get("PIDs"))
+            except (TypeError, ValueError):
+                pass
+    return list(items.values()), None
+
+
+class InstanceWatcher:
+    """Polls Incus and Docker in the background; rates come from successive polls."""
+
+    def __init__(self, period=5.0):
+        self.period = period
+        self.items, self.errors = [], []
+        self.prev = {}      # key -> (time, cpu_ns, rx, tx)
+        self.lock = threading.Lock()
+        self.enabled = bool(shutil.which("incus") or shutil.which("docker"))
+
+    def start(self):
+        if not self.enabled:
+            return self
+        t = threading.Thread(target=self.loop, name="instances")
+        t.daemon = True
+        t.start()
+        return self
+
+    def loop(self):
+        while True:
+            start = time.time()
+            try:
+                self.poll()
+            except Exception as e:  # keep the main report going no matter what
+                with self.lock:
+                    self.errors = ["instances: %s" % e]
+            time.sleep(max(1.0, self.period - (time.time() - start)))
+
+    def poll(self):
+        now = time.time()
+        items, errors = [], []
+        for fn in (incus_instances, docker_instances):
+            got, err = fn()
+            items += got
+            if err:
+                errors.append(err)
+        ncpu = os.cpu_count() or 1
+        prev = {}
+        for i in items:
+            key = i["source"] + ":" + i["name"]
+            cpu_ns, rx, tx = i.pop("_cpu_ns", None), i.pop("_rx", None), i.pop("_tx", None)
+            p = self.prev.get(key)
+            if "cpu_percent" not in i:
+                i["cpu_percent"] = None
+                if p and cpu_ns is not None and p[1] is not None and now > p[0]:
+                    i["cpu_percent"] = round(max(0.0, (cpu_ns - p[1]) / 1e9 / (now - p[0]) / ncpu * 100), 1)
+            i["rx_bps"] = i["tx_bps"] = None
+            if p and rx is not None and p[2] is not None and now > p[0]:
+                i["rx_bps"] = max(0, int((rx - p[2]) / (now - p[0])))
+                i["tx_bps"] = max(0, int((tx - p[3]) / (now - p[0])))
+            if i["status"] != "running":
+                i["cpu_percent"] = i["rx_bps"] = i["tx_bps"] = None
+            prev[key] = (now, cpu_ns, rx, tx)
+        items.sort(key=lambda i: (i["status"] != "running", i["source"], i["name"]))
+        with self.lock:
+            self.prev = prev
+            self.items, self.errors = items, errors
+
+    def snapshot(self):
+        with self.lock:
+            return [dict(i) for i in self.items], list(self.errors)
+
+
 # ---------------------------------------------------------------- top level
 def uptime_seconds():
     v = read("/proc/uptime")
@@ -356,7 +579,8 @@ def uptime_seconds():
 
 
 class Sampler:
-    def __init__(self):
+    def __init__(self, instances=None):
+        self.instances = instances   # an InstanceWatcher, or None
         self.t = time.time()
         self.cpu = cpu_times()
         self.io = diskio_counters()
@@ -379,6 +603,9 @@ class Sampler:
             "disk_io": rates(self.io, io, dt, ("read_bps", "write_bps")),
             "network": rates(self.net, net, dt, ("rx_bps", "tx_bps")),
         }
+        if self.instances is not None and self.instances.enabled:
+            # Only present when Incus or Docker is installed (older viewers ignore it).
+            report["instances"], report["instance_errors"] = self.instances.snapshot()
         self.t, self.cpu, self.io, self.net = now, cpu, io, net
         return report
 
@@ -430,6 +657,12 @@ def summarize(r):
             k = "temp:%s/%s #%d" % (s["chip"], s["label"], n)
             n += 1
         put(k, s["celsius"])
+    for i in r.get("instances") or []:
+        if i.get("status") == "running":
+            put("inst_cpu:" + i["name"], i.get("cpu_percent"))
+            put("inst_mem:" + i["name"], i.get("mem_used_bytes"))
+    if r.get("instances") is not None:
+        put("inst_running", sum(1 for i in r["instances"] if i.get("status") == "running"))
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", sum(x["rx_bps"] for x in r["network"]))
@@ -491,7 +724,7 @@ def record(interval, path, alerts_path=None):
     db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
     db.commit()
     engine = AlertEngine(alerts_path or DEFAULT_ALERTS_FILE)
-    s = Sampler()
+    s = Sampler(InstanceWatcher(max(5.0, interval)).start())
     time.sleep(min(interval, 1.0))
     try:
         record_loop(db, engine, s, interval)
@@ -791,6 +1024,13 @@ def as_text(r):
         lines.append("DISK %-20s %5.1f%%  %s / %s  (%s free)" % (
             d["mount"], d["used_percent"], human(d["used_bytes"]),
             human(d["total_bytes"]), human(d["free_bytes"])))
+    for i in r.get("instances") or []:
+        lines.append("%-4s %-22s %-8s cpu %5s%%  mem %s / %s  %s" % (
+            {"vm": "VM", "container": "CT", "docker": "DKR"}.get(i["type"], "?"), i["name"][:22], i["status"],
+            "-" if i.get("cpu_percent") is None else "%.1f" % i["cpu_percent"],
+            human(i.get("mem_used_bytes")), human(i.get("mem_limit_bytes")), i.get("ipv4") or ""))
+    for e in r.get("instance_errors") or []:
+        lines.append("INST " + e)
     for s in t["sensors"]:
         lines.append("TEMP %-12s %-16s %5.1f C" % (s["chip"], s["label"], s["celsius"]))
     return "\n".join(lines)
@@ -834,7 +1074,14 @@ def main():
         print(json.dumps({"rules": rules}, indent=2))
         return
 
-    s = Sampler()
+    watcher = InstanceWatcher(max(5.0, interval))
+    if args.stream:
+        watcher.start()
+    elif watcher.enabled:
+        watcher.poll()          # one-shot: two quick polls give CPU and network rates
+        time.sleep(1.0)
+        watcher.poll()
+    s = Sampler(watcher)
     engine = AlertEngine(args.alerts_file)
     engine.seed(args.db)
 

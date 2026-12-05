@@ -302,6 +302,37 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W ('down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'; W ('  up {0,9}    ' -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
     }
 
+    # VMs and containers (only when the server reports them).
+    $inst = @($d.instances | Where-Object { $_ })
+    $instErr = @($d.instance_errors | Where-Object { $_ })
+    if ($inst.Count -gt 0 -or $instErr.Count -gt 0) {
+        NL; NL; W ' INST  ' 'Cyan'
+        $run = @($inst | Where-Object { $_.status -eq 'running' }).Count
+        W ('{0} running, {1} stopped' -f $run, ($inst.Count - $run)) 'Gray'
+        if ($inst.Count -gt 0) {
+            $nmW = [math]::Min(24, [math]::Max(6, ($inst | ForEach-Object { ([string]$_.name).Length } | Measure-Object -Maximum).Maximum))
+            $barW = [math]::Max(6, [math]::Min(20, $avail - $nmW - 62))
+            foreach ($x in $inst) {
+                NL; W '  '
+                $kind = switch ($x.type) { 'vm' { 'VM ' } 'docker' { 'DKR' } default { 'CT ' } }
+                $on = $x.status -eq 'running'
+                W ([string][char]0x25CF + ' ') $(if ($on) { 'Green' } else { 'DarkGray' })
+                W ($kind + ' ') 'DarkCyan'
+                W ((Fit ([string]$x.name) $nmW).PadRight($nmW) + ' ') $(if ($on) { 'White' } else { 'DarkGray' })
+                if (-not $on) { W ([string]$x.status) 'DarkGray'; continue }
+                Bar $x.cpu_percent $barW
+                W (' {0,5:0.0}%' -f [double]$x.cpu_percent) (Pct-Color $x.cpu_percent)
+                $mem = Fmt-Bytes $x.mem_used_bytes
+                if ($x.mem_limit_bytes) { $mem = '{0}/{1}' -f $mem, (Fmt-Bytes $x.mem_limit_bytes) }
+                W ('  mem {0,-17}' -f $mem) 'Gray'
+                W (' down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'
+                W ('  up {0,9}' -f (Fmt-Rate $x.tx_bps)) 'Yellow'
+                if ($x.ipv4) { W ('  ' + $x.ipv4) 'DarkGray' }
+            }
+        }
+        foreach ($e in $instErr) { NL; W ('  ' + $e) 'Yellow' }
+    }
+
     # Temperature sensors: a grid of evenly stretched columns.
     $sensors = @($d.temps.sensors | Where-Object { $_ })
     if ($sensors.Count -gt 0) {

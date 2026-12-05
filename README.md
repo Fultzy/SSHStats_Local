@@ -153,6 +153,19 @@ seconds, and optionally `exclude` (a list of patterns), `hysteresis`, and
 The first rule that matches a value wins. Changes apply within a reading, with
 no restart. Remove a rule to turn that alert off.
 
+## VMs and containers
+
+When `incus` or `docker` is on the server, each reading also lists their
+instances: name, type, status, image, CPU (as a share of the whole server),
+memory used and limit, disk, network rates and IP address. The console shows
+them in an `INST` section, the recorder keeps `inst_cpu:<name>` and
+`inst_mem:<name>`, and the desktop app has an Instances tab.
+
+The user running the script needs to be allowed to ask: add it to the
+`incus-admin` group for Incus (`sudo usermod -aG incus-admin $USER`) and to the
+`docker` group for Docker, then log in again and rerun `server/install.sh` so the
+recorder restarts. If it isn't allowed, the console and the app say so.
+
 ## Desktop app
 
 `ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
@@ -165,6 +178,9 @@ part of Windows 10 and 11. It uses the same server as the console view
   and disk I/O, and temperatures, with charts of the last 10 minutes.
 - **History** tab: charts for the last 1h, 6h, 24h, 7d, 30d or 1y from the recorder,
   with min, average and max, and the alerts logged in that period.
+- **Instances** tab: each running Incus container or VM and Docker container,
+  with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
+  together, and per-instance CPU and memory history.
 - **Alerts** show in red and yellow under the title, the tray icon turns yellow
   or red, and Windows shows a notification when an alert starts, turns critical
   or clears.
