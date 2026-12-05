@@ -9,6 +9,7 @@
 
 .EXAMPLE
   .\serverperf.ps1                 (uses the server saved in server.txt)
+  .\serverperf.ps1 -History 24h    (recorded history instead of the live view)
   .\serverperf.ps1 me@myserver
   .\serverperf.ps1 me@192.168.1.50 -Interval 1
   .\serverperf.ps1 myserver -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
@@ -21,7 +22,10 @@ param(
     [string]$RemoteScript = '~/serverperf/serverstat.py',
     [string]$Python = 'python3',
     # Mounts to leave out of the DISKS list (EFI boot partitions by default).
-    [string[]]$HideMounts = @('/boot/efi', '/efi', '/boot/firmware')
+    [string[]]$HideMounts = @('/boot/efi', '/efi', '/boot/firmware'),
+    # Show recorded history instead of the live view, e.g. 1h, 24h, 7d, 30d.
+    # Needs the recorder service on the server (see README).
+    [string]$History
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,7 +93,82 @@ function Fit([string]$s, [int]$n) {
     return '...' + $s.Substring($s.Length - $n + 3)
 }
 
-function Build-Frame($d, [int]$width) {
+# ---- history: recent samples kept on this PC, drawn as sparklines
+$script:hist = @{}
+$HistMax = 1000
+$Spark = @(1..8 | ForEach-Object { [string][char](0x2580 + $_) })   # lower 1/8 .. full block
+
+function Add-Hist([string]$key, [object]$val) {
+    if (-not $script:hist.ContainsKey($key)) { $script:hist[$key] = New-Object System.Collections.Generic.List[double] }
+    $q = $script:hist[$key]
+    $q.Add($(if ($null -eq $val) { [double]::NaN } else { [double]$val }))
+    if ($q.Count -gt $HistMax) { $q.RemoveAt(0) }
+}
+
+function Recent([string]$key, [int]$n) {
+    # The last n samples, padded on the left with NaN so the graph fills from the right.
+    $q = $script:hist[$key]
+    $out = New-Object double[] $n
+    for ($i = 0; $i -lt $n; $i++) { $out[$i] = [double]::NaN }
+    if ($null -eq $q) { return ,$out }
+    $take = [math]::Min($n, $q.Count)
+    for ($i = 0; $i -lt $take; $i++) { $out[$n - $take + $i] = $q[$q.Count - $take + $i] }
+    return ,$out
+}
+
+function Sparkline([double[]]$vals, [double]$scale, [string]$color) {
+    # One character per sample; scale is the value drawn as a full block.
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($v in $vals) {
+        if ([double]::IsNaN($v)) { [void]$sb.Append(' '); continue }
+        if ($scale -le 0) { [void]$sb.Append($Spark[0]); continue }
+        $lvl = [int][math]::Ceiling([math]::Min(1, [math]::Max(0, $v / $scale)) * 8) - 1
+        [void]$sb.Append($Spark[[math]::Max(0, $lvl)])
+    }
+    W $sb.ToString() $color
+}
+
+function Peak([double[]]$vals) {
+    $p = [double]::NaN
+    foreach ($v in $vals) { if (-not [double]::IsNaN($v) -and ([double]::IsNaN($p) -or $v -gt $p)) { $p = $v } }
+    return $p
+}
+
+function Fmt-Span([double]$sec) {
+    if ($sec -lt 120) { return ('{0:0}s' -f $sec) }
+    if ($sec -lt 7200) { return ('{0:0}m' -f ($sec / 60)) }
+    return ('{0:0.0}h' -f ($sec / 3600))
+}
+
+function Hist-Row([string]$label, [string]$key, [int]$w, [bool]$isRate) {
+    $vals = Recent $key $w
+    $now = $vals[$w - 1]
+    $pk = Peak $vals
+    NL; W $label 'Cyan'
+    if ($isRate) {
+        $scale = $(if ([double]::IsNaN($pk)) { 0 } else { $pk })
+        Sparkline $vals $scale 'DarkCyan'
+        W ('  now {0,9}  peak {1,9}' -f (Fmt-Rate $(if ([double]::IsNaN($now)) { $null } else { $now })), (Fmt-Rate $(if ([double]::IsNaN($pk)) { $null } else { $pk }))) 'Gray'
+    } else {
+        $c = $(if ([double]::IsNaN($now)) { 'DarkGray' } else { Pct-Color $now })
+        Sparkline $vals 100 $c
+        W ('  now {0,5:0.0}%   peak {1,5:0.0}%' -f $now, $pk) 'Gray'
+    }
+}
+
+function Record-History($d) {
+    Add-Hist 'cpu' $d.cpu.usage_percent
+    Add-Hist 'mem' $d.memory.used_percent
+    $rx = 0; $tx = 0
+    foreach ($x in @($d.network | Where-Object { $_ })) { $rx += $x.rx_bps; $tx += $x.tx_bps }
+    Add-Hist 'rx' $rx; Add-Hist 'tx' $tx
+    $r = 0; $wr = 0
+    foreach ($x in @($d.disk_io | Where-Object { $_ })) { $r += $x.read_bps; $wr += $x.write_bps }
+    Add-Hist 'dr' $r; Add-Hist 'dw' $wr
+    foreach ($g in @($d.gpus | Where-Object { $_ })) { Add-Hist ('gpu' + $g.index) $g.usage_percent }
+}
+
+function Build-Frame($d, [int]$width, [int]$height = 1000) {
     $script:frame.Clear()
 
     # Layout: every row ends at the same right edge, and every big bar's
@@ -149,6 +228,8 @@ function Build-Frame($d, [int]$width) {
         W (' {0,5:0.0}%' -f $m.swap_used_percent) (Pct-Color $m.swap_used_percent)
         W ('  {0,7} / {1,-7}' -f (Fmt-Bytes $m.swap_used_bytes), (Fmt-Bytes $m.swap_total_bytes)) 'Gray'
     } else { W 'none' 'DarkGray' }
+
+    $histAt = $script:frame.Count   # history goes here, sized to the room left
 
     # GPUs
     foreach ($g in @($d.gpus)) {
@@ -224,6 +305,28 @@ function Build-Frame($d, [int]$width) {
             W "$([char]0xB0)C   " 'Gray'
         }
     }
+    # History: sparklines, one character per sample, newest on the right,
+    # lined up with the bars above. Rows are added in order of importance
+    # while they fit the window height, so the rest of the screen never
+    # gets pushed off the bottom.
+    $rowsList = @(@(' CPU   ', 'cpu', $false), @(' MEM   ', 'mem', $false))
+    foreach ($g in @($d.gpus | Where-Object { $_ })) { $rowsList += ,@((' GPU{0}  ' -f $g.index), ('gpu' + $g.index), $false) }
+    $rowsList += ,@(' NET dn', 'rx', $true)
+    $rowsList += ,@(' NET up', 'tx', $true)
+    $rowsList += ,@(' DSK rd', 'dr', $true)
+    $rowsList += ,@(' DSK wr', 'dw', $true)
+    $room = ($height - 1) - $script:frame.Count - 2       # blank line + header
+    if ($room -ge 1) {
+        $main = $script:frame
+        $script:frame = New-Object System.Collections.ArrayList
+        NL; NL; W ' HISTORY' 'Cyan'
+        W ('  last {0} of this session, one column = {1} s   (serverperf -History 24h for longer)' -f (Fmt-Span ($barW * $Interval)), $Interval) 'DarkGray'
+        $n = [math]::Min($room, $rowsList.Count)
+        for ($r = 0; $r -lt $n; $r++) { Hist-Row $rowsList[$r][0] $rowsList[$r][1] $barW $rowsList[$r][2] }
+        $hl = $script:frame
+        $script:frame = $main
+        $script:frame.InsertRange($histAt, $hl)
+    }
 }
 
 $script:prevLines = 0
@@ -254,6 +357,105 @@ function Show-Status([string]$msg, [string]$color = 'Yellow') {
     Write-Host $msg -ForegroundColor $color
 }
 
+# ---- -History: one page of charts from the recorder's database on the server
+function Hist-Spark([object[]]$vals, [double]$lo, [double]$hi, [string]$kind) {
+    # One character per point. kind: pct, temp or rate (sets the colors).
+    foreach ($v in $vals) {
+        if ($null -eq $v) { W ' '; continue }
+        $f = $(if ($hi -gt $lo) { ([double]$v - $lo) / ($hi - $lo) } else { 0 })
+        $lvl = [math]::Max(0, [int][math]::Ceiling([math]::Min(1, [math]::Max(0, $f)) * 8) - 1)
+        $col = switch ($kind) { 'pct' { Pct-Color $v } 'temp' { Temp-Color $v $null } default { 'DarkCyan' } }
+        W $Spark[$lvl] $col
+    }
+}
+
+function Show-History([string]$span) {
+    $width = [Console]::WindowWidth
+    $labelW = 18
+    $rightW = 32
+    $points = [math]::Max(20, [math]::Min(500, $width - 1 - $labelW - $rightW))
+    Write-Host "Fetching $span of history from $Server ..." -ForegroundColor Cyan
+    $cmd = "$Python $RemoteScript --history $span --points $points"
+    $out = & ssh -T -p $Port $Server $cmd
+    $line = @($out | Where-Object { $_ -and $_[0] -eq '{' } | Select-Object -Last 1)
+    if (-not $line) { Write-Host "No answer from the server (ssh exit code $LASTEXITCODE)." -ForegroundColor Red; exit 1 }
+    $h = $line[0] | ConvertFrom-Json
+    if ($h.error) {
+        Write-Host $h.error -ForegroundColor Yellow
+        Write-Host 'Install the recorder on the server first, see "History" in the README.' -ForegroundColor DarkGray
+        exit 1
+    }
+    $series = @{}; foreach ($p in $h.series.PSObject.Properties) { $series[$p.Name] = @($p.Value) }
+    $stats  = @{}; foreach ($p in $h.stats.PSObject.Properties) { $stats[$p.Name] = $p.Value }
+
+    # [label, key, kind, lo, hi] in display order; keys that were never recorded are skipped.
+    $rows = New-Object System.Collections.ArrayList
+    function Add-Row($label, $key, $kind, $lo, $hi) { if ($series.ContainsKey($key)) { [void]$rows.Add(@($label, $key, $kind, $lo, $hi)) } }
+    Add-Row 'CPU' 'cpu' 'pct' 0 100
+    Add-Row 'CPU temp' 'cpu_temp' 'temp' 20 100
+    Add-Row 'Load (1 min)' 'load' 'rate' 0 0
+    Add-Row 'Memory' 'mem' 'pct' 0 100
+    Add-Row 'Swap' 'swap' 'pct' 0 100
+    foreach ($k in ($series.Keys | Where-Object { $_ -match '^gpu\d+$' } | Sort-Object)) {
+        Add-Row ($k.ToUpper()) $k 'pct' 0 100
+        Add-Row ($k.ToUpper() + ' temp') ($k + '_temp') 'temp' 20 100
+        Add-Row ($k.ToUpper() + ' VRAM') ($k + '_vram') 'pct' 0 100
+    }
+    foreach ($k in ($series.Keys | Where-Object { $_ -like 'disk:*' } | Sort-Object)) {
+        $m = $k.Substring(5)
+        if ($HideMounts -notcontains $m) { Add-Row ('Disk ' + $m) $k 'pct' 0 100 }
+    }
+    Add-Row 'Disk read' 'io_read' 'rate' 0 0
+    Add-Row 'Disk write' 'io_write' 'rate' 0 0
+    Add-Row 'Net down' 'net_rx' 'rate' 0 0
+    Add-Row 'Net up' 'net_tx' 'rate' 0 0
+    foreach ($k in ($series.Keys | Where-Object { $_ -like 'temp:*' -and $_ -notlike 'temp:coretemp/Core*' } | Sort-Object)) {
+        Add-Row ($k.Substring(5)) $k 'temp' 20 100
+    }
+
+    $script:frame.Clear()
+    $from = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.from).ToLocalTime()
+    $to   = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.to).ToLocalTime()
+    $fmt  = $(if ($h.to - $h.from -gt 86400) { 'ddd MMM d HH:mm' } else { 'HH:mm' })
+    NL; W " $($h.host)" 'Cyan'; W ("  history, last $span   one column = {0}" -f (Fmt-Span $h.step)) 'DarkGray'
+    if ($h.recording_since) {
+        $since = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.recording_since).ToLocalTime()
+        if ($h.recording_since -gt $h.from) { W ('   recording since {0}' -f $since.ToString('ddd MMM d HH:mm')) 'Yellow' }
+    }
+    NL; W (' ' * ($labelW + $points)); W ('{0,10}{1,10}{2,10}' -f 'min', 'avg', 'max') 'DarkGray'
+    foreach ($r in $rows) {
+        $label, $key, $kind, $lo, $hi = $r
+        $vals = $series[$key]; $st = $stats[$key]
+        if ($kind -eq 'rate') { $hi = [double]$st.max }
+        NL; W (' ' + (Fit $label ($labelW - 2)).PadRight($labelW - 1)) 'Cyan'
+        Hist-Spark $vals $lo $hi $kind
+        $f = switch ($kind) {
+            'pct'  { { param($v) '{0:0.0}%' -f $v } }
+            'temp' { { param($v) ('{0:0}' -f $v) + [char]0xB0 + 'C' } }
+            default { if ($key -eq 'load') { { param($v) '{0:0.00}' -f $v } } else { { param($v) Fmt-Rate $v } } }
+        }
+        W ('{0,10}{1,10}{2,10}' -f (& $f $st.min), (& $f $st.avg), (& $f $st.max)) 'Gray'
+    }
+    # Time axis under the charts.
+    $a = $from.ToString($fmt); $b = $to.ToString($fmt)
+    NL; W (' ' * $labelW); W ($a + (' ' * [math]::Max(1, $points - $a.Length - $b.Length)) + $b) 'DarkGray'
+    if ($rows.Count -eq 0) { NL; W ' Nothing recorded in this period yet.' 'Yellow' }
+
+    Clear-Host
+    foreach ($ln in $script:frame) {
+        $used = 0
+        foreach ($seg in $ln) {
+            $t = [string]$seg[0]; $room = $width - 1 - $used
+            if ($room -le 0) { break }
+            if ($t.Length -gt $room) { $t = $t.Substring(0, $room) }
+            Write-Host $t -NoNewline -ForegroundColor $seg[1]; $used += $t.Length
+        }
+        Write-Host ''
+    }
+}
+
+if ($History) { Show-History $History; exit 0 }
+
 $remoteCmd = "$Python $RemoteScript --stream -i $Interval"
 $sshArgs = @('-T', '-p', $Port, '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', $Server, $remoteCmd)
 
@@ -274,7 +476,8 @@ try {
                 try { [Console]::CursorVisible = $false } catch { }
             }
             $lastW = $w; $lastH = $h
-            Build-Frame $data $w
+            Record-History $data
+            Build-Frame $data $w $h
             Draw-Frame $w $h
         }
         $code = $LASTEXITCODE
