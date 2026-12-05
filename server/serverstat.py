@@ -1199,10 +1199,67 @@ def load_rules(path):
         return DEFAULT_RULES, None
     except (OSError, ValueError) as e:
         return DEFAULT_RULES, "could not read %s (%s), using default alert rules" % (path, e)
+    if isinstance(data, dict) and isinstance(data.get("overrides"), dict):
+        return apply_overrides(data["overrides"]), None
     rules = data.get("rules") if isinstance(data, dict) else data
     if not isinstance(rules, list):
         return DEFAULT_RULES, "%s has no \"rules\" list, using default alert rules" % path
     return [r for r in rules if isinstance(r, dict) and r.get("metric")], None
+
+
+def apply_overrides(overrides):
+    """The default rules with changes from the desktop app's settings page:
+    {metric: {"warn": n, "crit": n, "for": s, "enabled": bool}}. Rules added
+    in later versions still apply, since only the changes are stored."""
+    out = []
+    for rule in DEFAULT_RULES:
+        o = overrides.get(rule["metric"])
+        if not isinstance(o, dict):
+            out.append(rule)
+            continue
+        if o.get("enabled") is False:
+            continue
+        rule = dict(rule)
+        for k in ("warn", "crit", "for"):
+            if k in o:
+                if o[k] is None:
+                    rule.pop(k, None)
+                elif isinstance(o[k], (int, float)) and not isinstance(o[k], bool):
+                    rule[k] = o[k]
+        if rule.get("warn") is None and rule.get("crit") is None:
+            continue
+        out.append(rule)
+    return out
+
+
+def alert_config(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = None
+    rules, err = load_rules(path)
+    return {"rules": rules, "defaults": DEFAULT_RULES,
+            "overrides": data.get("overrides") if isinstance(data, dict) and isinstance(data.get("overrides"), dict) else None,
+            "custom_rules": isinstance(data, (list, dict)) and not (isinstance(data, dict) and "overrides" in data),
+            "error": err}
+
+
+def set_alert_config(path, b64):
+    import base64
+    overrides = json.loads(base64.b64decode(b64).decode("utf-8"))
+    if not isinstance(overrides, dict):
+        raise ValueError("overrides must be an object")
+    known = {r["metric"] for r in DEFAULT_RULES}
+    overrides = {k: v for k, v in overrides.items() if k in known and isinstance(v, dict)}
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"overrides": overrides}, f, indent=2)
+    os.replace(tmp, path)
+    return alert_config(path)
 
 
 def metric_name(k):
@@ -1415,6 +1472,8 @@ def main():
     ap.add_argument("--db", default=DEFAULT_DB, help="history database (default %s)" % DEFAULT_DB)
     ap.add_argument("--alerts-file", default=DEFAULT_ALERTS_FILE, help="alert rules (default %s)" % DEFAULT_ALERTS_FILE)
     ap.add_argument("--alert-rules", action="store_true", help="print the alert rules in use, as JSON you can save to the alerts file")
+    ap.add_argument("--alert-config", action="store_true", help="print the alert rules, defaults and overrides as one JSON line (for the desktop app)")
+    ap.add_argument("--set-alert-config", metavar="B64", help="save alert overrides (base64 JSON) from the desktop app's settings page")
     ap.add_argument("--health", action="store_true", help="check RAID and drive health now and print it (run as root)")
     ap.add_argument("--health-write", metavar="FILE", nargs="?", const=HEALTH_FILE,
                     help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
@@ -1438,6 +1497,13 @@ def main():
             pass
         return
 
+    if args.alert_config or args.set_alert_config:
+        try:
+            out = set_alert_config(args.alerts_file, args.set_alert_config) if args.set_alert_config else alert_config(args.alerts_file)
+        except (ValueError, OSError) as e:
+            out = {"error": "could not save alert settings: %s" % e}
+        print(json.dumps(out, separators=(",", ":")))
+        return
     if args.forget_drives:
         try:
             os.remove(KNOWN_DRIVES_FILE)

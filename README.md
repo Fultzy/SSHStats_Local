@@ -207,6 +207,9 @@ part of Windows 10 and 11. It uses the same server as the console view
   and disk I/O, and temperatures, with charts of the last 10 minutes.
 - **History** tab: charts for the last 1h, 6h, 24h, 7d, 30d or 1y from the recorder,
   with min, average and max, and the alerts logged in that period.
+- **Settings** tab: alert limits (saved on the server in `alerts.json`, so the
+  console and recorder use them too), the refresh rate, and which disks and
+  temperature sensors the app shows (saved on this PC in `app-settings.json`).
 - **Instances** tab: each running Incus container or VM and Docker container,
   with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
   together, and per-instance CPU and memory history.
