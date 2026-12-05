@@ -52,6 +52,35 @@ namespace ServerPerf
             });
         }
 
+        /// <summary>Run a long command, handing each {"line": ...} on as it arrives (on a worker thread).
+        /// Returns the final JSON answer (the last '{' line that isn't a progress line).</summary>
+        public static Task<string> RunLines(string server, string remoteCmd, Action<string> onLine)
+        {
+            return Task.Run(() =>
+            {
+                using (var p = Process.Start(Start(server, remoteCmd)))
+                {
+                    p.StandardInput.Close();
+                    var err = p.StandardError.ReadToEndAsync();
+                    string line, json = null;
+                    while ((line = p.StandardOutput.ReadLine()) != null)
+                    {
+                        if (!line.StartsWith("{")) continue;
+                        if (line.StartsWith("{\"line\""))
+                        {
+                            var d = Json.Parse(line);
+                            onLine(Json.Str(d, "line") ?? "");
+                        }
+                        else json = line;
+                    }
+                    p.WaitForExit();
+                    if (json == null)
+                        throw new Exception(Clean(err.Result, p.ExitCode));
+                    return json;
+                }
+            });
+        }
+
         public static string Clean(string err, int code)
         {
             err = (err ?? "").Trim();
