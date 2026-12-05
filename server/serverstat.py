@@ -733,8 +733,14 @@ def smart_one(args):
     return d
 
 
+def norm_serial(x):
+    return re.sub(r"\s+", "", str(x or "")).upper()
+
+
 def smart_health(perc_drives):
-    """SMART for every drive smartctl can see. PERC drives are matched by device id."""
+    """SMART for every drive smartctl can see. Drives behind the PERC
+    (type megaraid,N or sat+megaraid,N) are matched to perccli's by device
+    id, and any drive by serial number, so each disk is listed once."""
     txt, err = run_json(["smartctl", "--scan-open", "-j"], timeout=60, any_exit=True)
     if err and not txt:
         return [], err
@@ -742,31 +748,31 @@ def smart_health(perc_drives):
         devs = json.loads(txt or "{}").get("devices") or []
     except ValueError:
         return [], "smartctl --scan-open gave no JSON"
-    by_did = {d.get("did"): d for d in perc_drives}
+    by_did = {d.get("did"): d for d in perc_drives if d.get("did") is not None}
+    by_serial = {norm_serial(d.get("serial")): d for d in perc_drives if d.get("serial")}
     extra = []
     for dev in devs:
         name, typ = dev.get("name"), dev.get("type") or ""
-        if typ.startswith("megaraid,"):
-            did = first_int(typ.split(",", 1)[1])
-            s = smart_one(["-d", typ, name])
-            if not s:
-                continue
-            if did in by_did:
-                d = by_did[did]
-                for k, v in s.items():
-                    if v is not None and d.get(k) is None:
-                        d[k] = v
-            else:
-                s.update(slot="megaraid %d" % did, did=did, state="Online", ok=0)
-                extra.append(s)
-        else:
-            s = smart_one(["-d", typ, name] if typ else [name])
-            if not s:
-                continue
-            if "PERC" in str(s.get("model")).upper() or "VIRTUAL" in str(s.get("model")).upper():
-                continue   # a RAID volume, not a drive
-            s.update(slot=name.replace("/dev/", ""), state="Online", ok=0)
-            extra.append(s)
+        s = smart_one(["-d", typ, name] if typ else [name])
+        if not s:
+            continue
+        if "PERC" in str(s.get("model")).upper() or "VIRTUAL" in str(s.get("model")).upper():
+            continue   # a RAID volume, not a drive
+        m = re.search(r"megaraid,(\d+)", typ)
+        did = int(m.group(1)) if m else None
+        d = by_did.get(did) if did is not None else None
+        if d is None and s.get("serial"):
+            d = by_serial.get(norm_serial(s["serial"]))
+        if d is not None:
+            for k, v in s.items():
+                if v is not None and d.get(k) is None:
+                    d[k] = v
+            continue
+        s.update(slot=("megaraid %d" % did) if did is not None else name.replace("/dev/", ""),
+                 did=did, state="Online", ok=0)
+        if s.get("serial"):
+            by_serial[norm_serial(s["serial"])] = s
+        extra.append(s)
     return extra, None
 
 
@@ -820,9 +826,9 @@ def remember_drives(h):
     except (OSError, ValueError):
         known = {}
     seen = {d["slot"] for d in h["drives"]}
-    serials = {d.get("serial") for d in h["drives"] if d.get("serial")}
+    serials = {norm_serial(d.get("serial")) for d in h["drives"] if d.get("serial")}
     for slot, info in list(known.items()):
-        if slot not in seen and info.get("serial") in serials:
+        if slot not in seen and (norm_serial(info.get("serial")) in serials or slot.startswith("bus/")):
             del known[slot]   # same drive, now seen under another name
         elif slot not in seen:
             h["drives"].append(dict(info, slot=slot, state="Missing", ok=2, problems=["not seen since %s" % time.strftime(
