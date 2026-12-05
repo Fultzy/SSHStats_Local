@@ -14,11 +14,13 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 VERSION = 1
@@ -349,6 +351,525 @@ def rates(prev, cur, dt, keys):
     return res
 
 
+# ---------------------------------------------------------------- VMs and containers
+# Incus (and LXD-compatible "incus list" output) and Docker, if installed and
+# this user may use them. Asking them takes a moment, so a background thread
+# polls every few seconds and the samples carry its latest answer.
+SIZE_UNITS = {"": 1, "b": 1, "k": 1e3, "kb": 1e3, "m": 1e6, "mb": 1e6, "g": 1e9, "gb": 1e9,
+              "t": 1e12, "tb": 1e12, "kib": 1024.0, "mib": 1024.0 ** 2, "gib": 1024.0 ** 3,
+              "tib": 1024.0 ** 4}
+
+
+def parse_size(s):
+    """'4GiB' -> 4294967296, '12.5MB' -> 12500000, '1.2kB' -> 1200. None if unknown."""
+    if s is None:
+        return None
+    s = str(s).strip().lower().replace(" ", "")
+    i = 0
+    while i < len(s) and (s[i].isdigit() or s[i] == "."):
+        i += 1
+    try:
+        return float(s[:i]) * SIZE_UNITS[s[i:]]
+    except (ValueError, KeyError):
+        return None
+
+
+def run_json(args, timeout=20, any_exit=False):
+    """Run a command; returns (stdout, error message). With any_exit the
+    output is returned even when the exit code isn't 0 (smartctl uses it
+    as a bit mask of findings)."""
+    try:
+        p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "%s: %s" % (args[0], e)
+    if p.returncode != 0:
+        err = (p.stderr or "").strip().splitlines()
+        return (p.stdout if any_exit else None), "%s: %s" % (args[0], err[-1] if err else "exit code %d" % p.returncode)
+    return p.stdout, None
+
+
+def incus_instances():
+    exe = shutil.which("incus")
+    if not exe:
+        return [], None
+    out, err = run_json([exe, "list", "--all-projects", "--format", "json"])
+    if err and "all-projects" in err:
+        out, err = run_json([exe, "list", "--format", "json"])
+    if err:
+        if "permission denied" in err.lower() or "socket" in err.lower():
+            err += " (add this user to the incus-admin group: sudo usermod -aG incus-admin $USER)"
+        return [], err
+    try:
+        data = json.loads(out or "[]")
+    except ValueError as e:
+        return [], "incus: bad JSON (%s)" % e
+    res = []
+    ncpu = os.cpu_count() or 1
+    for inst in data if isinstance(data, list) else []:
+        st = inst.get("state") or {}
+        cfg = inst.get("expanded_config") or inst.get("config") or {}
+        mem = st.get("memory") or {}
+        net = st.get("network") or {}
+        rx = tx = 0
+        ipv4 = None
+        for ifname, nic in net.items():
+            if ifname == "lo" or not isinstance(nic, dict):
+                continue
+            c = nic.get("counters") or {}
+            rx += c.get("bytes_received") or 0
+            tx += c.get("bytes_sent") or 0
+            for a in nic.get("addresses") or []:
+                if ipv4 is None and a.get("family") == "inet" and a.get("scope") == "global":
+                    ipv4 = a.get("address")
+        disk = 0
+        for d in (st.get("disk") or {}).values():
+            if isinstance(d, dict):
+                disk += d.get("usage") or 0
+        limit = mem.get("total") or None
+        lm = cfg.get("limits.memory")
+        if not limit and lm:
+            if lm.endswith("%"):
+                try:
+                    limit = float(lm[:-1]) / 100 * memory_section()["total_bytes"]
+                except ValueError:
+                    limit = None
+            else:
+                limit = parse_size(lm)
+        cores = cfg.get("limits.cpu")
+        try:
+            cores = int(cores) if cores and "-" not in cores and "," not in cores else None
+        except ValueError:
+            cores = None
+        status = (inst.get("status") or st.get("status") or "unknown").lower()
+        project = inst.get("project")
+        name = inst.get("name") or "?"
+        res.append({
+            "source": "incus",
+            "name": name if not project or project == "default" else "%s/%s" % (project, name),
+            "type": "vm" if inst.get("type") == "virtual-machine" else "container",
+            "status": status,
+            "image": (cfg.get("image.os") or "") + (" " + cfg.get("image.release") if cfg.get("image.release") else ""),
+            "cpu_limit": cores or ncpu,
+            "mem_used_bytes": mem.get("usage") if status == "running" else None,
+            "mem_limit_bytes": int(limit) if limit else None,
+            "disk_used_bytes": disk or None,
+            "processes": st.get("processes") if status == "running" else None,
+            "ipv4": ipv4,
+            "_cpu_ns": (st.get("cpu") or {}).get("usage"),
+            "_rx": rx, "_tx": tx,
+        })
+    return res, None
+
+
+def docker_instances():
+    exe = shutil.which("docker")
+    if not exe:
+        return [], None
+    out, err = run_json([exe, "ps", "-a", "--format", "{{json .}}"])
+    if err:
+        if "permission denied" in err.lower():
+            return [], err + " (add this user to the docker group: sudo usermod -aG docker $USER)"
+        return [], None   # docker installed but its daemon isn't running: nothing to show
+    items = {}
+    for line in (out or "").splitlines():
+        try:
+            c = json.loads(line)
+        except ValueError:
+            continue
+        name = c.get("Names") or c.get("ID") or "?"
+        items[name] = {
+            "source": "docker", "name": name, "type": "docker",
+            "status": (c.get("State") or "unknown").lower(), "image": c.get("Image") or "",
+            "cpu_limit": os.cpu_count() or 1, "mem_used_bytes": None, "mem_limit_bytes": None,
+            "disk_used_bytes": None, "processes": None, "ipv4": None,
+            "cpu_percent": None, "_rx": None, "_tx": None,
+        }
+    if any(i["status"] == "running" for i in items.values()):
+        out, err2 = run_json([exe, "stats", "--no-stream", "--format", "{{json .}}"], timeout=30)
+        for line in (out or "").splitlines():
+            try:
+                c = json.loads(line)
+            except ValueError:
+                continue
+            i = items.get(c.get("Name"))
+            if not i:
+                continue
+            try:
+                # docker: 100% = one core; we report percent of the whole host.
+                i["cpu_percent"] = round(float(c.get("CPUPerc", "0").rstrip("%")) / (os.cpu_count() or 1), 1)
+            except ValueError:
+                pass
+            used, _, lim = (c.get("MemUsage") or "").partition("/")
+            i["mem_used_bytes"] = parse_size(used)
+            i["mem_limit_bytes"] = parse_size(lim)
+            rx, _, tx = (c.get("NetIO") or "").partition("/")
+            i["_rx"], i["_tx"] = parse_size(rx), parse_size(tx)
+            try:
+                i["processes"] = int(c.get("PIDs"))
+            except (TypeError, ValueError):
+                pass
+    return list(items.values()), None
+
+
+class InstanceWatcher:
+    """Polls Incus and Docker in the background; rates come from successive polls."""
+
+    def __init__(self, period=5.0):
+        self.period = period
+        self.items, self.errors = [], []
+        self.prev = {}      # key -> (time, cpu_ns, rx, tx)
+        self.lock = threading.Lock()
+        self.enabled = bool(shutil.which("incus") or shutil.which("docker"))
+
+    def start(self):
+        if not self.enabled:
+            return self
+        t = threading.Thread(target=self.loop, name="instances")
+        t.daemon = True
+        t.start()
+        return self
+
+    def loop(self):
+        while True:
+            start = time.time()
+            try:
+                self.poll()
+            except Exception as e:  # keep the main report going no matter what
+                with self.lock:
+                    self.errors = ["instances: %s" % e]
+            time.sleep(max(1.0, self.period - (time.time() - start)))
+
+    def poll(self):
+        now = time.time()
+        items, errors = [], []
+        for fn in (incus_instances, docker_instances):
+            got, err = fn()
+            items += got
+            if err:
+                errors.append(err)
+        ncpu = os.cpu_count() or 1
+        prev = {}
+        for i in items:
+            key = i["source"] + ":" + i["name"]
+            cpu_ns, rx, tx = i.pop("_cpu_ns", None), i.pop("_rx", None), i.pop("_tx", None)
+            p = self.prev.get(key)
+            if "cpu_percent" not in i:
+                i["cpu_percent"] = None
+                if p and cpu_ns is not None and p[1] is not None and now > p[0]:
+                    i["cpu_percent"] = round(max(0.0, (cpu_ns - p[1]) / 1e9 / (now - p[0]) / ncpu * 100), 1)
+            i["rx_bps"] = i["tx_bps"] = None
+            if p and rx is not None and p[2] is not None and now > p[0]:
+                i["rx_bps"] = max(0, int((rx - p[2]) / (now - p[0])))
+                i["tx_bps"] = max(0, int((tx - p[3]) / (now - p[0])))
+            if i["status"] != "running":
+                i["cpu_percent"] = i["rx_bps"] = i["tx_bps"] = None
+            prev[key] = (now, cpu_ns, rx, tx)
+        items.sort(key=lambda i: (i["status"] != "running", i["source"], i["name"]))
+        with self.lock:
+            self.prev = prev
+            self.items, self.errors = items, errors
+
+    def snapshot(self):
+        with self.lock:
+            return [dict(i) for i in self.items], list(self.errors)
+
+
+# ---------------------------------------------------------------- disk health
+# RAID and drive health needs root, so a root timer (set up by install.sh)
+# runs "--health-write" every few minutes into HEALTH_FILE, and every normal
+# reading just includes that file. Sources, best first:
+#   perccli64 / storcli64  Dell PERC (LSI MegaRAID): controller, battery,
+#                          virtual disks, physical drives and their error counts
+#   smartctl               SMART for drives, including ones behind a PERC
+#                          (-d megaraid,N), and plain SATA / NVMe drives
+HEALTH_FILE = "/var/lib/serverperf/disk-health.json"
+KNOWN_DRIVES_FILE = "/var/lib/serverperf/known-drives.json"
+RAID_TOOLS = ["perccli64", "perccli", "storcli64", "storcli",
+              "/opt/MegaRAID/perccli/perccli64", "/opt/MegaRAID/perccli/perccli",
+              "/opt/MegaRAID/storcli/storcli64", "/opt/MegaRAID/storcli/storcli"]
+
+# perccli abbreviations -> (words, severity 0 ok / 1 warn / 2 crit)
+VD_STATES = {"optl": ("Optimal", 0), "pdgd": ("Partially degraded", 1), "dgrd": ("Degraded", 2),
+             "ofln": ("Offline", 2), "rec": ("Recovering", 1), "cac": ("CacheCade", 0),
+             "rbld": ("Rebuilding", 1)}
+PD_STATES = {"onln": ("Online", 0), "offln": ("Offline", 2), "ugood": ("Unconfigured (good)", 0),
+             "ubad": ("Unconfigured (bad)", 2), "ghs": ("Hot spare", 0), "dhs": ("Hot spare", 0),
+             "rbld": ("Rebuilding", 1), "cpybck": ("Copyback", 1), "failed": ("Failed", 2),
+             "jbod": ("JBOD", 0), "msng": ("Missing", 2), "sntze": ("Sanitizing", 1),
+             "ushld": ("Shielded", 1), "dshld": ("Shielded", 1), "hshld": ("Shielded", 1)}
+
+
+def find_raid_tool():
+    for t in RAID_TOOLS:
+        p = t if t.startswith("/") else shutil.which(t)
+        if p and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def first_int(s):
+    m = re.search(r"-?\d+", "" if s is None else str(s))
+    return int(m.group()) if m else None
+
+
+def pick(d, *suffixes):
+    """d's value whose key ends with one of suffixes (perccli keys embed the drive path)."""
+    for k, v in (d or {}).items():
+        if any(k.endswith(s) for s in suffixes):
+            return v
+    return None
+
+
+def ctl_prefix(cid):
+    return "" if cid in (0, "0", None) else "c%s " % cid
+
+
+def perc_health(tool):
+    out = {"controllers": [], "volumes": [], "drives": []}
+    txt, err = run_json([tool, "/call", "show", "all", "J"], timeout=60, any_exit=True)
+    if not txt:
+        return None, err
+    try:
+        data = json.loads(txt)
+    except ValueError:
+        return None, "%s gave no JSON" % os.path.basename(tool)
+    for c in data.get("Controllers", []):
+        rd = c.get("Response Data") or {}
+        cid = (c.get("Command Status") or {}).get("Controller", len(out["controllers"]))
+        basics, status, hw = rd.get("Basics") or {}, rd.get("Status") or {}, rd.get("HwCfg") or {}
+        cs = status.get("Controller Status") or "?"
+        ctl = {"id": cid, "model": basics.get("Model") or "RAID controller", "status": cs,
+               "ok": 0 if cs.lower() == "optimal" else 1,
+               "temp_c": first_int(pick(hw, "ROC temperature(Degree Celsius)", "ROC temperature(Degree Celcius)")),
+               "battery": None}
+        for key in ("BBU_Info", "Cachevault_Info"):
+            for b in rd.get(key) or []:
+                st = b.get("State") or "?"
+                low = st.lower()
+                sev = 0 if low in ("optimal", "learning", "charging") or "learn" in low else 2 if "fail" in low or "missing" in low else 1
+                ctl["battery"] = {"type": "BBU" if key == "BBU_Info" else "CacheVault", "model": b.get("Model"),
+                                  "state": st, "ok": sev, "temp_c": first_int(b.get("Temp"))}
+        out["controllers"].append(ctl)
+        for v in rd.get("VD LIST") or []:
+            words, sev = VD_STATES.get(str(v.get("State", "")).lower(), (v.get("State") or "?", 1))
+            out["volumes"].append({"id": ctl_prefix(cid) + str(v.get("DG/VD")), "name": (v.get("Name") or "").strip(),
+                                   "raid": v.get("TYPE"), "state": words, "ok": sev, "size": v.get("Size"),
+                                   "controller": cid})
+        for p in rd.get("PD LIST") or []:
+            words, sev = PD_STATES.get(str(p.get("State", "")).lower(), (p.get("State") or "?", 1))
+            slot = str(p.get("EID:Slt") or "").strip()
+            out["drives"].append({"slot": ctl_prefix(cid) + slot, "did": p.get("DID"), "controller": cid,
+                                  "model": (p.get("Model") or "").strip(), "size": p.get("Size"),
+                                  "media": p.get("Med"), "interface": p.get("Intf"), "group": p.get("DG"),
+                                  "state": words, "ok": sev})
+    # Per-drive error counters and temperature.
+    for path in ("/call/eall/sall", "/call/sall"):
+        txt, err = run_json([tool, path, "show", "all", "J"], timeout=90, any_exit=True)
+        if err or not txt:
+            continue
+        try:
+            data = json.loads(txt)
+        except ValueError:
+            continue
+        found = False
+        for c in data.get("Controllers", []):
+            rd = c.get("Response Data") or {}
+            cid = (c.get("Command Status") or {}).get("Controller")
+            for k, det in rd.items():
+                if not k.endswith("Detailed Information") or not isinstance(det, dict):
+                    continue
+                m = re.search(r"/c(\d+)(?:/e(\d+))?/s(\d+)", k)
+                if not m:
+                    continue
+                slot = ctl_prefix(int(m.group(1))) + "%s:%s" % (m.group(2) or "", m.group(3))
+                st = pick(det, " State") or {}
+                attrs = pick(det, " Device attributes") or {}
+                for drv in out["drives"]:
+                    if drv["slot"] == slot:
+                        found = True
+                        drv["media_errors"] = first_int(st.get("Media Error Count"))
+                        drv["other_errors"] = first_int(st.get("Other Error Count"))
+                        drv["predictive_failures"] = first_int(st.get("Predictive Failure Count"))
+                        drv["smart_alert"] = str(st.get("S.M.A.R.T alert flagged by drive", "No")).strip().lower() == "yes"
+                        drv["temp_c"] = first_int(st.get("Drive Temperature"))
+                        drv["serial"] = (attrs.get("SN") or "").strip() or None
+                        drv["firmware"] = (attrs.get("Firmware Revision") or "").strip() or None
+        if found:
+            break
+    return out, None
+
+
+def smart_one(args):
+    """smartctl -j for one device; None if it says nothing useful."""
+    txt, _ = run_json(["smartctl", "-j", "-a"] + args, timeout=60, any_exit=True)
+    try:
+        j = json.loads(txt or "")
+    except ValueError:
+        return None
+    if not j.get("model_name") and not j.get("scsi_model_name") and not j.get("model_family"):
+        return None
+    d = {"model": j.get("model_name") or j.get("scsi_model_name") or j.get("model_family"),
+         "serial": j.get("serial_number"),
+         "size_bytes": (j.get("user_capacity") or {}).get("bytes"),
+         "media": "SSD" if j.get("rotation_rate") == 0 or "nvme" in str(j.get("device", {}).get("type")) else "HDD",
+         "smart_passed": (j.get("smart_status") or {}).get("passed"),
+         "temp_c": (j.get("temperature") or {}).get("current"),
+         "power_on_hours": (j.get("power_on_time") or {}).get("hours")}
+    for a in (j.get("ata_smart_attributes") or {}).get("table") or []:
+        raw = (a.get("raw") or {}).get("value")
+        if a.get("id") == 5:
+            d["reallocated"] = raw
+        elif a.get("id") == 197:
+            d["pending"] = raw
+        elif a.get("id") == 198:
+            d["uncorrectable"] = raw
+    nv = j.get("nvme_smart_health_information_log")
+    if nv:
+        d["media_errors"] = nv.get("media_errors")
+        d["wear_percent"] = nv.get("percentage_used")
+    if j.get("scsi_grown_defect_list") is not None:
+        d["reallocated"] = j.get("scsi_grown_defect_list")
+    return d
+
+
+def smart_health(perc_drives):
+    """SMART for every drive smartctl can see. PERC drives are matched by device id."""
+    txt, err = run_json(["smartctl", "--scan-open", "-j"], timeout=60, any_exit=True)
+    if err and not txt:
+        return [], err
+    try:
+        devs = json.loads(txt or "{}").get("devices") or []
+    except ValueError:
+        return [], "smartctl --scan-open gave no JSON"
+    by_did = {d.get("did"): d for d in perc_drives}
+    extra = []
+    for dev in devs:
+        name, typ = dev.get("name"), dev.get("type") or ""
+        if typ.startswith("megaraid,"):
+            did = first_int(typ.split(",", 1)[1])
+            s = smart_one(["-d", typ, name])
+            if not s:
+                continue
+            if did in by_did:
+                d = by_did[did]
+                for k, v in s.items():
+                    if v is not None and d.get(k) is None:
+                        d[k] = v
+            else:
+                s.update(slot="megaraid %d" % did, did=did, state="Online", ok=0)
+                extra.append(s)
+        else:
+            s = smart_one(["-d", typ, name] if typ else [name])
+            if not s:
+                continue
+            if "PERC" in str(s.get("model")).upper() or "VIRTUAL" in str(s.get("model")).upper():
+                continue   # a RAID volume, not a drive
+            s.update(slot=name.replace("/dev/", ""), state="Online", ok=0)
+            extra.append(s)
+    return extra, None
+
+
+def collect_health():
+    h = {"time": int(time.time()), "tool": None, "controllers": [], "volumes": [], "drives": [], "errors": []}
+    if os.geteuid() != 0:
+        h["errors"].append("disk health needs root (the install script sets up a root timer for it)")
+    tool = find_raid_tool()
+    if tool:
+        got, err = perc_health(tool)
+        if err:
+            h["errors"].append(err)
+        if got:
+            h.update(got)
+            h["tool"] = os.path.basename(tool)
+    if shutil.which("smartctl"):
+        extra, err = smart_health(h["drives"])
+        if err:
+            h["errors"].append(err)
+        h["drives"] += extra
+        h["tool"] = (h["tool"] + " + smartctl") if h["tool"] else "smartctl"
+    elif not tool:
+        h["errors"].append("install smartmontools (and Dell perccli for RAID status) to see disk health")
+    # Grade each drive by its counters as well as its state.
+    for d in h["drives"]:
+        why = []
+        if d.get("smart_passed") is False:
+            why.append("SMART says failing")
+            d["ok"] = 2
+        if d.get("smart_alert"):
+            why.append("SMART alert")
+        if (d.get("predictive_failures") or 0) > 0:
+            why.append("predicted to fail")
+        if (d.get("pending") or 0) > 0:
+            why.append("%d sectors pending" % d["pending"])
+        if (d.get("reallocated") or 0) >= 50:
+            why.append("%d sectors reallocated" % d["reallocated"])
+        if why and d.get("ok", 0) < 1:
+            d["ok"] = 1
+        d["problems"] = why
+    remember_drives(h)
+    return h
+
+
+def remember_drives(h):
+    """Keep the drives seen before; one that disappears shows as missing
+    (a failed drive behind a RAID controller can simply vanish)."""
+    try:
+        with open(KNOWN_DRIVES_FILE) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    seen = {d["slot"] for d in h["drives"]}
+    serials = {d.get("serial") for d in h["drives"] if d.get("serial")}
+    for slot, info in list(known.items()):
+        if slot not in seen and info.get("serial") in serials:
+            del known[slot]   # same drive, now seen under another name
+        elif slot not in seen:
+            h["drives"].append(dict(info, slot=slot, state="Missing", ok=2, problems=["not seen since %s" % time.strftime(
+                "%Y-%m-%d %H:%M", time.localtime(info.get("last_seen", 0)))]))
+    for d in h["drives"]:
+        if d["state"] != "Missing":
+            known[d["slot"]] = {"model": d.get("model"), "serial": d.get("serial"), "size": d.get("size"),
+                                "media": d.get("media"), "last_seen": h["time"]}
+    try:
+        os.makedirs(os.path.dirname(KNOWN_DRIVES_FILE), exist_ok=True)
+        with open(KNOWN_DRIVES_FILE, "w") as f:
+            json.dump(known, f)
+    except OSError:
+        pass
+
+
+def write_health(path):
+    h = collect_health()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(h, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    return h
+
+
+_health_cache = [None, None]   # (mtime, data)
+
+
+def read_health(path=HEALTH_FILE):
+    """The last health check, or None if it was never set up."""
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        return None
+    if _health_cache[0] != m:
+        try:
+            with open(path) as f:
+                _health_cache[:] = [m, json.load(f)]
+        except (OSError, ValueError):
+            return None
+    h = dict(_health_cache[1])
+    h["age_seconds"] = int(time.time() - (h.get("time") or m))
+    return h
+
+
 # ---------------------------------------------------------------- top level
 def uptime_seconds():
     v = read("/proc/uptime")
@@ -356,7 +877,8 @@ def uptime_seconds():
 
 
 class Sampler:
-    def __init__(self):
+    def __init__(self, instances=None):
+        self.instances = instances   # an InstanceWatcher, or None
         self.t = time.time()
         self.cpu = cpu_times()
         self.io = diskio_counters()
@@ -379,6 +901,12 @@ class Sampler:
             "disk_io": rates(self.io, io, dt, ("read_bps", "write_bps")),
             "network": rates(self.net, net, dt, ("rx_bps", "tx_bps")),
         }
+        if self.instances is not None and self.instances.enabled:
+            # Only present when Incus or Docker is installed (older viewers ignore it).
+            report["instances"], report["instance_errors"] = self.instances.snapshot()
+        health = read_health()
+        if health is not None:
+            report["disk_health"] = health   # only once the root health timer is set up
         self.t, self.cpu, self.io, self.net = now, cpu, io, net
         return report
 
@@ -430,11 +958,53 @@ def summarize(r):
             k = "temp:%s/%s #%d" % (s["chip"], s["label"], n)
             n += 1
         put(k, s["celsius"])
+    for i in r.get("instances") or []:
+        if i.get("status") == "running":
+            put("inst_cpu:" + i["name"], i.get("cpu_percent"))
+            put("inst_mem:" + i["name"], i.get("mem_used_bytes"))
+    if r.get("instances") is not None:
+        put("inst_running", sum(1 for i in r["instances"] if i.get("status") == "running"))
+    h = r.get("disk_health")
+    if h:
+        summarize_health(h, put)
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", sum(x["rx_bps"] for x in r["network"]))
     put("net_tx", sum(x["tx_bps"] for x in r["network"]))
     return out
+
+
+# Alert messages for health keys, which are states rather than amounts.
+HEALTH_TEXT = {}
+
+
+def summarize_health(h, put):
+    for c in h.get("controllers") or []:
+        k = "raid_ctrl:%s" % c["id"]
+        put(k, c.get("ok"))
+        HEALTH_TEXT[k] = "%s status: %s" % (c.get("model"), c.get("status"))
+        b = c.get("battery")
+        if b:
+            k = "raid_battery:%s" % c["id"]
+            put(k, b.get("ok"))
+            HEALTH_TEXT[k] = "RAID cache battery (%s): %s" % (b.get("type"), b.get("state"))
+    for v in h.get("volumes") or []:
+        k = "raid:%s" % v["id"]
+        put(k, v.get("ok"))
+        HEALTH_TEXT[k] = "RAID volume %s (%s, %s) is %s" % (
+            v.get("name") or v["id"], v.get("raid"), v.get("size"), (v.get("state") or "?").lower())
+    for d in h.get("drives") or []:
+        slot = d["slot"]
+        put("drive:" + slot, d.get("ok"))
+        put("drive_temp:" + slot, d.get("temp_c"))
+        put("drive_err:" + slot, d.get("media_errors"))
+        what = (d.get("state") or "?").lower() if d.get("ok") == 2 or d.get("state") not in ("Online", "Hot spare", "JBOD", "Unconfigured (good)") else "warning"
+        HEALTH_TEXT["drive:" + slot] = "Drive %s (%s) %s%s" % (
+            slot, d.get("model") or "?", "is " + what if what != "warning" else "needs attention",
+            ": " + ", ".join(d["problems"]) if d.get("problems") else "")
+    if h.get("age_seconds") is not None:
+        put("health_age", h["age_seconds"])
+        HEALTH_TEXT["health_age"] = "Disk health check last ran %d min ago (is serverperf-health.timer running?)" % (h["age_seconds"] // 60)
 
 
 def open_db(path, create=False):
@@ -491,7 +1061,7 @@ def record(interval, path, alerts_path=None):
     db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
     db.commit()
     engine = AlertEngine(alerts_path or DEFAULT_ALERTS_FILE)
-    s = Sampler()
+    s = Sampler(InstanceWatcher(max(5.0, interval)).start())
     time.sleep(min(interval, 1.0))
     try:
         record_loop(db, engine, s, interval)
@@ -604,6 +1174,13 @@ DEFAULT_RULES = [
     {"metric": "mem", "warn": 90, "crit": 97, "for": 60},
     {"metric": "swap", "warn": 80, "for": 300},
     {"metric": "disk:*", "warn": 90, "crit": 95, "for": 0},
+    # Disk health (states: 0 ok, 1 needs attention, 2 failed)
+    {"metric": "raid:*", "warn": 1, "crit": 2, "for": 0, "hysteresis": 0},
+    {"metric": "drive:*", "warn": 1, "crit": 2, "for": 0, "hysteresis": 0},
+    {"metric": "raid_ctrl:*", "warn": 1, "crit": 2, "for": 0, "hysteresis": 0},
+    {"metric": "raid_battery:*", "warn": 1, "crit": 2, "for": 0, "hysteresis": 0},
+    {"metric": "drive_temp:*", "warn": 50, "crit": 60, "for": 300},
+    {"metric": "health_age", "warn": 1800, "for": 0, "hysteresis": 0},
 ]
 
 
@@ -633,6 +1210,8 @@ def metric_name(k):
         return "Free space on " + k[10:]
     if k.startswith("temp:"):
         return k[5:].replace("/", " ") + " temperature"
+    if k.startswith("drive_temp:"):
+        return "Drive " + k[11:] + " temperature"
     if k.startswith("gpu"):
         n, _, part = k[3:].partition("_")
         return "GPU%s %s" % (n, {"temp": "temperature", "vram": "VRAM", "": "usage"}.get(part, part))
@@ -640,7 +1219,7 @@ def metric_name(k):
 
 
 def fmt_value(k, v):
-    if k == "cpu_temp" or k.startswith("temp:") or k.endswith("_temp"):
+    if k == "cpu_temp" or k.startswith("temp:") or k.endswith("_temp") or k.startswith("drive_temp:"):
         return "%.0f°C" % v
     if k.startswith("disk_free:") or k == "mem_used":
         return human(v)
@@ -729,9 +1308,9 @@ class AlertEngine:
             if not st.get("seeded") and now - st["pending"] < float(r.get("for", 0)):
                 continue
             lim = r.get(level)
-            msg = "%s %s%s (%s %s)" % (metric_name(k), fmt_value(k, v), " full" if k.startswith("disk:") else "",
-                                     "limit" if level == "warn" else "critical",
-                                     fmt_value(k, lim) if lim is not None else "?")
+            msg = HEALTH_TEXT.get(k) or "%s %s%s (%s %s)" % (
+                metric_name(k), fmt_value(k, v), " full" if k.startswith("disk:") else "",
+                "limit" if level == "warn" else "critical", fmt_value(k, lim) if lim is not None else "?")
             if st.get("level") != level:
                 st["since"] = st.get("since") or now
                 st["level"] = level
@@ -791,6 +1370,28 @@ def as_text(r):
         lines.append("DISK %-20s %5.1f%%  %s / %s  (%s free)" % (
             d["mount"], d["used_percent"], human(d["used_bytes"]),
             human(d["total_bytes"]), human(d["free_bytes"])))
+    for i in r.get("instances") or []:
+        lines.append("%-4s %-22s %-8s cpu %5s%%  mem %s / %s  %s" % (
+            {"vm": "VM", "container": "CT", "docker": "DKR"}.get(i["type"], "?"), i["name"][:22], i["status"],
+            "-" if i.get("cpu_percent") is None else "%.1f" % i["cpu_percent"],
+            human(i.get("mem_used_bytes")), human(i.get("mem_limit_bytes")), i.get("ipv4") or ""))
+    for e in r.get("instance_errors") or []:
+        lines.append("INST " + e)
+    h = r.get("disk_health")
+    if h:
+        for c in h.get("controllers") or []:
+            b = c.get("battery")
+            lines.append("RAID %s  %s%s" % (c.get("model"), c.get("status"),
+                                            "  battery %s" % b["state"] if b else ""))
+        for v in h.get("volumes") or []:
+            lines.append("VD   %-6s %-12s %-7s %-10s %s" % (v["id"], (v.get("name") or "")[:12], v.get("raid"), v.get("size"), v.get("state")))
+        for d in h.get("drives") or []:
+            lines.append("PD   %-10s %-24s %-10s %4s C  media err %s  %s" % (
+                d["slot"], (d.get("model") or "?")[:24], d.get("state"),
+                "?" if d.get("temp_c") is None else d["temp_c"],
+                "?" if d.get("media_errors") is None else d["media_errors"], ", ".join(d.get("problems") or [])))
+        for e in h.get("errors") or []:
+            lines.append("HLTH " + e)
     for s in t["sensors"]:
         lines.append("TEMP %-12s %-16s %5.1f C" % (s["chip"], s["label"], s["celsius"]))
     return "\n".join(lines)
@@ -808,6 +1409,10 @@ def main():
     ap.add_argument("--db", default=DEFAULT_DB, help="history database (default %s)" % DEFAULT_DB)
     ap.add_argument("--alerts-file", default=DEFAULT_ALERTS_FILE, help="alert rules (default %s)" % DEFAULT_ALERTS_FILE)
     ap.add_argument("--alert-rules", action="store_true", help="print the alert rules in use, as JSON you can save to the alerts file")
+    ap.add_argument("--health", action="store_true", help="check RAID and drive health now and print it (run as root)")
+    ap.add_argument("--health-write", metavar="FILE", nargs="?", const=HEALTH_FILE,
+                    help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
+    ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
 
@@ -827,6 +1432,21 @@ def main():
             pass
         return
 
+    if args.forget_drives:
+        try:
+            os.remove(KNOWN_DRIVES_FILE)
+        except FileNotFoundError:
+            pass
+        if os.path.exists(HEALTH_FILE):
+            write_health(HEALTH_FILE)
+        print("Forgot the remembered drives; the next check lists only the drives present now.")
+        return
+    if args.health or args.health_write:
+        h = write_health(args.health_write) if args.health_write else collect_health()
+        if args.health:
+            print(json.dumps(h, indent=2))
+        return
+
     if args.alert_rules:
         rules, err = load_rules(args.alerts_file)
         if err:
@@ -834,7 +1454,14 @@ def main():
         print(json.dumps({"rules": rules}, indent=2))
         return
 
-    s = Sampler()
+    watcher = InstanceWatcher(max(5.0, interval))
+    if args.stream:
+        watcher.start()
+    elif watcher.enabled:
+        watcher.poll()          # one-shot: two quick polls give CPU and network rates
+        time.sleep(1.0)
+        watcher.poll()
+    s = Sampler(watcher)
     engine = AlertEngine(args.alerts_file)
     engine.seed(args.db)
 

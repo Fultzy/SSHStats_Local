@@ -295,11 +295,73 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         }
     }
 
+    # Disk and RAID health (once the server's health timer is set up).
+    $hl = $d.disk_health
+    if ($hl) {
+        NL; NL; W ' HEALTH' 'Cyan'
+        $sev = { param($o) if ($o -ge 2) { 'Red' } elseif ($o -ge 1) { 'Yellow' } else { 'Green' } }
+        foreach ($c in @($hl.controllers | Where-Object { $_ })) {
+            W (' {0} ' -f $c.model) 'Gray'; W $c.status (& $sev $c.ok)
+            if ($c.battery) { W '  battery ' 'DarkGray'; W $c.battery.state (& $sev $c.battery.ok) }
+        }
+        foreach ($v in @($hl.volumes | Where-Object { $_ })) {
+            W '   ' ; W ('{0} {1} ' -f $(if ($v.name) { $v.name } else { $v.id }), $v.raid) 'Gray'; W $v.state (& $sev $v.ok)
+        }
+        if ($hl.age_seconds -gt 1800) { W ('   checked {0} min ago' -f [int]($hl.age_seconds / 60)) 'Yellow' }
+        $drv = @($hl.drives | Where-Object { $_ })
+        if ($drv.Count -gt 0) {
+            $cellW = 38
+            $perRow = [math]::Max(1, [int][math]::Floor(($avail - 7) / $cellW))
+            for ($j = 0; $j -lt $drv.Count; $j++) {
+                $x = $drv[$j]
+                if ($j % $perRow -eq 0) { NL; W '       ' }
+                W ([string][char]0x25CF + ' ') (& $sev $x.ok)
+                W ((Fit ([string]$x.slot) 8).PadRight(9)) 'Gray'
+                $st = [string]$x.state
+                if ($x.problems -and @($x.problems).Count -gt 0 -and $x.ok -lt 2) { $st = @($x.problems)[0] }
+                W ((Fit $st 16).PadRight(17)) (& $sev $x.ok)
+                W ($(if ($null -ne $x.temp_c) { '{0,3}{1}C' -f $x.temp_c, [char]0xB0 } else { '     ' }) + '   ') (Temp-Color $x.temp_c 55)
+            }
+        }
+        foreach ($e in @($hl.errors | Where-Object { $_ })) { NL; W ('       ' + $e) 'DarkGray' }
+    }
+
     # Network
     $net = @($d.network | Where-Object { $_ })
     if ($net.Count -gt 0) {
         NL; NL; W ' NET   ' 'Cyan'
         foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W ('down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'; W ('  up {0,9}    ' -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
+    }
+
+    # VMs and containers (only when the server reports them).
+    $inst = @($d.instances | Where-Object { $_ })
+    $instErr = @($d.instance_errors | Where-Object { $_ })
+    if ($inst.Count -gt 0 -or $instErr.Count -gt 0) {
+        NL; NL; W ' INST  ' 'Cyan'
+        $run = @($inst | Where-Object { $_.status -eq 'running' }).Count
+        W ('{0} running, {1} stopped' -f $run, ($inst.Count - $run)) 'Gray'
+        if ($inst.Count -gt 0) {
+            $nmW = [math]::Min(24, [math]::Max(6, ($inst | ForEach-Object { ([string]$_.name).Length } | Measure-Object -Maximum).Maximum))
+            $barW = [math]::Max(6, [math]::Min(20, $avail - $nmW - 62))
+            foreach ($x in $inst) {
+                NL; W '  '
+                $kind = switch ($x.type) { 'vm' { 'VM ' } 'docker' { 'DKR' } default { 'CT ' } }
+                $on = $x.status -eq 'running'
+                W ([string][char]0x25CF + ' ') $(if ($on) { 'Green' } else { 'DarkGray' })
+                W ($kind + ' ') 'DarkCyan'
+                W ((Fit ([string]$x.name) $nmW).PadRight($nmW) + ' ') $(if ($on) { 'White' } else { 'DarkGray' })
+                if (-not $on) { W ([string]$x.status) 'DarkGray'; continue }
+                Bar $x.cpu_percent $barW
+                W (' {0,5:0.0}%' -f [double]$x.cpu_percent) (Pct-Color $x.cpu_percent)
+                $mem = Fmt-Bytes $x.mem_used_bytes
+                if ($x.mem_limit_bytes) { $mem = '{0}/{1}' -f $mem, (Fmt-Bytes $x.mem_limit_bytes) }
+                W ('  mem {0,-17}' -f $mem) 'Gray'
+                W (' down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'
+                W ('  up {0,9}' -f (Fmt-Rate $x.tx_bps)) 'Yellow'
+                if ($x.ipv4) { W ('  ' + $x.ipv4) 'DarkGray' }
+            }
+        }
+        foreach ($e in $instErr) { NL; W ('  ' + $e) 'Yellow' }
     }
 
     # Temperature sensors: a grid of evenly stretched columns.

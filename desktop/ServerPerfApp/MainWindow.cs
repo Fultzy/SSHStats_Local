@@ -31,7 +31,7 @@ namespace ServerPerf
         readonly Ellipse statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 1, 8, 0), Fill = Theme.Dim };
         readonly TextBlock statusText = Text("", 13, Theme.Dim);
         readonly WrapPanel alertPanel = new WrapPanel { Margin = new Thickness(14, 0, 14, 4) };
-        Button navLive, navHistory;
+        Button navLive, navHistory, navInst;
 
         // pages
         readonly FlowPanel tiles = new FlowPanel { MinColumn = 250, MaxColumns = 4 };
@@ -205,18 +205,21 @@ namespace ServerPerf
             var header = new DockPanel { Margin = new Thickness(22, 14, 22, 8), Background = Brushes.Transparent };
             var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 2, 0) };
-            navHistory = new Button { Content = "History" };
-            foreach (var nb in new[] { navLive, navHistory })
+            navHistory = new Button { Content = "History", Margin = new Thickness(0, 0, 2, 0) };
+            navInst = new Button { Content = "Instances" };
+            foreach (var nb in new[] { navLive, navHistory, navInst })
             {
                 nb.Padding = new Thickness(16, 4, 16, 5);
                 nb.FontSize = 13;
                 nb.BorderThickness = new Thickness(0);
                 nb.MinWidth = 92;
             }
-            navLive.Click += (s, e) => ShowPage(false);
-            navHistory.Click += (s, e) => ShowPage(true);
+            navLive.Click += (s, e) => ShowPage(0);
+            navHistory.Click += (s, e) => ShowPage(1);
+            navInst.Click += (s, e) => ShowPage(2);
             nav.Children.Add(navLive);
             nav.Children.Add(navHistory);
+            nav.Children.Add(navInst);
             MakeDraggable(header);
             var who = new StackPanel();
             who.Children.Add(hostText);
@@ -258,17 +261,25 @@ namespace ServerPerf
             var pages = new Grid();
             pages.Children.Add(livePage);
             pages.Children.Add(historyPage);
+            pages.Children.Add(BuildInstancesPage());
             root.Children.Add(pages);
             return WrapInChrome(root, nav);
         }
 
-        void ShowPage(bool history)
+        void ShowPage(int page)
         {
-            livePage.Visibility = history ? Visibility.Collapsed : Visibility.Visible;
-            historyPage.Visibility = history ? Visibility.Visible : Visibility.Collapsed;
-            navLive.Tag = history ? null : "on";
-            navHistory.Tag = history ? "on" : null;
-            if (history && !historyLoaded) LoadHistory(historySpan);
+            livePage.Visibility = page == 0 ? Visibility.Visible : Visibility.Collapsed;
+            historyPage.Visibility = page == 1 ? Visibility.Visible : Visibility.Collapsed;
+            instPage.Visibility = page == 2 ? Visibility.Visible : Visibility.Collapsed;
+            navLive.Tag = page == 0 ? "on" : null;
+            navHistory.Tag = page == 1 ? "on" : null;
+            navInst.Tag = page == 2 ? "on" : null;
+            if (page == 1 && !historyLoaded) LoadHistory(historySpan);
+            if (page == 2)
+            {
+                if (lastSample != null) RenderInstances(lastSample);
+                if ((DateTime.Now - instHistoryAt).TotalMinutes > 5) LoadInstanceHistory(instSpan);
+            }
         }
 
         static ScrollViewer Scroll(UIElement content)
@@ -286,6 +297,7 @@ namespace ServerPerf
             if (stream != null) stream.Stop();
             live.Clear();
             historyLoaded = false;
+            instHistoryAt = DateTime.MinValue;
             hostText.Text = server;
             SetStatus(false, "Connecting to " + server + " ...");
             stream = new StatStream(server);
@@ -305,7 +317,7 @@ namespace ServerPerf
             Dictionary<string, object> h;
             try
             {
-                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write",
+                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write,inst_cpu",
                     Config.Python, Config.RemoteScript));
                 h = Json.Parse(json);
             }
@@ -319,6 +331,7 @@ namespace ServerPerf
                 { "cpu", "cpu" }, { "mem", "mem" }, { "swap", "swap" }, { "cpu_temp", "cpu_temp" },
                 { "net_rx", "rx" }, { "net_tx", "tx" }, { "io_read", "rd" }, { "io_write", "wr" },
             };
+            foreach (var k in series.Keys.Where(k => k.StartsWith("inst_cpu:"))) map[k] = "i_cpu:" + k.Substring(9);
             foreach (var kv in map)
             {
                 var vals = Json.Arr(series, kv.Key).Select(x => Json.ToNum(x) ?? double.NaN).ToList();
@@ -394,6 +407,8 @@ namespace ServerPerf
             lastSample = d;
             RenderLive(d);
             foreach (var c in cards.Children.OfType<Border>().Where(b => (b.Tag as string) == "grow").ToList()) MakeGrowable(c);
+            PushInstances(d);
+            if (instPage.Visibility == Visibility.Visible) RenderInstances(d);
         }
 
         void RenderLive(Dictionary<string, object> d)
@@ -531,6 +546,10 @@ namespace ServerPerf
                 row.Children.Add(b);
                 body.Children.Add(row);
             }
+
+            // Disk health (once the server's health check is set up)
+            var health = Json.Obj(d, "disk_health");
+            if (health != null) cards.Children.Add(HealthCard(health));
 
             // Temperatures
             var sensors = Json.Arr(temps, "sensors");
@@ -861,6 +880,8 @@ namespace ServerPerf
             }
             chartCard("Temperatures", tlist, 20, 100, deg);
             chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 0, pct);
+            var driveTemps = series.Keys.Where(k => k.StartsWith("drive_temp:")).OrderBy(k => k).ToList();
+            chartCard("Drive temperatures", driveTemps.Select((k, n) => T("Drive " + k.Substring(11), k, SensorColors[n % SensorColors.Length])).ToList(), 20, 60, deg);
             chartCard("Load average (1 min)", new List<Tuple<string, string, Color>> { T("Load", "load", Theme.Yellow) }, 0, 0, num);
             chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
             chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
