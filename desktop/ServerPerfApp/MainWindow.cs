@@ -556,7 +556,7 @@ namespace ServerPerf
             alertPanel.Children.Clear();
             if (Json.Get(d, "alerts") == null)
             {
-                alertPanel.Children.Add(Pill(Theme.Dim, "Alerts need the newer serverstat.py on the server (see README)", null));
+                alertPanel.Children.Add(Pill(Color.FromRgb(0x8b, 0x93, 0x9e), "Alerts need the newer serverstat.py on the server (see README)", null));
                 SetTrayState("ok", host);
                 return;
             }
