@@ -239,6 +239,11 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Instances** tab: each running Incus container or VM and Docker container,
   with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
   together, and per-instance CPU and memory history.
+  Buttons on each one start, stop, restart or snapshot it (stop and restart ask
+  first; a stop that hangs offers a force stop) and **Shell** opens a terminal
+  inside it (Windows Terminal if installed). These run as your user through
+  `serverstat.py --instance ACTION NAME`, which the incus-admin or docker group
+  already allows.
 - **Services and updates** card on the Overview: failed services (hover for the
   command to inspect one), pending and security updates, restart needed.
 - **Fans and power** card on the Overview (power chart, fan speeds, iDRAC

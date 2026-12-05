@@ -182,6 +182,10 @@ namespace ServerPerf
                     var badge = Badge(InstKind(type), KindColor(type));
                     DockPanel.SetDock(badge, Dock.Left);
                     row.Children.Add(badge);
+                    var start = InstanceButtons(i);
+                    ((FrameworkElement)start).Margin = new Thickness(8, 0, 8, 0);
+                    DockPanel.SetDock(start, Dock.Right);
+                    row.Children.Add(start);
                     var n = Text(Json.Str(i, "name"), 14, Theme.Title);
                     n.ToolTip = Json.Str(i, "image");
                     row.Children.Add(n);
@@ -251,6 +255,7 @@ namespace ServerPerf
                 t.Margin = new Thickness(0, 8, 0, 0);
                 body.Children.Add(t);
             }
+            body.Children.Add(InstanceButtons(i));
             return Card(body, new Thickness(16, 12, 16, 14));
         }
 
