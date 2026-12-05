@@ -69,6 +69,7 @@ namespace ServerPerf
             };
             tool("Services on " + server + "...", ShowServices);
             tool("Updates on " + server + "...", ShowUpdates);
+            tool("Housekeeping: free space, snapshots, big folders...", ShowHousekeeping);
             tool("Power: restart, shut down, power on...", ShowPower);
             menu.Items.Add(new Separator());
             var add = new MenuItem { Header = "Add a server...", Foreground = Theme.Text };
