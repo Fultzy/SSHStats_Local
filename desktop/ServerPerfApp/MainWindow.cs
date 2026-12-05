@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
@@ -22,16 +23,25 @@ namespace ServerPerf
         bool notifications = true;
         bool hintedTray;
         bool exiting;
-        Dictionary<string, object> lastSample;
+        bool connected;
 
-        readonly TextBlock hostText = Text("", 20, Theme.Title, FontWeights.SemiBold);
-        readonly TextBlock infoText = Text("", 12, Theme.Dim);
-        readonly StackPanel alertPanel = new StackPanel { Margin = new Thickness(6, 4, 6, 0) };
-        readonly StackPanel leftCol = new StackPanel();
-        readonly StackPanel rightCol = new StackPanel();
-        readonly StackPanel historyPanel = new StackPanel();
-        readonly TextBlock historyStatus = Text("Pick a period.", 12, Theme.Dim);
+        // header
+        readonly TextBlock hostText = Text("", 26, Theme.Text, FontWeights.SemiBold);
+        readonly Ellipse statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 1, 8, 0), Fill = Theme.Dim };
+        readonly TextBlock statusText = Text("", 13, Theme.Dim);
+        readonly WrapPanel alertPanel = new WrapPanel { Margin = new Thickness(14, 0, 14, 4) };
+        Button navLive, navHistory;
+
+        // pages
+        readonly FlowPanel tiles = new FlowPanel { MinColumn = 250, MaxColumns = 4 };
+        readonly FlowPanel cards = new FlowPanel { MinColumn = 430, MaxColumns = 3 };
+        ScrollViewer livePage;
+        DockPanel historyPage;
+        readonly FlowPanel historyCards = new FlowPanel { MinColumn = 520, MaxColumns = 2 };
+        readonly TextBlock historyStatus = Text("", 13, Theme.Dim);
+        readonly WrapPanel rangeBar = new WrapPanel();
         string historySpan = "24h";
+        bool historyLoaded;
 
         WinForms.NotifyIcon tray;
         WinForms.ToolStripMenuItem startupItem, notifyItem;
@@ -40,11 +50,14 @@ namespace ServerPerf
         public MainWindow(bool startMinimized)
         {
             Title = "ServerPerf";
-            Width = 1000; Height = 760;
-            MinWidth = 560; MinHeight = 400;
+            Width = 1240; Height = 860;
+            MinWidth = 460; MinHeight = 420;
             Background = Theme.Back;
             Foreground = Theme.Text;
             FontFamily = new FontFamily("Segoe UI");
+            FontSize = 14;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            UseLayoutRounding = true;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Content = BuildLayout();
             BuildTray();
@@ -78,111 +91,172 @@ namespace ServerPerf
             }));
         }
 
-        // ------------------------------------------------------------ layout
-        UIElement BuildLayout()
-        {
-            var root = new DockPanel();
-            var header = new StackPanel { Margin = new Thickness(14, 10, 14, 0) };
-            var top = new DockPanel();
-            top.Children.Add(hostText);
-            infoText.Margin = new Thickness(12, 8, 0, 0);
-            top.Children.Add(infoText);
-            header.Children.Add(top);
-            header.Children.Add(alertPanel);
-            DockPanel.SetDock(header, Dock.Top);
-            root.Children.Add(header);
-
-            var tabs = new TabControl { Background = Theme.Back, BorderThickness = new Thickness(0), Margin = new Thickness(8, 6, 8, 8) };
-            var liveGrid = new Grid();
-            liveGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            liveGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            Grid.SetColumn(rightCol, 1);
-            liveGrid.Children.Add(leftCol);
-            liveGrid.Children.Add(rightCol);
-            tabs.Items.Add(new TabItem { Header = "Live", Content = Scroll(liveGrid) });
-
-            var hist = new DockPanel();
-            var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 8, 6, 4) };
-            foreach (var span in new[] { "1h", "6h", "24h", "7d", "30d", "1y" })
-            {
-                var b = new Button { Content = span, Width = 48, Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(2) };
-                string sp = span;
-                b.Click += (s, e) => LoadHistory(sp);
-                bar.Children.Add(b);
-            }
-            historyStatus.Margin = new Thickness(8, 4, 0, 0);
-            bar.Children.Add(historyStatus);
-            DockPanel.SetDock(bar, Dock.Top);
-            hist.Children.Add(bar);
-            hist.Children.Add(Scroll(historyPanel));
-            var histTab = new TabItem { Header = "History", Content = hist };
-            tabs.Items.Add(histTab);
-            tabs.SelectionChanged += (s, e) =>
-            {
-                if (e.Source == tabs && tabs.SelectedItem == histTab && historyPanel.Children.Count == 0) LoadHistory(historySpan);
-            };
-            root.Children.Add(tabs);
-            return root;
-        }
-
-        static ScrollViewer Scroll(UIElement content)
-        {
-            return new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Theme.Back };
-        }
-
-        static TextBlock Text(string s, double size = 13, Brush brush = null, FontWeight? weight = null)
+        // ------------------------------------------------------------ building blocks
+        static TextBlock Text(string s, double size = 14, Brush brush = null, FontWeight? weight = null)
         {
             return new TextBlock
             {
                 Text = s, FontSize = size, Foreground = brush ?? Theme.Text,
                 FontWeight = weight ?? FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
             };
         }
 
-        static Border Card(string title, string big, Color bigColor, out StackPanel body)
+        static Border Card(UIElement content, Thickness? padding = null)
+        {
+            return new Border
+            {
+                Background = Theme.Card, BorderBrush = Theme.CardEdge, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12), Padding = padding ?? new Thickness(18, 14, 18, 16),
+                Margin = new Thickness(7), Child = content,
+            };
+        }
+
+        /// <summary>A card with a title row (title left, optional value right) and a body.</summary>
+        static Border TitledCard(string title, string value, Color valueColor, out StackPanel body, string note = null)
         {
             body = new StackPanel();
-            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-            if (big != null)
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10), LastChildFill = true };
+            if (value != null)
             {
-                var bt = Text(big, 20, Theme.B(bigColor), FontWeights.SemiBold);
-                DockPanel.SetDock(bt, Dock.Right);
-                head.Children.Add(bt);
+                var v = Text(value, 22, Theme.B(valueColor), FontWeights.SemiBold);
+                DockPanel.SetDock(v, Dock.Right);
+                head.Children.Add(v);
             }
-            var tt = Text(title, 14, Theme.Title, FontWeights.SemiBold);
-            tt.VerticalAlignment = VerticalAlignment.Center;
-            head.Children.Add(tt);
+            var titles = new StackPanel();
+            titles.Children.Add(Text(title, 16, Theme.Title, FontWeights.SemiBold));
+            if (note != null) titles.Children.Add(Text(note, 12, Theme.Dim));
+            head.Children.Add(titles);
             var panel = new StackPanel();
             panel.Children.Add(head);
             panel.Children.Add(body);
-            return new Border
+            return Card(panel);
+        }
+
+        /// <summary>Small label over a value, laid out in a row of equal cells.</summary>
+        static UniformGrid Stats(params Tuple<string, string, Brush>[] items)
+        {
+            var g = new UniformGrid { Rows = 1, Margin = new Thickness(0, 10, 0, 0) };
+            foreach (var it in items)
             {
-                Background = Theme.Card, CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10, 12, 12),
-                Margin = new Thickness(6), Child = panel,
-            };
+                var sp = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+                sp.Children.Add(Text(it.Item1.ToUpperInvariant(), 11, Theme.Dim, FontWeights.SemiBold));
+                sp.Children.Add(Text(it.Item2, 15, it.Item3 ?? Theme.Text, FontWeights.SemiBold));
+                g.Children.Add(sp);
+            }
+            return g;
         }
 
-        static UIElement Row(string left, string right, Brush rightBrush = null, double size = 12)
+        static Tuple<string, string, Brush> S(string label, string value, Brush brush = null)
         {
-            var d = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-            var r = Text(right, size, rightBrush ?? Theme.Text);
-            DockPanel.SetDock(r, Dock.Right);
-            d.Children.Add(r);
-            d.Children.Add(Text(left, size, Theme.Dim));
-            return d;
+            return Tuple.Create(label, value, brush);
         }
 
-        static Bar MakeBar(double? pct, double height = 8)
+        static Bar MakeBar(double? pct, double height = 8, Func<double, Color> color = null)
         {
-            return new Bar(height) { Percent = pct ?? double.NaN, Margin = new Thickness(0, 2, 0, 4) };
+            var b = new Bar(height) { Percent = pct ?? double.NaN, VerticalAlignment = VerticalAlignment.Center };
+            if (color != null) b.ColorFor = color;
+            return b;
         }
 
-        Chart LiveChart(string key, double min, double max, Color color, double height = 54)
+        static UIElement Dot(Color c, string label, Brush labelBrush = null)
         {
-            var c = new Chart(height) { Min = min, Max = max, Color = color, Slots = LiveSlots, Margin = new Thickness(0, 4, 0, 4) };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 16, 0) };
+            sp.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Theme.B(c), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(Text(label, 13, labelBrush ?? Theme.Title));
+            return sp;
+        }
+
+        double[] LiveValues(string key)
+        {
             List<double> q;
-            c.Set(live.TryGetValue(key, out q) ? q.ToArray() : new double[0]);
+            return live.TryGetValue(key, out q) ? q.ToArray() : new double[0];
+        }
+
+        Chart LiveChart(double height, double min, double max, params Tuple<string, string, Color>[] series)
+        {
+            var c = new Chart(height) { Min = min, Max = max, Slots = LiveSlots, IsHitTestVisible = false };
+            c.Set(series.Select(s => new Series(s.Item1, LiveValues(s.Item2), s.Item3)).ToArray());
             return c;
+        }
+
+        static Tuple<string, string, Color> L(string name, string key, Color c) { return Tuple.Create(name, key, c); }
+
+        // ------------------------------------------------------------ layout
+        UIElement BuildLayout()
+        {
+            var root = new DockPanel();
+
+            var header = new DockPanel { Margin = new Thickness(22, 16, 22, 8) };
+            var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 8, 0) };
+            navHistory = new Button { Content = "History" };
+            navLive.Click += (s, e) => ShowPage(false);
+            navHistory.Click += (s, e) => ShowPage(true);
+            nav.Children.Add(navLive);
+            nav.Children.Add(navHistory);
+            DockPanel.SetDock(nav, Dock.Right);
+            header.Children.Add(nav);
+            var who = new StackPanel();
+            who.Children.Add(hostText);
+            var status = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(1, 2, 0, 0) };
+            status.Children.Add(statusDot);
+            status.Children.Add(statusText);
+            who.Children.Add(status);
+            header.Children.Add(who);
+            DockPanel.SetDock(header, Dock.Top);
+            root.Children.Add(header);
+            DockPanel.SetDock(alertPanel, Dock.Top);
+            root.Children.Add(alertPanel);
+
+            var liveStack = new StackPanel { Margin = new Thickness(14, 0, 14, 14) };
+            liveStack.Children.Add(tiles);
+            liveStack.Children.Add(cards);
+            livePage = Scroll(liveStack);
+
+            historyPage = new DockPanel { Visibility = Visibility.Collapsed };
+            var bar = new DockPanel { Margin = new Thickness(21, 4, 21, 6) };
+            foreach (var span in new[] { "1h", "6h", "24h", "7d", "30d", "1y" })
+            {
+                var b = new Button { Content = span, MinWidth = 54, Margin = new Thickness(0, 0, 6, 6), Tag = span == historySpan ? "on" : null };
+                string sp = span;
+                b.Click += (s, e) => LoadHistory(sp);
+                rangeBar.Children.Add(b);
+            }
+            DockPanel.SetDock(rangeBar, Dock.Left);
+            bar.Children.Add(rangeBar);
+            historyStatus.HorizontalAlignment = HorizontalAlignment.Right;
+            historyStatus.Margin = new Thickness(12, 0, 0, 6);
+            bar.Children.Add(historyStatus);
+            DockPanel.SetDock(bar, Dock.Top);
+            historyPage.Children.Add(bar);
+            var hs = new StackPanel { Margin = new Thickness(14, 0, 14, 14) };
+            hs.Children.Add(historyCards);
+            historyPage.Children.Add(Scroll(hs));
+
+            var pages = new Grid();
+            pages.Children.Add(livePage);
+            pages.Children.Add(historyPage);
+            root.Children.Add(pages);
+            return root;
+        }
+
+        void ShowPage(bool history)
+        {
+            livePage.Visibility = history ? Visibility.Collapsed : Visibility.Visible;
+            historyPage.Visibility = history ? Visibility.Visible : Visibility.Collapsed;
+            navLive.Tag = history ? null : "on";
+            navHistory.Tag = history ? "on" : null;
+            if (history && !historyLoaded) LoadHistory(historySpan);
+        }
+
+        static ScrollViewer Scroll(UIElement content)
+        {
+            return new ScrollViewer
+            {
+                Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Background = Theme.Back,
+            };
         }
 
         // ------------------------------------------------------------ live data
@@ -190,18 +264,26 @@ namespace ServerPerf
         {
             if (stream != null) stream.Stop();
             live.Clear();
+            historyLoaded = false;
             hostText.Text = server;
-            infoText.Text = "connecting...";
+            SetStatus(false, "Connecting to " + server + " ...");
             stream = new StatStream(server);
             stream.Line += line => Dispatcher.BeginInvoke(new Action(() => OnSample(line)));
             stream.Status += msg => Dispatcher.BeginInvoke(new Action(() => OnStatus(msg)));
             stream.Start();
         }
 
+        void SetStatus(bool ok, string text)
+        {
+            connected = ok;
+            statusDot.Fill = Theme.B(ok ? Theme.Green : text.StartsWith("Connection lost") ? Theme.Red : Theme.Yellow);
+            statusText.Text = text;
+        }
+
         void OnStatus(string msg)
         {
-            infoText.Text = msg;
-            if (msg.StartsWith("Connection lost")) SetTrayState("lost", msg);
+            SetStatus(false, msg);
+            if (msg.StartsWith("Connection lost")) SetTrayState("lost", "ServerPerf: connection lost");
         }
 
         void Push(string key, double? v)
@@ -217,25 +299,30 @@ namespace ServerPerf
             Dictionary<string, object> d;
             try { d = Json.Parse(line); } catch (Exception) { return; }
             if (d == null) return;
-            lastSample = d;
             var cpu = Json.Obj(d, "cpu");
             var mem = Json.Obj(d, "memory");
             var temps = Json.Obj(d, "temps");
             Push("cpu", Json.Num(cpu, "usage_percent"));
             Push("mem", Json.Num(mem, "used_percent"));
+            Push("swap", Json.Num(mem, "swap_used_percent"));
             Push("cpu_temp", Json.Num(temps, "cpu_celsius"));
             Push("rx", Json.Arr(d, "network").Sum(x => Json.Num(x, "rx_bps") ?? 0));
             Push("tx", Json.Arr(d, "network").Sum(x => Json.Num(x, "tx_bps") ?? 0));
             Push("rd", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "read_bps") ?? 0));
             Push("wr", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "write_bps") ?? 0));
-            foreach (var g in Json.Arr(d, "gpus")) Push("gpu" + Json.Str(g, "index"), Json.Num(g, "usage_percent"));
+            foreach (var g in Json.Arr(d, "gpus"))
+            {
+                Push("gpu" + Json.Str(g, "index"), Json.Num(g, "usage_percent"));
+                Push("gpu" + Json.Str(g, "index") + "_temp", Json.Num(g, "celsius"));
+            }
 
             string host = Json.Str(d, "host") ?? server;
             hostText.Text = host;
             Title = "ServerPerf - " + host;
             var up = TimeSpan.FromSeconds(Json.Num(d, "uptime_seconds") ?? 0);
-            infoText.Text = string.Format("{0}   up {1}d {2:00}h{3:00}m   updated {4:HH:mm:ss}",
-                server, up.Days, up.Hours, up.Minutes, Fmt.Local(Json.Num(d, "time") ?? 0));
+            string upText = up.Days > 0 ? string.Format("{0}d {1}h", up.Days, up.Hours) : string.Format("{0}h {1:00}m", up.Hours, up.Minutes);
+            SetStatus(true, string.Format("Live  ·  {0}  ·  up {1}  ·  updated {2:HH:mm:ss}",
+                server, upText, Fmt.Local(Json.Num(d, "time") ?? 0)));
 
             UpdateAlerts(d, host);
             RenderLive(d);
@@ -243,126 +330,224 @@ namespace ServerPerf
 
         void RenderLive(Dictionary<string, object> d)
         {
-            leftCol.Children.Clear();
-            rightCol.Children.Clear();
-            StackPanel body;
             var cpu = Json.Obj(d, "cpu");
             var mem = Json.Obj(d, "memory");
             var temps = Json.Obj(d, "temps");
+            var disks = Json.Arr(d, "disks").Where(k =>
+            {
+                var m = Json.Str(k, "mount");
+                return m != "/boot/efi" && m != "/efi" && m != "/boot/firmware";
+            }).ToArray();
+            var gpus = Json.Arr(d, "gpus");
+            double? cp = Json.Num(cpu, "usage_percent");
+            double? mp = Json.Num(mem, "used_percent");
+            double? ct = Json.Num(temps, "cpu_celsius");
+
+            // ---- summary tiles
+            tiles.Children.Clear();
+            tiles.Children.Add(Tile("CPU", cp, Fmt.Num(cp, "0") + "%", Theme.PctColor(cp ?? 0),
+                Fmt.Num(Json.Num(cpu, "freq_mhz") / 1000.0, "0.00") + " GHz", "load " + Fmt.Num(Json.ToNum(Json.Arr(cpu, "load_avg").FirstOrDefault()), "0.00"),
+                "cpu", 0, 100, Theme.Accent));
+            tiles.Children.Add(Tile("Memory", mp, Fmt.Num(mp, "0") + "%", Theme.PctColor(mp ?? 0),
+                Fmt.Bytes(Json.Num(mem, "used_bytes")) + " used", "of " + Fmt.Bytes(Json.Num(mem, "total_bytes")),
+                "mem", 0, 100, Theme.Purple));
+            if (ct != null)
+                tiles.Children.Add(Tile("CPU temp", ct, Fmt.Num(ct, "0") + "°", Theme.TempColor(ct.Value),
+                    TempWord(ct.Value), MaxTempText(temps), "cpu_temp", 20, 100, Theme.Orange));
+            if (disks.Length > 0)
+            {
+                var full = disks.OrderByDescending(k => Json.Num(k, "used_percent") ?? 0).First();
+                double? fp = Json.Num(full, "used_percent");
+                double free = disks.Sum(k => Json.Num(k, "free_bytes") ?? 0);
+                tiles.Children.Add(Tile("Storage", fp, Fmt.Num(fp, "0") + "%", Theme.PctColor(fp ?? 0),
+                    "fullest: " + Names.Mount(Json.Str(full, "mount")), Fmt.Bytes(free) + " free in all", null, 0, 0, Theme.Accent));
+            }
+
+            // ---- detail cards
+            cards.Children.Clear();
+            StackPanel body;
 
             // CPU
-            double? cp = Json.Num(cpu, "usage_percent");
-            leftCol.Children.Add(Card("CPU", Fmt.Pct(cp), Theme.PctColor(cp ?? 0), out body));
-            body.Children.Add(MakeBar(cp));
-            body.Children.Add(LiveChart("cpu", 0, 100, Theme.Accent));
-            var model = Json.Str(cpu, "model");
-            if (model != null) body.Children.Add(Row(model, Json.Str(cpu, "count") + " threads"));
-            var load = Json.Arr(cpu, "load_avg").Select(x => Fmt.Num(Json.ToNum(x), "0.00"));
-            body.Children.Add(Row("Frequency / load", Fmt.Num(Json.Num(cpu, "freq_mhz"), "0") + " MHz   load " + string.Join(" ", load)));
-            double? ct = Json.Num(temps, "cpu_celsius");
-            if (ct != null) body.Children.Add(Row("Temperature", Fmt.Temp(ct), Theme.B(Theme.TempColor(ct.Value))));
+            var model = (Json.Str(cpu, "model") ?? "").Replace("(R)", "").Replace("(TM)", "").Replace(" CPU", "");
+            cards.Children.Add(TitledCard("Processor", Fmt.Pct(cp), Theme.PctColor(cp ?? 0), out body,
+                model + "  ·  " + Json.Str(cpu, "count") + " threads"));
+            body.Children.Add(LiveChart(110, 0, 100, L("CPU", "cpu", Theme.Accent)));
+            body.Children.Add(Caption("last 10 minutes"));
             var cores = Json.Arr(cpu, "per_core_percent");
             if (cores.Length > 0)
             {
-                int cols = cores.Length <= 8 ? 4 : cores.Length <= 16 ? 4 : 8;
-                var ug = new UniformGrid { Columns = cols, Margin = new Thickness(0, 6, 0, 0) };
+                var ug = new UniformGrid { Columns = cores.Length > 8 ? 4 : Math.Min(4, cores.Length), Margin = new Thickness(0, 12, 0, 0) };
                 for (int i = 0; i < cores.Length; i++)
                 {
                     double? v = Json.ToNum(cores[i]);
-                    var cell = new StackPanel { Margin = new Thickness(0, 0, 8, 4) };
-                    cell.Children.Add(Row("core " + i, Fmt.Num(v, "0") + "%", Theme.B(Theme.PctColor(v ?? 0)), 11));
-                    cell.Children.Add(MakeBar(v, 5));
+                    var cell = new DockPanel { Margin = new Thickness(0, 3, 14, 3) };
+                    var lbl = Text(i.ToString(), 12, Theme.Dim);
+                    lbl.Width = 18;
+                    DockPanel.SetDock(lbl, Dock.Left);
+                    var val = Text(Fmt.Num(v, "0") + "%", 12, Theme.B(Theme.PctColor(v ?? 0)));
+                    val.Width = 36; val.TextAlignment = TextAlignment.Right;
+                    DockPanel.SetDock(val, Dock.Right);
+                    cell.Children.Add(lbl);
+                    cell.Children.Add(val);
+                    cell.Children.Add(MakeBar(v, 6));
                     ug.Children.Add(cell);
                 }
                 body.Children.Add(ug);
             }
+            var la = Json.Arr(cpu, "load_avg").Select(x => Fmt.Num(Json.ToNum(x), "0.00")).ToArray();
+            body.Children.Add(Stats(
+                S("Frequency", Fmt.Num(Json.Num(cpu, "freq_mhz"), "0") + " MHz"),
+                S("Load 1 / 5 / 15", la.Length == 3 ? la[0] + "  " + la[1] + "  " + la[2] : "?"),
+                S("Temperature", Fmt.Temp(ct), ct == null ? null : Theme.B(Theme.TempColor(ct.Value)))));
 
             // Memory
-            double? mp = Json.Num(mem, "used_percent");
-            leftCol.Children.Add(Card("Memory", Fmt.Pct(mp), Theme.PctColor(mp ?? 0), out body));
-            body.Children.Add(MakeBar(mp));
-            body.Children.Add(LiveChart("mem", 0, 100, Theme.Purple));
-            body.Children.Add(Row("Used / total", Fmt.Bytes(Json.Num(mem, "used_bytes")) + " / " + Fmt.Bytes(Json.Num(mem, "total_bytes")) + "   cache " + Fmt.Bytes(Json.Num(mem, "cached_bytes"))));
-            if ((Json.Num(mem, "swap_total_bytes") ?? 0) > 0)
-            {
-                double? sp = Json.Num(mem, "swap_used_percent");
-                body.Children.Add(Row("Swap", Fmt.Bytes(Json.Num(mem, "swap_used_bytes")) + " / " + Fmt.Bytes(Json.Num(mem, "swap_total_bytes")) + "   " + Fmt.Pct(sp)));
-                body.Children.Add(MakeBar(sp, 5));
-            }
-            else body.Children.Add(Row("Swap", "none"));
+            double? sp = Json.Num(mem, "swap_used_percent");
+            bool hasSwap = (Json.Num(mem, "swap_total_bytes") ?? 0) > 0;
+            cards.Children.Add(TitledCard("Memory", Fmt.Pct(mp), Theme.PctColor(mp ?? 0), out body,
+                Fmt.Bytes(Json.Num(mem, "total_bytes")) + " installed"));
+            body.Children.Add(LiveChart(110, 0, 100, L("Memory", "mem", Theme.Purple), L("Swap", "swap", Theme.Pink)));
+            var legend = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            legend.Children.Add(Dot(Theme.Purple, "Memory"));
+            if (hasSwap) legend.Children.Add(Dot(Theme.Pink, "Swap"));
+            legend.Children.Add(Caption("last 10 minutes"));
+            body.Children.Add(legend);
+            body.Children.Add(Stats(
+                S("Used", Fmt.Bytes(Json.Num(mem, "used_bytes"))),
+                S("Available", Fmt.Bytes(Json.Num(mem, "available_bytes"))),
+                S("Cache", Fmt.Bytes(Json.Num(mem, "cached_bytes"))),
+                S("Swap", hasSwap ? Fmt.Bytes(Json.Num(mem, "swap_used_bytes")) + " (" + Fmt.Num(sp, "0") + "%)" : "none")));
 
-            // GPUs
-            var gpus = Json.Arr(d, "gpus");
+            // GPUs (only when there are any)
             foreach (var g in gpus)
             {
                 double? gp = Json.Num(g, "usage_percent");
                 string idx = Json.Str(g, "index");
-                leftCol.Children.Add(Card("GPU" + idx + "  " + Json.Str(g, "name"), Fmt.Pct(gp), Theme.PctColor(gp ?? 0), out body));
-                body.Children.Add(MakeBar(gp));
-                body.Children.Add(LiveChart("gpu" + idx, 0, 100, Theme.Green));
-                double? gt = Json.Num(g, "celsius");
-                if (gt != null) body.Children.Add(Row("Temperature", Fmt.Temp(gt), Theme.B(Theme.TempColor(gt.Value))));
-                if (Json.Num(g, "power_watts") != null) body.Children.Add(Row("Power", Fmt.Num(Json.Num(g, "power_watts"), "0") + " W"));
+                cards.Children.Add(TitledCard("GPU " + idx, Fmt.Pct(gp), Theme.PctColor(gp ?? 0), out body, Json.Str(g, "name")));
+                body.Children.Add(LiveChart(90, 0, 100, L("GPU", "gpu" + idx, Theme.Green)));
                 double? vt = Json.Num(g, "mem_total_bytes"), vu = Json.Num(g, "mem_used_bytes");
-                if (vt != null && vt > 0 && vu != null)
-                {
-                    body.Children.Add(Row("VRAM", Fmt.Bytes(vu) + " / " + Fmt.Bytes(vt)));
-                    body.Children.Add(MakeBar(100 * vu / vt, 5));
-                }
-            }
-            if (gpus.Length == 0)
-            {
-                leftCol.Children.Add(Card("GPU", null, Theme.Green, out body));
-                body.Children.Add(Text("none detected", 12, Theme.Dim));
+                double? gt = Json.Num(g, "celsius");
+                body.Children.Add(Stats(
+                    S("Temperature", Fmt.Temp(gt), gt == null ? null : Theme.B(Theme.TempColor(gt.Value))),
+                    S("Power", Fmt.Num(Json.Num(g, "power_watts"), "0") + " W"),
+                    S("VRAM", vt > 0 && vu != null ? Fmt.Bytes(vu) + " / " + Fmt.Bytes(vt) : "?")));
             }
 
-            // Disks
-            rightCol.Children.Add(Card("Disks", null, Theme.Green, out body));
-            foreach (var k in Json.Arr(d, "disks"))
+            // Network and disk activity
+            cards.Children.Add(RateCard("Network", "rx", "Download", Theme.Green, "tx", "Upload", Theme.Orange,
+                string.Join(", ", Json.Arr(d, "network").Select(x => Json.Str(x, "name")))));
+            cards.Children.Add(RateCard("Disk activity", "rd", "Read", Theme.Accent, "wr", "Write", Theme.Purple,
+                string.Join(", ", Json.Arr(d, "disk_io").Select(x => Json.Str(x, "name")))));
+
+            // Storage
+            double tot = disks.Sum(k => Json.Num(k, "total_bytes") ?? 0), used = disks.Sum(k => Json.Num(k, "used_bytes") ?? 0);
+            cards.Children.Add(TitledCard("Storage", null, Theme.Green, out body,
+                string.Format("{0} used of {1} on {2} filesystems", Fmt.Bytes(used), Fmt.Bytes(tot), disks.Length)));
+            foreach (var k in disks)
             {
                 string mount = Json.Str(k, "mount");
-                if (mount == "/boot/efi" || mount == "/efi" || mount == "/boot/firmware") continue;
                 double? dp = Json.Num(k, "used_percent");
-                body.Children.Add(Row(mount, Fmt.Pct(dp), Theme.B(Theme.PctColor(dp ?? 0)), 13));
-                body.Children.Add(MakeBar(dp));
-                var info = Text(string.Format("{0} / {1} used   {2} free   {3}", Fmt.Bytes(Json.Num(k, "used_bytes")),
-                    Fmt.Bytes(Json.Num(k, "total_bytes")), Fmt.Bytes(Json.Num(k, "free_bytes")), Json.Str(k, "fs")), 11, Theme.Dim);
-                info.Margin = new Thickness(0, 0, 0, 8);
-                body.Children.Add(info);
+                var row = new StackPanel { Margin = new Thickness(0, 4, 0, 6), ToolTip = mount + "  (" + Json.Str(k, "device") + ", " + Json.Str(k, "fs") + ")" };
+                var top = new DockPanel();
+                var pct = Text(Fmt.Num(dp, "0") + "%", 14, Theme.B(Theme.PctColor(dp ?? 0)), FontWeights.SemiBold);
+                pct.Width = 46; pct.TextAlignment = TextAlignment.Right;
+                DockPanel.SetDock(pct, Dock.Right);
+                top.Children.Add(pct);
+                var size = Text(Fmt.Bytes(Json.Num(k, "used_bytes")) + " / " + Fmt.Bytes(Json.Num(k, "total_bytes")), 12, Theme.Dim);
+                size.Margin = new Thickness(8, 0, 4, 0);
+                DockPanel.SetDock(size, Dock.Right);
+                top.Children.Add(size);
+                top.Children.Add(Text(Names.Mount(mount), 14, Theme.Text));
+                row.Children.Add(top);
+                var b = MakeBar(dp, 7);
+                b.Margin = new Thickness(0, 5, 0, 0);
+                row.Children.Add(b);
+                body.Children.Add(row);
             }
-
-            // Network and disk I/O
-            rightCol.Children.Add(Card("Network and disk I/O", null, Theme.Green, out body));
-            AddRateChart(body, "Network down", "rx", Theme.Green);
-            AddRateChart(body, "Network up", "tx", Theme.Yellow);
-            AddRateChart(body, "Disk read", "rd", Theme.Accent);
-            AddRateChart(body, "Disk write", "wr", Theme.Purple);
 
             // Temperatures
             var sensors = Json.Arr(temps, "sensors");
             if (sensors.Length > 0)
             {
-                rightCol.Children.Add(Card("Temperatures", Fmt.Temp(ct), Theme.TempColor(ct ?? 0), out body));
-                body.Children.Add(LiveChart("cpu_temp", 20, 100, Theme.Red, 40));
-                var ug = new UniformGrid { Columns = 2 };
-                foreach (var s in sensors)
+                cards.Children.Add(TitledCard("Temperatures", Fmt.Temp(ct), Theme.TempColor(ct ?? 0), out body, "CPU package and every other sensor"));
+                body.Children.Add(LiveChart(70, 20, 100, L("CPU", "cpu_temp", Theme.Orange)));
+                var names = Names.Sensors(sensors.Select(s => Tuple.Create(Json.Str(s, "chip"), Json.Str(s, "label"))).ToList());
+                var order = Enumerable.Range(0, sensors.Length).OrderBy(i => names[i].StartsWith("CPU") ? 0 : 1).ThenBy(i => names[i]).ToList();
+                var ug = new UniformGrid { Columns = 2, Margin = new Thickness(0, 10, 0, 0) };
+                foreach (int i in order)
                 {
-                    double? c = Json.Num(s, "celsius");
-                    var cell = Row(Json.Str(s, "chip") + " " + Json.Str(s, "label"), Fmt.Temp(c), Theme.B(Theme.TempColor(c ?? 0)), 11);
-                    ((FrameworkElement)cell).Margin = new Thickness(0, 1, 12, 1);
+                    double? c = Json.Num(sensors[i], "celsius");
+                    var cell = new DockPanel { Margin = new Thickness(0, 3, 16, 3) };
+                    var v = Text(Fmt.Temp(c), 13, Theme.B(Theme.TempColor(c ?? 0)), FontWeights.SemiBold);
+                    v.Width = 44; v.TextAlignment = TextAlignment.Right;
+                    DockPanel.SetDock(v, Dock.Right);
+                    var n = Text(names[i], 13, Theme.Title);
+                    n.Width = 104;
+                    DockPanel.SetDock(n, Dock.Left);
+                    cell.Children.Add(n);
+                    cell.Children.Add(v);
+                    cell.Children.Add(MakeBar(c, 5, Theme.TempColor));
                     ug.Children.Add(cell);
                 }
                 body.Children.Add(ug);
             }
         }
 
-        void AddRateChart(StackPanel body, string label, string key, Color color)
+        static string TempWord(double c)
         {
-            List<double> q;
-            double now = live.TryGetValue(key, out q) && q.Count > 0 ? q[q.Count - 1] : double.NaN;
-            double peak = q == null ? 0 : q.Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Max();
-            body.Children.Add(Row(label, Fmt.Rate(double.IsNaN(now) ? (double?)null : now) + "   peak " + Fmt.Rate(peak)));
-            body.Children.Add(LiveChart(key, 0, 0, color, 34));
+            return c >= 88 ? "very hot" : c >= 75 ? "hot" : c >= 65 ? "warm" : "cool";
+        }
+
+        static string MaxTempText(Dictionary<string, object> temps)
+        {
+            var hi = Json.Arr(temps, "sensors").Select(s => Json.Num(s, "celsius") ?? 0).DefaultIfEmpty(0).Max();
+            return "hottest sensor " + Fmt.Temp(hi);
+        }
+
+        static TextBlock Caption(string s)
+        {
+            var t = Text(s, 11, Theme.Dim);
+            t.Margin = new Thickness(0, 4, 0, 0);
+            return t;
+        }
+
+        Border Tile(string title, double? value, string big, Color color, string line1, string line2,
+                    string chartKey, double min, double max, Color chartColor)
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            double ring = value == null ? double.NaN : chartKey == "cpu_temp" ? (value.Value - 20) / 80 * 100 : value.Value;
+            var gauge = new Gauge(92) { Value = ring, Big = big, Color = color };
+            g.Children.Add(gauge);
+            var right = new StackPanel { Margin = new Thickness(14, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            right.Children.Add(Text(title.ToUpperInvariant(), 12, Theme.Dim, FontWeights.SemiBold));
+            right.Children.Add(Text(line1, 14, Theme.Text));
+            right.Children.Add(Text(line2, 13, Theme.Dim));
+            if (chartKey != null)
+            {
+                var c = LiveChart(30, min, max, L(title, chartKey, chartColor));
+                c.Margin = new Thickness(0, 6, 0, 0);
+                right.Children.Add(c);
+            }
+            Grid.SetColumn(right, 1);
+            g.Children.Add(right);
+            return Card(g, new Thickness(14, 12, 16, 12));
+        }
+
+        Border RateCard(string title, string k1, string n1, Color c1, string k2, string n2, Color c2, string note)
+        {
+            StackPanel body;
+            var card = TitledCard(title, null, c1, out body, note);
+            body.Children.Add(LiveChart(90, 0, 0, L(n1, k1, c1), L(n2, k2, c2)));
+            var v1 = LiveValues(k1); var v2 = LiveValues(k2);
+            Func<double[], double?> now = v => v.Length > 0 && !double.IsNaN(v[v.Length - 1]) ? (double?)v[v.Length - 1] : null;
+            Func<double[], double> peak = v => v.Where(x => !double.IsNaN(x)).DefaultIfEmpty(0).Max();
+            body.Children.Add(Stats(
+                S(n1, Fmt.Rate(now(v1)), Theme.B(c1)),
+                S(n2, Fmt.Rate(now(v2)), Theme.B(c2)),
+                S("Peak " + n1.ToLowerInvariant(), Fmt.Rate(peak(v1))),
+                S("Peak " + n2.ToLowerInvariant(), Fmt.Rate(peak(v2)))));
+            return card;
         }
 
         // ------------------------------------------------------------ alerts
@@ -371,7 +556,7 @@ namespace ServerPerf
             alertPanel.Children.Clear();
             if (Json.Get(d, "alerts") == null)
             {
-                alertPanel.Children.Add(Text("Alerts need the newer serverstat.py on the server (see README).", 12, Theme.Dim));
+                alertPanel.Children.Add(Pill(Theme.Dim, "Alerts need the newer serverstat.py on the server (see README)", null));
                 SetTrayState("ok", host);
                 return;
             }
@@ -383,18 +568,14 @@ namespace ServerPerf
                 string key = Json.Str(a, "key");
                 now[key] = a;
                 bool crit = Json.Str(a, "level") == "crit";
-                var t = Text((crit ? "CRITICAL   " : "WARNING   ") + Json.Str(a, "message") +
-                    "   since " + Fmt.Local(Json.Num(a, "since") ?? 0).ToString("HH:mm"), 13, Theme.B(crit ? Theme.Red : Theme.Yellow), FontWeights.SemiBold);
-                alertPanel.Children.Add(t);
+                alertPanel.Children.Add(Pill(crit ? Theme.Red : Theme.Yellow, Json.Str(a, "message"),
+                    (crit ? "critical" : "warning") + " since " + Fmt.Local(Json.Num(a, "since") ?? 0).ToString("HH:mm")));
 
-                if (knownAlerts != null)
-                {
-                    Dictionary<string, object> old;
-                    bool wasCrit = knownAlerts.TryGetValue(key, out old) && Json.Str(old, "level") == "crit";
-                    if (old == null || (crit && !wasCrit))
-                        Notify(host + (crit ? ": CRITICAL" : ": warning"), Json.Str(a, "message"), crit);
-                }
-                else Notify(host + (crit ? ": CRITICAL" : ": warning"), Json.Str(a, "message"), crit);
+                Dictionary<string, object> old = null;
+                bool known = knownAlerts != null && knownAlerts.TryGetValue(key, out old);
+                bool wasCrit = known && Json.Str(old, "level") == "crit";
+                if (!known || (crit && !wasCrit))
+                    Notify(host + (crit ? ": CRITICAL" : ": warning"), Json.Str(a, "message"), crit);
             }
             if (knownAlerts != null)
                 foreach (var kv in knownAlerts)
@@ -407,6 +588,24 @@ namespace ServerPerf
             SetTrayState(anyCrit ? "crit" : now.Count > 0 ? "warn" : "ok", tip);
         }
 
+        static Border Pill(Color c, string text, string note)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new Ellipse { Width = 10, Height = 10, Fill = Theme.B(c), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(Text(text, 14, Theme.Text, FontWeights.SemiBold));
+            if (note != null)
+            {
+                var n = Text("   " + note, 12, Theme.Dim);
+                sp.Children.Add(n);
+            }
+            return new Border
+            {
+                Background = Theme.B(Color.FromArgb(0x33, c.R, c.G, c.B)), BorderBrush = Theme.B(Color.FromArgb(0x99, c.R, c.G, c.B)),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 8, 16, 8),
+                Margin = new Thickness(7, 4, 7, 4), Child = sp,
+            };
+        }
+
         void Notify(string title, string text, bool crit)
         {
             if (!notifications || tray == null) return;
@@ -417,9 +616,10 @@ namespace ServerPerf
         async void LoadHistory(string span)
         {
             historySpan = span;
+            foreach (Button b in rangeBar.Children) b.Tag = (string)b.Content == span ? "on" : null;
             if (string.IsNullOrEmpty(server)) return;
             historyStatus.Text = "Loading the last " + span + " ...";
-            int points = Math.Max(60, Math.Min(600, (int)(ActualWidth - 380)));
+            int points = Math.Max(60, Math.Min(500, (int)(ActualWidth / Math.Max(1, historyCards.Columns) - 120)));
             string json;
             try
             {
@@ -427,114 +627,185 @@ namespace ServerPerf
             }
             catch (Exception e)
             {
-                historyStatus.Text = "Could not load history: " + e.Message;
+                if (span == historySpan) historyStatus.Text = "Could not load history: " + e.Message;
                 return;
             }
-            if (span != historySpan) return;   // another button was clicked meanwhile
+            if (span != historySpan) return;   // another range was picked meanwhile
             var h = Json.Parse(json);
+            historyCards.Children.Clear();
             if (Json.Str(h, "error") != null)
             {
-                historyStatus.Text = Json.Str(h, "error") + ". Install the recorder on the server (see README).";
-                historyPanel.Children.Clear();
+                historyStatus.Text = "";
+                StackPanel body;
+                var c = TitledCard("No history yet", null, Theme.Green, out body);
+                body.Children.Add(new TextBlock
+                {
+                    Text = "The recorder isn't running on the server. Install it with this line in PowerShell, then come back in a few minutes:\n\n" +
+                           "ssh -t " + server + " \"curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash\"",
+                    TextWrapping = TextWrapping.Wrap, Foreground = Theme.Title, FontSize = 14,
+                });
+                FlowPanel.SetWide(c, true);
+                historyCards.Children.Add(c);
                 return;
             }
+            historyLoaded = true;
             RenderHistory(h, span);
         }
 
         void RenderHistory(Dictionary<string, object> h, string span)
         {
-            historyPanel.Children.Clear();
             var series = Json.Obj(h, "series") ?? new Dictionary<string, object>();
             var stats = Json.Obj(h, "stats") ?? new Dictionary<string, object>();
             double from = Json.Num(h, "from") ?? 0, to = Json.Num(h, "to") ?? 0;
-            string tf = to - from > 86400 ? "ddd MMM d HH:mm" : "HH:mm";
-            string status = string.Format("Last {0}, one point = {1}", span, Fmt.Span(Json.Num(h, "step") ?? 0));
+            double spanSec = to - from;
+            string tf = spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
+            var times = Json.Arr(h, "times").Select(x => Json.ToNum(x) ?? 0).ToArray();
+            string status = "One point every " + Fmt.Span(Json.Num(h, "step") ?? 0);
             double? since = Json.Num(h, "recording_since");
-            if (since != null && since > from) status += "   recording since " + Fmt.Local(since.Value).ToString("ddd MMM d HH:mm");
+            if (since != null && since > from) status += "  ·  recording since " + Fmt.Local(since.Value).ToString("ddd MMM d, HH:mm");
             historyStatus.Text = status;
 
-            var rows = new List<Tuple<string, string, string, double, double>>();   // label, key, kind, lo, hi
-            Action<string, string, string, double, double> add = (l, k, kind, lo, hi) =>
+            Func<string, double[]> vals = k => Json.Arr(series, k).Select(x => Json.ToNum(x) ?? double.NaN).ToArray();
+            Func<double, string> pct = v => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "%";
+            Func<double, string> deg = v => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "°";
+            Func<double, string> rate = v => Fmt.Rate(v);
+            Func<double, string> num = v => v.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture);
+
+            // card: title, [(name, key, color)], min, max, format
+            Action<string, List<Tuple<string, string, Color>>, double, double, Func<double, string>> chartCard = (title, list, min, max, f) =>
             {
-                if (series.ContainsKey(k)) rows.Add(Tuple.Create(l, k, kind, lo, hi));
+                list = list.Where(t => series.ContainsKey(t.Item2)).ToList();
+                if (list.Count == 0) return;
+                StackPanel body;
+                var card = TitledCard(title, null, Theme.Green, out body);
+                var chart = new Chart(170) { Min = min, Max = max, Axes = true, Times = times, TimeFormat = tf, Format = f };
+                chart.Set(list.Select(t => new Series(t.Item1, vals(t.Item2), t.Item3)).ToArray());
+                body.Children.Add(chart);
+                // legend with min / avg / max
+                var lg = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+                lg.ColumnDefinitions.Add(new ColumnDefinition());
+                foreach (var _ in new[] { 0, 1, 2 }) lg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+                int row = 0;
+                lg.RowDefinitions.Add(new RowDefinition());
+                string[] heads = { "min", "avg", "max" };
+                for (int i = 0; i < 3; i++)
+                {
+                    var t = Text(heads[i], 11, Theme.Dim); t.HorizontalAlignment = HorizontalAlignment.Right;
+                    Grid.SetColumn(t, i + 1); lg.Children.Add(t);
+                }
+                foreach (var t in list)
+                {
+                    row++;
+                    lg.RowDefinitions.Add(new RowDefinition());
+                    var name = Dot(t.Item3, t.Item1);
+                    Grid.SetRow(name, row); lg.Children.Add(name);
+                    var st = Json.Get(stats, t.Item2);
+                    string[] keys = { "min", "avg", "max" };
+                    for (int i = 0; i < 3; i++)
+                    {
+                        double? v = Json.Num(st, keys[i]);
+                        var tb = Text(v == null ? "?" : f(v.Value), 13, i == 2 ? Theme.Text : Theme.Title);
+                        tb.HorizontalAlignment = HorizontalAlignment.Right;
+                        tb.Margin = new Thickness(0, 2, 0, 2);
+                        Grid.SetRow(tb, row); Grid.SetColumn(tb, i + 1); lg.Children.Add(tb);
+                    }
+                }
+                body.Children.Add(lg);
+                historyCards.Children.Add(card);
             };
-            add("CPU", "cpu", "pct", 0, 100);
-            add("CPU temperature", "cpu_temp", "temp", 20, 100);
-            add("Load (1 min)", "load", "load", 0, 0);
-            add("Memory", "mem", "pct", 0, 100);
-            add("Swap", "swap", "pct", 0, 100);
+            Func<string, string, Color, Tuple<string, string, Color>> T = (n, k, c) => Tuple.Create(n, k, c);
+
+            chartCard("Processor", new List<Tuple<string, string, Color>> { T("CPU usage", "cpu", Theme.Accent) }, 0, 100, pct);
+
+            var tempKeys = series.Keys.Where(k => k.StartsWith("temp:") && !k.StartsWith("temp:coretemp/Core")).ToList();
+            var tnames = Names.SensorKeys(tempKeys);
+            var tlist = new List<Tuple<string, string, Color>>();
+            bool hasPackage = tempKeys.Any(k => tnames[k] == "CPU package");
+            if (!hasPackage) tlist.Add(T("CPU", "cpu_temp", Theme.Orange));
+            int pi = 0;
+            foreach (var k in tempKeys.OrderBy(k => tnames[k].StartsWith("CPU") ? 0 : 1).ThenBy(k => tnames[k]))
+            {
+                Color c = tnames[k] == "CPU package" ? Theme.Orange : Theme.Palette[(pi++ * 2 + 1) % Theme.Palette.Length];
+                tlist.Add(T(tnames[k], k, c));
+            }
+            chartCard("Temperatures", tlist, 20, 100, deg);
+            chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 100, pct);
+            chartCard("Load average (1 min)", new List<Tuple<string, string, Color>> { T("Load", "load", Theme.Yellow) }, 0, 0, num);
+            chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
+            chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
             foreach (var k in series.Keys.Where(k => System.Text.RegularExpressions.Regex.IsMatch(k, @"^gpu\d+$")).OrderBy(k => k))
             {
-                add(k.ToUpper(), k, "pct", 0, 100);
-                add(k.ToUpper() + " temperature", k + "_temp", "temp", 20, 100);
-                add(k.ToUpper() + " VRAM", k + "_vram", "pct", 0, 100);
-            }
-            foreach (var k in series.Keys.Where(k => k.StartsWith("disk:")).OrderBy(k => k))
-            {
-                string m = k.Substring(5);
-                if (m != "/boot/efi" && m != "/efi" && m != "/boot/firmware") add("Disk " + m, k, "pct", 0, 100);
-            }
-            add("Disk read", "io_read", "rate", 0, 0);
-            add("Disk write", "io_write", "rate", 0, 0);
-            add("Network down", "net_rx", "rate", 0, 0);
-            add("Network up", "net_tx", "rate", 0, 0);
-            foreach (var k in series.Keys.Where(k => k.StartsWith("temp:") && !k.StartsWith("temp:coretemp/Core")).OrderBy(k => k))
-                add(k.Substring(5).Replace("/", " "), k, "temp", 20, 100);
-
-            Func<string, double?, string> fmt = (kind, v) =>
-                kind == "pct" ? Fmt.Pct(v) : kind == "temp" ? Fmt.Temp(v) : kind == "load" ? Fmt.Num(v, "0.00") : Fmt.Rate(v);
-
-            foreach (var r in rows)
-            {
-                var vals = Json.Arr(series, r.Item2).Select(x => Json.ToNum(x) ?? double.NaN).ToArray();
-                var st = Json.Get(stats, r.Item2);
-                var grid = new Grid { Margin = new Thickness(6, 3, 6, 3) };
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition());
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
-                var label = Text(r.Item1, 12, Theme.Title);
-                label.VerticalAlignment = VerticalAlignment.Center;
-                grid.Children.Add(label);
-                Color color = r.Item3 == "pct" ? Theme.Accent : r.Item3 == "temp" ? Theme.Red : r.Item3 == "load" ? Theme.Yellow : Theme.Green;
-                var chart = new Chart(44) { Min = r.Item4, Max = r.Item5, Color = color };
-                chart.Set(vals);
-                Grid.SetColumn(chart, 1);
-                grid.Children.Add(chart);
-                var s = Text(string.Format("min {0}   avg {1}   max {2}", fmt(r.Item3, Json.Num(st, "min")), fmt(r.Item3, Json.Num(st, "avg")), fmt(r.Item3, Json.Num(st, "max"))), 11, Theme.Dim);
-                s.VerticalAlignment = VerticalAlignment.Center;
-                s.Margin = new Thickness(10, 0, 0, 0);
-                Grid.SetColumn(s, 2);
-                grid.Children.Add(s);
-                historyPanel.Children.Add(grid);
-            }
-            if (rows.Count == 0) historyPanel.Children.Add(Text("Nothing recorded in this period yet.", 13, Theme.B(Theme.Yellow)));
-            else
-            {
-                var axis = new Grid { Margin = new Thickness(156, 0, 226, 8) };
-                var a = Text(Fmt.Local(from).ToString(tf), 11, Theme.Dim);
-                var b = Text(Fmt.Local(to).ToString(tf), 11, Theme.Dim);
-                b.HorizontalAlignment = HorizontalAlignment.Right;
-                axis.Children.Add(a); axis.Children.Add(b);
-                historyPanel.Children.Add(axis);
+                chartCard("GPU " + k.Substring(3), new List<Tuple<string, string, Color>> { T("Usage", k, Theme.Green), T("VRAM", k + "_vram", Theme.Purple) }, 0, 100, pct);
+                chartCard("GPU " + k.Substring(3) + " temperature", new List<Tuple<string, string, Color>> { T("GPU", k + "_temp", Theme.Orange) }, 20, 100, deg);
             }
 
-            // Alerts logged in this period
-            var alerts = Json.Arr(h, "alerts");
-            historyPanel.Children.Add(Text(alerts.Length == 0 ? "No alerts in this period." : "Alerts in this period", 14, Theme.Title, FontWeights.SemiBold));
-            ((FrameworkElement)historyPanel.Children[historyPanel.Children.Count - 1]).Margin = new Thickness(6, 10, 6, 4);
-            foreach (var o in alerts.Reverse().Take(100))
+            // Storage: how full each filesystem is and how much that changed.
+            var diskKeys = series.Keys.Where(k => k.StartsWith("disk:")).Select(k => k.Substring(5))
+                .Where(m => m != "/boot/efi" && m != "/efi" && m != "/boot/firmware").OrderBy(m => m).ToList();
+            if (diskKeys.Count > 0)
             {
-                bool crit = Json.Str(o, "level") == "crit";
-                double startT = Json.Num(o, "started") ?? 0;
-                double? endT = Json.Num(o, "ended");
-                string when = Fmt.Local(startT).ToString("ddd MMM d HH:mm") +
-                    (endT == null ? "   still active" : "   for " + Fmt.Span(endT.Value - startT));
-                var line = new DockPanel { Margin = new Thickness(6, 1, 6, 1) };
-                var w = Text(when, 12, Theme.Dim);
-                w.Width = 260;
-                line.Children.Add(w);
-                line.Children.Add(Text((crit ? "CRITICAL  " : "WARNING  ") + Json.Str(o, "message"), 12, Theme.B(crit ? Theme.Red : Theme.Yellow)));
-                historyPanel.Children.Add(line);
+                StackPanel body;
+                var card = TitledCard("Storage", null, Theme.Green, out body, "Space used now, and the change over this period");
+                foreach (var m in diskKeys)
+                {
+                    var used = vals("disk:" + m).Where(v => !double.IsNaN(v)).ToArray();
+                    var free = vals("disk_free:" + m).Where(v => !double.IsNaN(v)).ToArray();
+                    double? nowPct = used.Length > 0 ? (double?)used[used.Length - 1] : null;
+                    string change = "no data";
+                    Brush cb = Theme.Dim;
+                    if (free.Length > 1)
+                    {
+                        double grew = free[0] - free[free.Length - 1];     // less free = more used
+                        if (Math.Abs(grew) < 1048576) change = "no change";
+                        else
+                        {
+                            change = (grew > 0 ? "+" : "−") + Fmt.Bytes(Math.Abs(grew));
+                            cb = Theme.B(grew > 0 ? Theme.Yellow : Theme.Green);
+                        }
+                    }
+                    var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), ToolTip = m };
+                    var ch = Text(change, 13, cb, FontWeights.SemiBold);
+                    ch.Width = 86; ch.TextAlignment = TextAlignment.Right;
+                    DockPanel.SetDock(ch, Dock.Right);
+                    var p = Text(Fmt.Num(nowPct, "0") + "%", 13, Theme.B(Theme.PctColor(nowPct ?? 0)), FontWeights.SemiBold);
+                    p.Width = 44; p.TextAlignment = TextAlignment.Right;
+                    DockPanel.SetDock(p, Dock.Right);
+                    var n = Text(Names.Mount(m), 14, Theme.Text);
+                    n.Width = 150;
+                    DockPanel.SetDock(n, Dock.Left);
+                    row.Children.Add(n);
+                    row.Children.Add(ch);
+                    row.Children.Add(p);
+                    var b = MakeBar(nowPct, 7);
+                    b.Margin = new Thickness(6, 0, 4, 0);
+                    row.Children.Add(b);
+                    body.Children.Add(row);
+                }
+                historyCards.Children.Add(card);
+            }
+
+            // Alerts logged in this period.
+            {
+                var alerts = Json.Arr(h, "alerts");
+                StackPanel body;
+                var card = TitledCard("Alerts", alerts.Length == 0 ? "none" : alerts.Length.ToString(),
+                    alerts.Length == 0 ? Theme.Green : Theme.Yellow, out body, "Raised in the last " + span);
+                if (alerts.Length == 0) body.Children.Add(Text("Nothing crossed a limit in this period.", 14, Theme.Dim));
+                foreach (var o in alerts.Reverse().Take(50))
+                {
+                    bool crit = Json.Str(o, "level") == "crit";
+                    double st = Json.Num(o, "started") ?? 0;
+                    double? en = Json.Num(o, "ended");
+                    var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                    var when = Text(Fmt.Local(st).ToString("ddd HH:mm") + (en == null ? "  ·  active" : "  ·  " + Fmt.Span(en.Value - st)), 12, Theme.Dim);
+                    when.Width = 150;
+                    DockPanel.SetDock(when, Dock.Left);
+                    row.Children.Add(when);
+                    row.Children.Add(Dot(crit ? Theme.Red : Theme.Yellow, Json.Str(o, "message"), Theme.Text));
+                    body.Children.Add(row);
+                }
+                FlowPanel.SetWide(card, true);
+                historyCards.Children.Add(card);
             }
         }
 

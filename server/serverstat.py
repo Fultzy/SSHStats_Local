@@ -394,6 +394,7 @@ DEFAULT_DB = os.path.expanduser("~/serverperf/history.db")
 RAW_DAYS = 7
 ROLLUP = 300
 ROLLUP_DAYS = 400
+RECORD_INTERVAL = 15
 
 
 def summarize(r):
@@ -423,7 +424,12 @@ def summarize(r):
         put("disk:" + d["mount"], d["used_percent"])
         put("disk_free:" + d["mount"], d["free_bytes"])
     for s in t["sensors"]:
-        put("temp:%s/%s" % (s["chip"], s["label"]), s["celsius"])
+        k = "temp:%s/%s" % (s["chip"], s["label"])
+        n = 2
+        while k in out:  # several chips with the same name (RAM DIMMs: jc42 temp1)
+            k = "temp:%s/%s #%d" % (s["chip"], s["label"], n)
+            n += 1
+        put(k, s["celsius"])
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", sum(x["rx_bps"] for x in r["network"]))
@@ -536,9 +542,12 @@ def history(path, span, points=120, keys=None):
     now = int(time.time())
     frm = now - span
     points = max(2, min(2000, points))
-    step = max(1, span // points)
     use_raw = span <= 2 * 86400
     table = "samples" if use_raw else "rollup"
+    # No point finer than the data itself (one reading per 15 s by default,
+    # one rollup per 5 min), or charts come out as isolated spikes.
+    step = max(span // points, RECORD_INTERVAL if use_raw else ROLLUP, 1)
+    points = max(2, span // step)
     times = [frm + i * step for i in range(points)]
     sums, counts, stats = {}, {}, {}
     for t, data in db.execute("SELECT t, data FROM %s WHERE t >= ? ORDER BY t" % table, (frm,)):
@@ -813,7 +822,7 @@ def main():
             raise KeyboardInterrupt  # systemctl stop: finish cleanly
         signal.signal(signal.SIGTERM, on_term)
         try:
-            record(max(1.0, args.interval or 15.0), args.db, args.alerts_file)
+            record(max(1.0, args.interval or float(RECORD_INTERVAL)), args.db, args.alerts_file)
         except KeyboardInterrupt:
             pass
         return

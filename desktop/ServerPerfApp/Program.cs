@@ -19,6 +19,15 @@ namespace ServerPerf
                     return;
                 }
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                try
+                {
+                    // Dark styles for buttons, scrollbars and tooltips.
+                    app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                    {
+                        Source = new Uri("/ServerPerfApp;component/Theme.xaml", UriKind.Relative)
+                    });
+                }
+                catch (Exception) { }
                 bool minimized = Array.Exists(args, a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
                 new MainWindow(minimized);
                 app.Run();
