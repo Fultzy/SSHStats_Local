@@ -8,13 +8,14 @@
 # From Windows PowerShell, in one line:
 #   ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
 #
-# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --uninstall
+# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --no-controls   --uninstall
 set -euo pipefail
 
 BRANCH=main
 RECORDER=1
 HEALTH=1
 IPMI=1
+CONTROLS=1
 UNINSTALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
         --no-recorder) RECORDER=0; shift ;;
         --no-health) HEALTH=0; shift ;;
         --no-ipmi) IPMI=0; shift ;;
+        --no-controls) CONTROLS=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -34,13 +36,19 @@ HTIMER=/etc/systemd/system/serverperf-health.timer
 HLIB=/usr/local/lib/serverperf
 IUNIT=/etc/systemd/system/serverperf-ipmi.service
 URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverstat.py"
+ADMIN_URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverperf-admin"
+SUDOERS=/etc/sudoers.d/serverperf
+
+fetch() {
+    if command -v curl >/dev/null; then curl -fsSL "$1" -o "$2"; else wget -qO "$2" "$1"; fi
+}
 
 if [ "$UNINSTALL" = 1 ]; then
     sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service 2>/dev/null || true
-    sudo rm -f "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf
+    sudo rm -f "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf "$SUDOERS"
     sudo rm -rf "$HLIB" /var/lib/serverperf
     sudo systemctl daemon-reload
-    echo "Recorder removed. History is still in $DIR/history.db (delete it if you like)."
+    echo "Services, admin helper and sudo rule removed. Recorder removed. History is still in $DIR/history.db (delete it if you like)."
     exit 0
 fi
 
@@ -173,5 +181,28 @@ UNITEOF
     else
         echo "No IPMI interface found (no /dev/ipmi0), so fans and power aren't shown."
     fi
+fi
+if [ "$CONTROLS" = 1 ]; then
+    # Server controls in the desktop app (restart a service, install updates,
+    # reboot...) go through one small root-owned helper. The sudo rule below
+    # lets your user run exactly that file without a password, and nothing
+    # else; the helper checks every argument itself.
+    echo "Setting up server controls for the desktop app (needs sudo)"
+    fetch "$ADMIN_URL" "$DIR/serverperf-admin.new"
+    mv "$DIR/serverperf-admin.new" "$DIR/serverperf-admin"
+    sudo install -d -m 755 "$HLIB"
+    sudo install -o root -g root -m 755 "$DIR/serverperf-admin" "$HLIB/serverperf-admin"
+    ME="$(id -un)"
+    TMP="$(mktemp)"
+    printf '# ServerPerf: lets %s run only the ServerPerf admin helper as root.\n%s ALL=(root) NOPASSWD: %s/serverperf-admin\n' "$ME" "$ME" "$HLIB" > "$TMP"
+    if sudo visudo -cf "$TMP" >/dev/null; then
+        sudo install -o root -g root -m 440 "$TMP" "$SUDOERS"
+        echo "Controls OK: $ME may run $HLIB/serverperf-admin with sudo (nothing else)."
+    else
+        echo "Could not validate the sudo rule, so server controls stay off." >&2
+    fi
+    rm -f "$TMP"
+else
+    sudo rm -f "$SUDOERS" "$HLIB/serverperf-admin" 2>/dev/null || true
 fi
 echo "Done."

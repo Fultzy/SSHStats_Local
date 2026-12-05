@@ -456,6 +456,8 @@ def incus_instances():
             "disk_used_bytes": disk or None,
             "processes": st.get("processes") if status == "running" else None,
             "ipv4": ipv4,
+            "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
+                          for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)],
             "_cpu_ns": (st.get("cpu") or {}).get("usage"),
             "_rx": rx, "_tx": tx,
         })
@@ -1074,6 +1076,82 @@ def summarize_ipmi(ip, put):
     if ip.get("age_seconds") is not None:
         put("ipmi_age", ip["age_seconds"])
         HEALTH_TEXT["ipmi_age"] = "Fan and power readings stopped %d min ago (is serverperf-ipmi running?)" % (ip["age_seconds"] // 60)
+
+
+# ---------------------------------------------------------------- services list
+ADMIN_HELPER = "/usr/local/lib/serverperf/serverperf-admin"
+
+
+def list_services():
+    """Every loaded systemd service with its state, for the app's Services window.
+    Reading this needs no root; changing one goes through serverperf-admin."""
+    out = {"services": [], "controls": os.path.exists(ADMIN_HELPER)}
+    try:
+        p = subprocess.run(["systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        out["error"] = str(e)
+        return out
+    for line in p.stdout.splitlines():
+        parts = line.lstrip("\u25cf* ").split(None, 4)
+        if len(parts) < 4 or not parts[0].endswith(".service"):
+            continue
+        out["services"].append({"unit": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
+                                "description": parts[4] if len(parts) > 4 else ""})
+    return out
+
+
+# ---------------------------------------------------------------- instance controls
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$")
+INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot")
+
+
+def instance_action(action, name, source="incus", arg=None):
+    """Start, stop, restart or snapshot one instance. Runs as the normal user:
+    the incus-admin / docker group already allows it, no sudo needed."""
+    if action not in INSTANCE_ACTIONS:
+        return {"ok": False, "message": "unknown action %r" % action}
+    if not NAME_RE.match(name or ""):
+        return {"ok": False, "message": "bad instance name"}
+    if source == "docker":
+        exe = shutil.which("docker")
+        if not exe or action not in ("start", "stop", "restart", "force-stop"):
+            return {"ok": False, "message": "docker can't %s" % action}
+        cmd = [exe, "kill" if action == "force-stop" else action, name]
+    else:
+        exe = shutil.which("incus")
+        if not exe:
+            return {"ok": False, "message": "incus is not installed"}
+        proj, _, inst = name.rpartition("/")
+        pa = ["--project", proj] if proj else []
+        if action == "start":
+            cmd = [exe, "start", inst] + pa
+        elif action == "stop":
+            cmd = [exe, "stop", inst, "--timeout", "60"] + pa
+        elif action == "force-stop":
+            cmd = [exe, "stop", inst, "--force"] + pa
+        elif action == "restart":
+            cmd = [exe, "restart", inst, "--timeout", "60"] + pa
+        elif action == "snapshot":
+            snap = arg or time.strftime("snap-%Y%m%d-%H%M%S")
+            if not NAME_RE.match(snap) or "/" in snap:
+                return {"ok": False, "message": "bad snapshot name"}
+            cmd = [exe, "snapshot", "create", inst, snap] + pa
+        else:  # delete-snapshot
+            if not arg or not NAME_RE.match(arg) or "/" in arg:
+                return {"ok": False, "message": "bad snapshot name"}
+            cmd = [exe, "snapshot", "delete", inst, arg] + pa
+    out, err = run_json(cmd, timeout=150)
+    if err and action in ("snapshot", "delete-snapshot") and "unknown command" in err.lower():
+        # Older incus: "incus snapshot NAME SNAP" / "incus delete NAME/SNAP"
+        cmd = ([exe, "snapshot", inst, cmd[4]] if action == "snapshot" else [exe, "delete", "%s/%s" % (inst, arg)]) + pa
+        out, err = run_json(cmd, timeout=150)
+    if err:
+        hint = " (try Force stop)" if action in ("stop", "restart") and "timeout" in err.lower() else ""
+        return {"ok": False, "message": err + hint}
+    done = {"start": "started", "stop": "stopped", "force-stop": "stopped", "restart": "restarted",
+            "snapshot": "snapshot %s taken" % (cmd[4] if len(cmd) > 4 else ""), "delete-snapshot": "snapshot deleted"}[action]
+    return {"ok": True, "message": "%s %s" % (name, done)}
 
 
 # ---------------------------------------------------------------- top level
@@ -1740,9 +1818,14 @@ def main():
     ap.add_argument("--health", action="store_true", help="check RAID and drive health now and print it (run as root)")
     ap.add_argument("--health-write", metavar="FILE", nargs="?", const=HEALTH_FILE,
                     help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
+    ap.add_argument("--instance", nargs=2, metavar=("ACTION", "NAME"),
+                    help="control a VM or container: %s" % ", ".join(INSTANCE_ACTIONS))
+    ap.add_argument("--source", default="incus", choices=("incus", "docker"), help="with --instance: incus (default) or docker")
+    ap.add_argument("--arg", help="with --instance: snapshot name")
     ap.add_argument("--ipmi", action="store_true", help="read fans, power and board sensors from the BMC now and print them (run as root)")
     ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
+    ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -1769,6 +1852,12 @@ def main():
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.services:
+        print(json.dumps(list_services(), separators=(",", ":")))
+        return
+    if args.instance:
+        print(json.dumps(instance_action(args.instance[0], args.instance[1], args.source, args.arg), separators=(",", ":")))
         return
     if args.ipmi:
         print(json.dumps(ipmi_read(), indent=2))

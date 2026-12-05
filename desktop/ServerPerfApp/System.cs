@@ -28,8 +28,9 @@ namespace ServerPerf
             foreach (var u in failed)
             {
                 var row = HealthRow(2, Json.Str(u, "unit"), Json.Str(u, "sub"), Json.Str(u, "description"));
-                row.ToolTip = "See why on the server:  systemctl status " + Json.Str(u, "unit") + "\nRestart it:  sudo systemctl restart " + Json.Str(u, "unit");
+                row.ToolTip = "See why on the server:  systemctl status " + Json.Str(u, "unit");
                 body.Children.Add(row);
+                body.Children.Add(FailedServiceButtons(Json.Str(u, "unit")));
             }
             if (upd != null)
             {
@@ -54,6 +55,11 @@ namespace ServerPerf
                 t.Margin = new Thickness(0, 8, 0, 0);
                 body.Children.Add(t);
             }
+            var all = SmallButton("All services", "Every service on the server, with start, stop, restart and logs");
+            all.Click += (s, e) => ShowServices();
+            all.HorizontalAlignment = HorizontalAlignment.Left;
+            all.Margin = new Thickness(0, 10, 0, 0);
+            body.Children.Add(all);
             return card;
         }
     }

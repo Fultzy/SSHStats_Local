@@ -1,0 +1,129 @@
+#!/usr/bin/python3 -I
+"""ServerPerf admin helper: the only root actions the desktop app can ask for.
+
+install.sh installs this root-owned copy as /usr/local/lib/serverperf/serverperf-admin
+and allows your user to run exactly this file with sudo, without a password
+(/etc/sudoers.d/serverperf). Every argument is checked here, so the rule
+can't be used for anything else:
+
+  service-start UNIT | service-restart UNIT | service-stop UNIT
+  logs UNIT [LINES]           recent journal lines for one unit
+  apt-update                  refresh the package lists
+  apt-upgrade                 install pending updates (output streams live)
+  apt-clean                   clear the package cache and remove unused packages
+  reboot | shutdown           restart or power off the server (in 1 minute)
+  cancel-shutdown             call off a pending reboot or shutdown
+  du PATH                     the biggest folders directly under PATH
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,199}\.(service|timer|socket|mount|path|target)$")
+# Stopping these from the app would cut off the app itself.
+NO_STOP = {"ssh.service", "sshd.service", "ssh.socket", "systemd-journald.service", "dbus.service"}
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "DEBIAN_FRONTEND": "noninteractive"}
+
+
+def out(ok, message, **extra):
+    d = {"ok": ok, "message": message}
+    d.update(extra)
+    print(json.dumps(d, separators=(",", ":")))
+    sys.stdout.flush()
+    return 0 if ok else 1
+
+
+def run(cmd, timeout=120):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                           timeout=timeout, env=ENV)
+        return p.returncode, p.stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+
+
+def stream(cmd):
+    """Run a long command, passing each output line on as {"line": ...}."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, env=ENV)
+    for line in p.stdout:
+        print(json.dumps({"line": line.rstrip("\n")}))
+        sys.stdout.flush()
+    return p.wait()
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        return out(False, "serverperf-admin must run as root (through sudo)")
+    if not argv:
+        return out(False, "no action given")
+    act, args = argv[0], argv[1:]
+
+    if act in ("service-start", "service-restart", "service-stop"):
+        if len(args) != 1 or not UNIT_RE.match(args[0]):
+            return out(False, "bad unit name")
+        verb = act.split("-")[1]
+        if verb == "stop" and args[0] in NO_STOP:
+            return out(False, "%s can't be stopped from the app (it would cut off the connection)" % args[0])
+        code, text = run(["systemctl", verb, "--", args[0]], timeout=180)
+        _, state = run(["systemctl", "is-active", "--", args[0]], timeout=20)
+        return out(code == 0, ("%s: %s" % (args[0], state.strip())) if code == 0 else text.strip()[-400:], state=state.strip())
+
+    if act == "logs":
+        if not args or not UNIT_RE.match(args[0]):
+            return out(False, "bad unit name")
+        n = 100
+        if len(args) > 1:
+            if not args[1].isdigit():
+                return out(False, "bad line count")
+            n = max(1, min(1000, int(args[1])))
+        code, text = run(["journalctl", "-u", args[0], "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=60)
+        return out(code == 0, "%d lines" % len(text.splitlines()), lines=text.splitlines()[-n:])
+
+    if act == "apt-update":
+        code = stream(["apt-get", "update"])
+        return out(code == 0, "package lists refreshed" if code == 0 else "apt-get update failed (code %d)" % code)
+
+    if act == "apt-upgrade":
+        code = stream(["apt-get", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+                       "upgrade"])
+        reboot = os.path.exists("/var/run/reboot-required")
+        return out(code == 0, ("updates installed" + (", restart needed" if reboot else "")) if code == 0
+                   else "apt-get upgrade failed (code %d)" % code, reboot_required=reboot)
+
+    if act == "apt-clean":
+        code1, t1 = run(["apt-get", "-y", "autoremove", "--purge"], timeout=600)
+        code2, t2 = run(["apt-get", "clean"], timeout=120)
+        removed = re.search(r"(\d+) to remove", t1)
+        return out(code1 == 0 and code2 == 0, "cache cleared, %s old package(s) removed" % (removed.group(1) if removed else "0"))
+
+    if act in ("reboot", "shutdown"):
+        code, text = run(["shutdown", "-r" if act == "reboot" else "-h", "+1", "ServerPerf: %s requested from the desktop app" % act], timeout=30)
+        return out(code == 0, ("%s in 1 minute" % ("restarting" if act == "reboot" else "shutting down")) if code == 0 else text.strip())
+
+    if act == "cancel-shutdown":
+        code, text = run(["shutdown", "-c"], timeout=30)
+        return out(code == 0, "cancelled" if code == 0 else text.strip())
+
+    if act == "du":
+        if len(args) != 1 or not args[0].startswith("/") or "\0" in args[0] or "/.." in args[0] + "/":
+            return out(False, "bad path")
+        path = os.path.realpath(args[0])
+        if not os.path.isdir(path):
+            return out(False, "not a folder")
+        code, text = run(["du", "-x", "-d", "1", "-B1", path], timeout=600)
+        rows = []
+        for line in text.splitlines():
+            size, _, p = line.partition("\t")
+            if size.isdigit() and p and p != path:
+                rows.append({"path": p, "bytes": int(size)})
+        rows.sort(key=lambda r: -r["bytes"])
+        total = next((int(l.split("\t")[0]) for l in text.splitlines() if l.endswith("\t" + path) and l.split("\t")[0].isdigit()), None)
+        return out(bool(rows) or code == 0, "%d folders" % len(rows), path=path, total=total, rows=rows[:30])
+
+    return out(False, "unknown action %r" % act)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
