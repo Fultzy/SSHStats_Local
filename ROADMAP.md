@@ -32,4 +32,4 @@ allows only these actions (a narrow sudoers rule), never blanket sudo.
       the iDRAC.
 - [x] **5. Housekeeping.** Clear the apt cache and old packages, prune old
       snapshots, and find the biggest folders on a disk.
-- [ ] **6. Terminal.** One click for an SSH terminal to the server or an instance.
+- [x] **6. Terminal.** One click for an SSH terminal to the server or an instance.

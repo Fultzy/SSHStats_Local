@@ -233,6 +233,10 @@ restart and force off (the last two ask first). The IPMI service reports the
 iDRAC's address, so the app fills it in. iDRAC8 needs firmware 2.40 or newer
 for Redfish.
 
+The **>_** button next to the server name opens an SSH terminal to the
+server (Windows Terminal if you have it, otherwise a console window); the
+Instances tab has a **Shell** button for each running VM or container.
+
 **Housekeeping** (same menu) frees space: clean the apt cache and unused
 packages, and trim the system logs to a size you pick. It lists every Incus
 snapshot with its age (tick them, or "Select older than 30 days", then
