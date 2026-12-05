@@ -1078,6 +1078,29 @@ def summarize_ipmi(ip, put):
         HEALTH_TEXT["ipmi_age"] = "Fan and power readings stopped %d min ago (is serverperf-ipmi running?)" % (ip["age_seconds"] // 60)
 
 
+# ---------------------------------------------------------------- services list
+ADMIN_HELPER = "/usr/local/lib/serverperf/serverperf-admin"
+
+
+def list_services():
+    """Every loaded systemd service with its state, for the app's Services window.
+    Reading this needs no root; changing one goes through serverperf-admin."""
+    out = {"services": [], "controls": os.path.exists(ADMIN_HELPER)}
+    try:
+        p = subprocess.run(["systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        out["error"] = str(e)
+        return out
+    for line in p.stdout.splitlines():
+        parts = line.lstrip("\u25cf* ").split(None, 4)
+        if len(parts) < 4 or not parts[0].endswith(".service"):
+            continue
+        out["services"].append({"unit": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
+                                "description": parts[4] if len(parts) > 4 else ""})
+    return out
+
+
 # ---------------------------------------------------------------- instance controls
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$")
 INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot")
@@ -1802,6 +1825,7 @@ def main():
     ap.add_argument("--ipmi", action="store_true", help="read fans, power and board sensors from the BMC now and print them (run as root)")
     ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
+    ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -1828,6 +1852,9 @@ def main():
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.services:
+        print(json.dumps(list_services(), separators=(",", ":")))
         return
     if args.instance:
         print(json.dumps(instance_action(args.instance[0], args.instance[1], args.source, args.arg), separators=(",", ":")))

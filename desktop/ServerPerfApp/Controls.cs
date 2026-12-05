@@ -20,9 +20,9 @@ namespace ServerPerf
             return new Button { Content = text, ToolTip = tip, FontSize = 12, Padding = new Thickness(10, 3, 10, 4), Margin = new Thickness(0, 0, 6, 0) };
         }
 
-        bool Confirm(string question, string action)
+        bool Confirm(string question, string action, Window owner = null)
         {
-            return MessageBox.Show(this, question, "ServerPerf - " + action, MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+            return MessageBox.Show(owner ?? this, question, "ServerPerf - " + action, MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
         }
 
         /// <summary>Buttons for one instance: Start, or Stop / Restart / Snapshot / Shell.</summary>

@@ -204,6 +204,25 @@ restart is needed to finish updates. Alerts: a failed service after a minute,
 security updates waiting for a day, and a pending restart for a day. The
 desktop app shows a "Services and updates" card, the console a `SYSTEM` line.
 
+### Server controls and the admin helper
+
+Failed services on the card get **Restart** and **Logs** buttons, and
+**All services** opens a list of every service with Start, Stop, Restart and
+Logs (stop and restart ask first; ssh can't be stopped from the app).
+
+Anything that needs root goes through one small helper,
+`/usr/local/lib/serverperf/serverperf-admin` (owned by root). `install.sh`
+installs it and adds `/etc/sudoers.d/serverperf`, which lets your user run
+that one file with sudo and no password, and nothing else. The helper checks
+every argument and only does these things: start, stop or restart a service,
+read a service's logs, refresh and install apt updates, clear the apt cache,
+restart or shut down the server, and list the biggest folders under a path.
+
+The tradeoff: anyone who can log in as your user (for example with your SSH
+key) can do those things without your sudo password. They can't get a root
+shell or run anything else through it. To leave the controls out, install with
+`--no-controls`; `--uninstall` removes the helper and the sudo rule too.
+
 ## Fans and power (IPMI)
 
 On servers with a BMC (Dell iDRAC and most rack/tower servers),
