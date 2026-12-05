@@ -178,6 +178,7 @@ that checks the disks every 5 minutes and saves the result in
   predicted failures, SMART alert flag and temperature. Dell doesn't publish it
   in apt: download "PERCCLI" for Linux from dell.com/support, then
   `tar xzf PERCCLI_*.tar.gz && sudo dpkg -i $(find . -name 'perccli_*.deb' | head -1)`.
+  If the download only has an `.rpm`: `sudo apt-get install -y rpm2cpio cpio && rpm2cpio perccli-*.rpm | (cd / && sudo cpio -idm)`.
 - **`smartctl`** (smartmontools, installed by the script) for SMART data of
   every drive, including ones behind the PERC (`-d megaraid,N`): pass/fail,
   reallocated and pending sectors, power-on hours.

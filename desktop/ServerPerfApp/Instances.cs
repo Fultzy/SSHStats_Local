@@ -129,9 +129,9 @@ namespace ServerPerf
             instTop.Children.Add(sum);
 
             // Busiest instances, as one bar list.
-            var busy = TitledCard("Busiest right now", null, Theme.Green, out body, "Share of the whole server's CPU and memory");
+            var busy = TitledCard("Busiest right now", null, Theme.Green, out body, "CPU now, and memory as a share of the whole server's");
             if (running.Length == 0) body.Children.Add(Text("Nothing is running.", 14, Theme.Dim));
-            foreach (var i in running.OrderByDescending(i => Json.Num(i, "cpu_percent") ?? 0).Take(6))
+            foreach (var i in running.OrderByDescending(i => Json.Num(i, "cpu_percent") ?? 0).ThenByDescending(i => Json.Num(i, "mem_used_bytes") ?? 0).Take(6))
             {
                 double? cp = Json.Num(i, "cpu_percent");
                 var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
@@ -147,9 +147,9 @@ namespace ServerPerf
                 row.Children.Add(n);
                 row.Children.Add(v);
                 row.Children.Add(m);
-                // Bars are scaled to the busiest instance so small loads still show.
-                double top = Math.Max(5, running.Max(x => Json.Num(x, "cpu_percent") ?? 0));
-                var b = MakeBar(cp == null ? (double?)null : cp.Value / top * 100, 7, p => KindColor(Json.Str(i, "type")));
+                double? mu = Json.Num(i, "mem_used_bytes");
+                var b = MakeBar(mu != null && hostMem > 0 ? mu / hostMem * 100 : null, 7, p => KindColor(Json.Str(i, "type")));
+                b.ToolTip = Fmt.Bytes(mu) + " of the server's " + Fmt.Bytes(hostMem) + " memory";
                 b.Margin = new Thickness(4, 0, 4, 0);
                 row.Children.Add(b);
                 body.Children.Add(row);
@@ -300,7 +300,7 @@ namespace ServerPerf
             first = Math.Max(0, first - 1);
             times = times.Skip(first).ToArray();
             double spanSec = times.Length > 1 ? times[times.Length - 1] - times[0] : 0;
-            string tf = spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
+            string tf = spanSec <= 900 ? "HH:mm:ss" : spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
             instHistoryStatus.Text = "Last " + span + ", one point every " + Fmt.Span(Json.Num(h, "step") ?? 0) + ". Busiest 8 shown; hover a chart for values.";
             Func<string, double[]> vals = k => Json.Arr(series, k).Skip(first).Select(x => Json.ToNum(x) ?? double.NaN).ToArray();
 
@@ -310,7 +310,7 @@ namespace ServerPerf
                 if (keys.Count == 0) return;
                 StackPanel body;
                 var c = TitledCard(title, null, Theme.Green, out body, note);
-                var chart = new Chart(190) { Axes = true, Times = times, TimeFormat = tf, Format = f, MinRange = minRange };
+                var chart = new Chart(130) { Min = 0, Max = 0, Axes = true, Times = times, TimeFormat = tf, Format = f, MinRange = minRange };
                 var list = keys.Select((k, n) => new Series(k.Substring(prefix.Length), vals(k), Theme.Palette[n % Theme.Palette.Length])).ToArray();
                 chart.Set(list);
                 body.Children.Add(chart);

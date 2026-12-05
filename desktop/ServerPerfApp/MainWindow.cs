@@ -808,7 +808,7 @@ namespace ServerPerf
             first = Math.Max(0, first - 1);
             times = times.Skip(first).ToArray();
             if (times.Length > 1) { from = times[0]; spanSec = to - from; }
-            tf = spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
+            tf = spanSec <= 900 ? "HH:mm:ss" : spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
             string status = "Last " + span + ", one point every " + Fmt.Span(Json.Num(h, "step") ?? 0);
             double? since = Json.Num(h, "recording_since");
             if (first > 0 && since != null) status += "  \u00b7  recording started " + Fmt.Local(since.Value).ToString("ddd MMM d, HH:mm") + ", so the charts begin there";
@@ -827,7 +827,7 @@ namespace ServerPerf
                 if (list.Count == 0) return;
                 StackPanel body;
                 var card = TitledCard(title, null, Theme.Green, out body);
-                var chart = new Chart(170) { Min = min, Max = max, Axes = true, Times = times, TimeFormat = tf, Format = f };
+                var chart = new Chart(120) { Min = min, Max = max, Axes = true, Times = times, TimeFormat = tf, Format = f };
                 if (max <= min && f == pct) chart.MinRange = 20;   // scale to the data, but show at least 0-20%
                 chart.Set(list.Select(t => new Series(t.Item1, vals(t.Item2), t.Item3)).ToArray());
                 body.Children.Add(chart);
