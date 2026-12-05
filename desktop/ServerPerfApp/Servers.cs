@@ -35,7 +35,7 @@ namespace ServerPerf
             serverButton = new Button
             {
                 Content = titleHost, BorderThickness = new Thickness(0), Padding = new Thickness(8, 3, 8, 4),
-                Margin = new Thickness(6, 0, 0, 0), ToolTip = "Switch server", VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0), ToolTip = "Switch server, services, updates and power", VerticalAlignment = VerticalAlignment.Center,
             };
             System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(serverButton, true);
             serverButton.Click += (s, e) => ShowServerMenu();
@@ -60,6 +60,16 @@ namespace ServerPerf
                 item.Click += (s, e) => SwitchServer(sv);
                 menu.Items.Add(item);
             }
+            menu.Items.Add(new Separator());
+            Action<string, Action> tool = (label, act) =>
+            {
+                var mi = new MenuItem { Header = label, Foreground = Theme.Text };
+                mi.Click += (s, e) => act();
+                menu.Items.Add(mi);
+            };
+            tool("Services on " + server + "...", ShowServices);
+            tool("Updates on " + server + "...", ShowUpdates);
+            tool("Power: restart, shut down, power on...", ShowPower);
             menu.Items.Add(new Separator());
             var add = new MenuItem { Header = "Add a server...", Foreground = Theme.Text };
             add.Click += (s, e) => { var n = AskServerName("", "Add a server (user@host). SSH key login must already work."); if (n != null) { Config.Server = n; SwitchServer(n); } };

@@ -225,6 +225,21 @@ updates need a restart, it offers one (in 1 minute, with a Cancel button).
 Closing the window or losing the connection doesn't stop an install halfway;
 the full output is also kept in `/var/log/serverperf-admin.log`.
 
+**Power** (in the server name menu at the top) restarts or shuts the server
+down over SSH, 1 minute later with a Cancel button. Its iDRAC part talks to the
+Dell iDRAC directly from your PC over Redfish, so it works when the server is
+off or frozen: check the power state, power on, graceful shutdown, force
+restart and force off (the last two ask first). The IPMI service reports the
+iDRAC's address, so the app fills it in. iDRAC8 needs firmware 2.40 or newer
+for Redfish.
+
+iDRAC security: its password can power the server on and off, so treat it like
+root's. Make a separate iDRAC user with Operator rights for the app. If you
+tick Remember, the password is saved in `%USERPROFILE%\serverperf\idrac.json`,
+encrypted with Windows DPAPI so only your Windows account on that PC can read
+it. The iDRAC's self-signed certificate is accepted the first time and
+remembered; if it changes, the app won't send the password (Forget resets it).
+
 The tradeoff: anyone who can log in as your user (for example with your SSH
 key) can do those things without your sudo password. They can't get a root
 shell or run anything else through it. To leave the controls out, install with
