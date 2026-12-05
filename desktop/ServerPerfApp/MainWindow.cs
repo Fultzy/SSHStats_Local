@@ -60,11 +60,14 @@ namespace ServerPerf
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             UseLayoutRounding = true;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            RestorePlacement();
+            TrackPlacement();
             Content = BuildLayout();
             BuildTray();
 
             Closing += (s, e) =>
             {
+                SavePlacement();
                 if (exiting) return;
                 e.Cancel = true;   // the X button hides to the tray
                 Hide();
@@ -1028,6 +1031,7 @@ namespace ServerPerf
         void ExitApp()
         {
             exiting = true;
+            SavePlacement();
             if (stream != null) stream.Stop();
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             Application.Current.Shutdown();
