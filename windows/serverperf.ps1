@@ -326,6 +326,19 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         foreach ($e in @($hl.errors | Where-Object { $_ })) { NL; W ('       ' + $e) 'DarkGray' }
     }
 
+    # Fans and power from the BMC (iDRAC).
+    $ip = $d.ipmi
+    if ($ip) {
+        NL; NL; W ' POWER ' 'Cyan'
+        if ($null -ne $ip.power_watts) { W ('{0,4:0} W ' -f $ip.power_watts) 'Yellow' }
+        W '  fans ' 'DarkGray'
+        foreach ($f in @($ip.fans | Where-Object { $_ })) {
+            W ('{0} ' -f $f.name) 'Gray'
+            W ('{0} ' -f $f.rpm) $(if ($f.ok -ge 2) { 'Red' } elseif ($f.ok -ge 1) { 'Yellow' } else { 'Green' })
+        }
+        foreach ($t in @($ip.temps | Where-Object { $_ })) { W ('  {0} ' -f $t.name) 'DarkGray'; W ('{0:0}{1}C' -f $t.celsius, [char]0xB0) (Temp-Color $t.celsius $null) }
+    }
+
     # Failed services and pending updates.
     $sy = $d.system
     if ($sy) {

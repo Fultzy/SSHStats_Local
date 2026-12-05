@@ -204,6 +204,19 @@ restart is needed to finish updates. Alerts: a failed service after a minute,
 security updates waiting for a day, and a pending restart for a day. The
 desktop app shows a "Services and updates" card, the console a `SYSTEM` line.
 
+## Fans and power (IPMI)
+
+On servers with a BMC (Dell iDRAC and most rack/tower servers),
+`server/install.sh` loads the `ipmi_devintf` and `ipmi_si` kernel modules,
+installs `ipmitool`, and starts a small root service (`serverperf-ipmi`) that
+reads the BMC's sensors every 20 seconds into `/var/lib/serverperf/ipmi.json`:
+fan speeds, power draw (`Pwr Consumption`, or `ipmitool dcmi power reading`),
+inlet/exhaust and other board temperatures, voltages and currents. Alerts use
+the BMC's own thresholds: anything the iDRAC marks non-critical is a warning,
+critical or non-recoverable is critical. Read it by hand with
+`sudo python3 /usr/local/lib/serverperf/serverstat.py --ipmi`. Skip it with
+`--no-ipmi`.
+
 ## Desktop app
 
 `ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
@@ -228,6 +241,8 @@ part of Windows 10 and 11. It uses the same server as the console view
   together, and per-instance CPU and memory history.
 - **Services and updates** card on the Overview: failed services (hover for the
   command to inspect one), pending and security updates, restart needed.
+- **Fans and power** card on the Overview (power chart, fan speeds, iDRAC
+  temperatures), and Power draw, Fans and iDRAC temperature charts on History.
 - **Disk health** card on the Overview: RAID volumes, cache battery and each drive
   (hover a drive for its serial, error counts and age). Drive temperatures are
   charted on the History tab.

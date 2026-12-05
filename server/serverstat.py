@@ -973,6 +973,109 @@ def count_updates():
     return {}
 
 
+# ---------------------------------------------------------------- IPMI (iDRAC): fans, power, board sensors
+# Reading the BMC needs root and /dev/ipmi0, so a small root service
+# (serverperf-ipmi, set up by install.sh) runs "--ipmi-loop" and writes
+# IPMI_FILE every 20 s; every normal reading includes it.
+IPMI_FILE = "/var/lib/serverperf/ipmi.json"
+IPMI_SEVERITY = {"ok": 0, "nc": 1, "cr": 2, "nr": 2}
+
+
+def ipmi_read():
+    out = {"time": int(time.time()), "fans": [], "temps": [], "power_watts": None, "other": [], "errors": []}
+    if not shutil.which("ipmitool"):
+        out["errors"].append("ipmitool is not installed")
+        return out
+    txt, err = run_json(["ipmitool", "-c", "sdr", "list", "full"], timeout=60, any_exit=True)
+    if not txt:
+        out["errors"].append(err or "ipmitool gave no sensors")
+        return out
+    seen = {}
+    for line in txt.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            continue
+        name, value, unit, status = parts[0], parts[1], parts[2], parts[3].lower()
+        if status == "ns":
+            continue        # no reading (absent PSU, empty slot)
+        try:
+            v = float(value)
+        except ValueError:
+            continue
+        n = seen.get(name, 0) + 1   # Dell repeats names like "Temp"
+        seen[name] = n
+        if n > 1:
+            name = "%s %d" % (name, n)
+        s = {"name": name, "value": v, "unit": unit, "status": status, "ok": IPMI_SEVERITY.get(status, 0)}
+        u = unit.lower()
+        if u == "rpm":
+            out["fans"].append(dict(s, rpm=int(v)))
+        elif "degrees c" in u:
+            out["temps"].append(dict(s, celsius=v))
+        elif u == "watts" and out["power_watts"] is None and re.search(r"pwr|power|system level", name, re.I):
+            out["power_watts"] = v
+            out["other"].append(s)
+        else:
+            out["other"].append(s)
+    if out["power_watts"] is None:
+        txt, _ = run_json(["ipmitool", "dcmi", "power", "reading"], timeout=30, any_exit=True)
+        m = re.search(r"Instantaneous power reading:\s*([\d.]+)\s*Watts", txt or "")
+        if m:
+            out["power_watts"] = float(m.group(1))
+    return out
+
+
+def ipmi_loop(path, interval=20):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    while True:
+        start = time.time()
+        try:
+            data = ipmi_read()
+        except Exception as e:
+            data = {"time": int(time.time()), "errors": ["ipmi: %s" % e]}
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        time.sleep(max(1.0, interval - (time.time() - start)))
+
+
+_ipmi_cache = [None, None]
+
+
+def read_ipmi(path=IPMI_FILE):
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        return None
+    if _ipmi_cache[0] != m:
+        try:
+            with open(path) as f:
+                _ipmi_cache[:] = [m, json.load(f)]
+        except (OSError, ValueError):
+            return None
+    d = dict(_ipmi_cache[1])
+    d["age_seconds"] = int(time.time() - (d.get("time") or m))
+    return d
+
+
+def summarize_ipmi(ip, put):
+    for f in ip.get("fans") or []:
+        put("fan:" + f["name"], f.get("rpm"))
+    for t in ip.get("temps") or []:
+        put("ipmi_temp:" + t["name"], t.get("celsius"))
+    put("power", ip.get("power_watts"))
+    for s in (ip.get("fans") or []) + (ip.get("temps") or []) + (ip.get("other") or []):
+        k = "ipmi_status:" + s["name"]
+        put(k, s.get("ok"))
+        HEALTH_TEXT[k] = "%s reads %s %s (%s, per the iDRAC)" % (
+            s["name"], ("%g" % s["value"]), s.get("unit", ""), {1: "warning", 2: "critical"}.get(s.get("ok"), "ok"))
+    if ip.get("age_seconds") is not None:
+        put("ipmi_age", ip["age_seconds"])
+        HEALTH_TEXT["ipmi_age"] = "Fan and power readings stopped %d min ago (is serverperf-ipmi running?)" % (ip["age_seconds"] // 60)
+
+
 # ---------------------------------------------------------------- top level
 def uptime_seconds():
     v = read("/proc/uptime")
@@ -1012,6 +1115,9 @@ class Sampler:
             sysinfo = self.system.snapshot()
             if sysinfo is not None:
                 report["system"] = sysinfo   # failed services, pending updates, restart needed
+        ipmi = read_ipmi()
+        if ipmi is not None:
+            report["ipmi"] = ipmi   # only once the root IPMI service is set up
         health = read_health()
         if health is not None:
             report["disk_health"] = health   # only once the root health timer is set up
@@ -1078,6 +1184,9 @@ def summarize(r):
     sy = r.get("system")
     if sy:
         summarize_system(sy, put)
+    ip = r.get("ipmi")
+    if ip:
+        summarize_ipmi(ip, put)
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", sum(x["rx_bps"] for x in r["network"]))
@@ -1313,6 +1422,9 @@ DEFAULT_RULES = [
     {"metric": "failed_units", "warn": 1, "for": 60, "hysteresis": 0},
     {"metric": "security_updates", "warn": 1, "for": 86400, "hysteresis": 0},
     {"metric": "reboot_required", "warn": 1, "for": 86400, "hysteresis": 0},
+    # IPMI: the iDRAC's own thresholds (0 ok, 1 non-critical, 2 critical)
+    {"metric": "ipmi_status:*", "warn": 1, "crit": 2, "for": 30, "hysteresis": 0},
+    {"metric": "ipmi_age", "warn": 300, "for": 0, "hysteresis": 0},
 ]
 
 
@@ -1401,6 +1513,12 @@ def metric_name(k):
         return k[5:].replace("/", " ") + " temperature"
     if k.startswith("drive_temp:"):
         return "Drive " + k[11:] + " temperature"
+    if k.startswith("ipmi_temp:"):
+        return k[10:]
+    if k.startswith("fan:"):
+        return k[4:]
+    if k == "power":
+        return "Power draw"
     if k.startswith("gpu"):
         n, _, part = k[3:].partition("_")
         return "GPU%s %s" % (n, {"temp": "temperature", "vram": "VRAM", "": "usage"}.get(part, part))
@@ -1408,12 +1526,16 @@ def metric_name(k):
 
 
 def fmt_value(k, v):
-    if k == "cpu_temp" or k.startswith("temp:") or k.endswith("_temp") or k.startswith("drive_temp:"):
+    if k == "cpu_temp" or k.startswith("temp:") or k.endswith("_temp") or k.startswith("drive_temp:") or k.startswith("ipmi_temp:"):
         return "%.0f°C" % v
     if k.startswith("disk_free:") or k == "mem_used":
         return human(v)
     if k == "load":
         return "%.2f" % v
+    if k.startswith("fan:"):
+        return "%.0f RPM" % v
+    if k == "power":
+        return "%.0f W" % v
     return "%.0f%%" % v
 
 
@@ -1581,6 +1703,14 @@ def as_text(r):
                 "?" if d.get("media_errors") is None else d["media_errors"], ", ".join(d.get("problems") or [])))
         for e in h.get("errors") or []:
             lines.append("HLTH " + e)
+    ip = r.get("ipmi")
+    if ip:
+        lines.append("IPMI power %s W  fans %s  %s" % (
+            "?" if ip.get("power_watts") is None else "%.0f" % ip["power_watts"],
+            " ".join("%s:%d" % (f["name"], f["rpm"]) for f in ip.get("fans") or []),
+            "  ".join("%s %.0f C" % (t["name"], t["celsius"]) for t in ip.get("temps") or [])))
+        for e in ip.get("errors") or []:
+            lines.append("IPMI " + e)
     sy = r.get("system")
     if sy:
         lines.append("SYS  %d failed services  %s updates (%s security)%s" % (
@@ -1610,6 +1740,9 @@ def main():
     ap.add_argument("--health", action="store_true", help="check RAID and drive health now and print it (run as root)")
     ap.add_argument("--health-write", metavar="FILE", nargs="?", const=HEALTH_FILE,
                     help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
+    ap.add_argument("--ipmi", action="store_true", help="read fans, power and board sensors from the BMC now and print them (run as root)")
+    ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
+                    help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -1636,6 +1769,15 @@ def main():
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.ipmi:
+        print(json.dumps(ipmi_read(), indent=2))
+        return
+    if args.ipmi_loop:
+        try:
+            ipmi_loop(args.ipmi_loop)
+        except KeyboardInterrupt:
+            pass
         return
     if args.forget_drives:
         try:

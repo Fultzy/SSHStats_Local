@@ -8,18 +8,20 @@
 # From Windows PowerShell, in one line:
 #   ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
 #
-# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --uninstall
+# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --uninstall
 set -euo pipefail
 
 BRANCH=main
 RECORDER=1
 HEALTH=1
+IPMI=1
 UNINSTALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --branch) BRANCH="$2"; shift 2 ;;
         --no-recorder) RECORDER=0; shift ;;
         --no-health) HEALTH=0; shift ;;
+        --no-ipmi) IPMI=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -30,11 +32,12 @@ UNIT=/etc/systemd/system/serverperf-recorder.service
 HUNIT=/etc/systemd/system/serverperf-health.service
 HTIMER=/etc/systemd/system/serverperf-health.timer
 HLIB=/usr/local/lib/serverperf
+IUNIT=/etc/systemd/system/serverperf-ipmi.service
 URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverstat.py"
 
 if [ "$UNINSTALL" = 1 ]; then
-    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer 2>/dev/null || true
-    sudo rm -f "$UNIT" "$HUNIT" "$HTIMER"
+    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service 2>/dev/null || true
+    sudo rm -f "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf
     sudo rm -rf "$HLIB" /var/lib/serverperf
     sudo systemctl daemon-reload
     echo "Recorder removed. History is still in $DIR/history.db (delete it if you like)."
@@ -131,6 +134,44 @@ UNITEOF
         echo "  tar xzf PERCCLI_*.tar.gz && sudo dpkg -i \$(find . -name 'perccli_*.deb' | head -1)"
         echo "If the download only has an .rpm: sudo apt-get install -y rpm2cpio cpio && rpm2cpio perccli-*.rpm | (cd / && sudo cpio -idm)"
         echo "It installs to /opt/MegaRAID/perccli and is picked up on the next check."
+    fi
+fi
+if [ "$IPMI" = 1 ]; then
+    # Fans, power draw and board sensors from the server's BMC (Dell iDRAC),
+    # read through the local IPMI interface by a small root service.
+    sudo modprobe ipmi_devintf 2>/dev/null || true
+    sudo modprobe ipmi_si 2>/dev/null || true
+    if [ -e /dev/ipmi0 ] || [ -e /dev/ipmi/0 ] || [ -e /dev/ipmidev/0 ]; then
+        echo "Setting up fan and power readings from the BMC (needs sudo)"
+        printf 'ipmi_devintf\nipmi_si\n' | sudo tee /etc/modules-load.d/serverperf-ipmi.conf >/dev/null
+        if ! command -v ipmitool >/dev/null; then
+            echo "Installing ipmitool"
+            sudo apt-get install -y ipmitool >/dev/null || echo "Could not install ipmitool; run: sudo apt-get install ipmitool" >&2
+        fi
+        sudo install -d -m 755 "$HLIB" /var/lib/serverperf
+        sudo install -m 755 "$DIR/serverstat.py" "$HLIB/serverstat.py"
+        PY="$(command -v python3)"
+        sudo tee "$IUNIT" >/dev/null <<UNITEOF
+[Unit]
+Description=ServerPerf fan, power and board sensor readings (IPMI)
+After=local-fs.target
+
+[Service]
+ExecStart=$PY $HLIB/serverstat.py --ipmi-loop
+Restart=always
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+        sudo systemctl daemon-reload
+        sudo systemctl enable serverperf-ipmi.service >/dev/null 2>&1
+        sudo systemctl restart serverperf-ipmi.service
+        sleep 4
+        python3 "$DIR/serverstat.py" --text | grep -E '^IPMI' || echo "No IPMI readings yet. Check: journalctl -u serverperf-ipmi -n 30"
+    else
+        echo "No IPMI interface found (no /dev/ipmi0), so fans and power aren't shown."
     fi
 fi
 echo "Done."
