@@ -15,6 +15,7 @@ namespace ServerPerf
     class AppSettings
     {
         public double Interval = 2;
+        public bool Notifications = true;
         public List<string> HiddenDisks = new List<string>();
         public List<string> HiddenSensors = new List<string>();
 
@@ -63,6 +64,24 @@ namespace ServerPerf
         readonly StackPanel sensorChecks = new StackPanel();
         readonly WrapPanel intervalBar = new WrapPanel();
         bool alertsLoaded;
+        CheckBox startupCheck, notifyCheck;
+
+        void SetStartup(bool on)
+        {
+            try { StartsWithWindows = on; } catch (Exception) { }
+            bool now = StartsWithWindows;
+            if (startupItem != null && startupItem.Checked != now) startupItem.Checked = now;
+            if (startupCheck != null && startupCheck.IsChecked != now) startupCheck.IsChecked = now;
+        }
+
+        void SetNotifications(bool on)
+        {
+            notifications = on;
+            settings.Notifications = on;
+            settings.Save();
+            if (notifyItem != null && notifyItem.Checked != on) notifyItem.Checked = on;
+            if (notifyCheck != null && notifyCheck.IsChecked != on) notifyCheck.IsChecked = on;
+        }
 
         int LiveSlots { get { return Math.Max(30, (int)Math.Round(600 / Config.Interval)); } }
 
@@ -99,6 +118,9 @@ namespace ServerPerf
         {
             settings = AppSettings.Load();
             Config.Interval = settings.Interval;
+            notifications = settings.Notifications;
+            // Keep the login entry pointing at this copy of the app.
+            try { if (StartsWithWindows) StartsWithWindows = true; } catch (Exception) { }
 
             StackPanel body;
             // Refresh rate
@@ -113,6 +135,22 @@ namespace ServerPerf
             body.Children.Add(intervalBar);
             MarkInterval();
             settingsCards.Children.Add(refresh);
+
+            // Windows
+            var win = TitledCard("Windows", null, Theme.Green, out body, "Saved on this PC");
+            startupCheck = Check("Start with Windows, quietly in the tray", StartsWithWindows);
+            startupCheck.Checked += (s, e) => SetStartup(true);
+            startupCheck.Unchecked += (s, e) => SetStartup(false);
+            body.Children.Add(startupCheck);
+            notifyCheck = Check("Pop-up notifications for alerts", notifications);
+            notifyCheck.Checked += (s, e) => SetNotifications(true);
+            notifyCheck.Unchecked += (s, e) => SetNotifications(false);
+            body.Children.Add(notifyCheck);
+            var hint = Text("Closing the window keeps ServerPerf in the tray. Right-click the tray icon to quit.", 12, Theme.Dim);
+            hint.TextWrapping = TextWrapping.Wrap;
+            hint.Margin = new Thickness(0, 6, 0, 0);
+            body.Children.Add(hint);
+            settingsCards.Children.Add(win);
 
             // Alerts
             var alerts = TitledCard("Alert limits", null, Theme.Green, out body, "Saved on the server, so the console and the recorder use them too");

@@ -219,6 +219,9 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Alerts** show in red and yellow under the title, the tray icon turns yellow
   or red, and Windows shows a notification when an alert starts, turns critical
   or clears.
+- It starts with Windows, quietly in the tray, so alerts keep coming after a
+  restart. The install line sets that up (add `-NoStartup` to skip it); turn it
+  on or off in the Settings tab or the tray menu.
 - Closing the window keeps it in the tray. Right-click the tray icon to change
   the server, turn notifications off, start it with Windows, or quit.
 

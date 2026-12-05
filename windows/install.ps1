@@ -17,7 +17,9 @@ param(
     [string]$Branch = 'main',
     [string]$Repo = 'Fultzy/SSHStats_Local',
     # Skip the desktop app (ServerPerfApp.exe) and only install the console view.
-    [switch]$NoApp
+    [switch]$NoApp,
+    # Don't start the desktop app at Windows login (it does by default, quietly in the tray).
+    [switch]$NoStartup
 )
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -66,6 +68,14 @@ if (-not $NoApp) {
         $sh.Description = 'ServerPerf desktop app'
         $sh.Save()
         Write-Host 'Desktop app installed: search "ServerPerf" in the Start menu.'
+        $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        if ($NoStartup) {
+            Remove-ItemProperty -Path $run -Name 'ServerPerf' -ErrorAction SilentlyContinue
+        } else {
+            New-Item -Path $run -Force -ErrorAction SilentlyContinue | Out-Null
+            Set-ItemProperty -Path $run -Name 'ServerPerf' -Value "`"$exe`" --minimized"
+            Write-Host 'It starts with Windows, in the tray (turn that off in its Settings tab).'
+        }
         Start-Process $exe
     } catch {
         Write-Host "Desktop app not installed: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -75,4 +85,5 @@ if (-not $NoApp) {
 
 Write-Host ''
 Write-Host 'Done. Type  serverperf  to start the live view.' -ForegroundColor Green
-Write-Host "If serverstat.py changed, update the server with:  scp `"$Dir\serverstat.py`" <server>:~/serverperf/" -ForegroundColor DarkGray
+Write-Host 'To update the server too, run (with your server):' -ForegroundColor DarkGray
+Write-Host "  ssh -t $(if ($Server) { $Server } else { 'you@server' }) `"curl -fsSL https://raw.githubusercontent.com/$Repo/$Branch/server/install.sh | bash`"" -ForegroundColor DarkGray

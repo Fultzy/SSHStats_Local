@@ -976,11 +976,11 @@ namespace ServerPerf
             var menu = new WinForms.ContextMenuStrip();
             menu.Items.Add("Open ServerPerf", null, (s, e) => ShowFromTray());
             menu.Items.Add("Change server...", null, (s, e) => { if (AskServer()) Connect(); });
-            notifyItem = new WinForms.ToolStripMenuItem("Alert notifications") { Checked = true, CheckOnClick = true };
-            notifyItem.CheckedChanged += (s, e) => notifications = notifyItem.Checked;
+            notifyItem = new WinForms.ToolStripMenuItem("Alert notifications") { Checked = notifications, CheckOnClick = true };
+            notifyItem.CheckedChanged += (s, e) => SetNotifications(notifyItem.Checked);
             menu.Items.Add(notifyItem);
             startupItem = new WinForms.ToolStripMenuItem("Start with Windows") { Checked = StartsWithWindows, CheckOnClick = true };
-            startupItem.CheckedChanged += (s, e) => StartsWithWindows = startupItem.Checked;
+            startupItem.CheckedChanged += (s, e) => SetStartup(startupItem.Checked);
             menu.Items.Add(startupItem);
             menu.Items.Add(new WinForms.ToolStripSeparator());
             menu.Items.Add("Quit", null, (s, e) => ExitApp());
