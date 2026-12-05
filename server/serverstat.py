@@ -1045,14 +1045,34 @@ def ipmi_read():
     return out
 
 
+def bmc_address():
+    """The iDRAC / BMC network address, so the app can offer power-on when the server is off."""
+    for ch in ("1", "2", "8"):
+        try:
+            p = subprocess.run(["ipmitool", "lan", "print", ch], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               universal_newlines=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        m = re.search(r"^IP Address\s+:\s*(\d+\.\d+\.\d+\.\d+)", p.stdout or "", re.M)
+        if m and m.group(1) != "0.0.0.0":
+            return m.group(1)
+    return None
+
+
 def ipmi_loop(path, interval=20):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    bmc, n = None, 0
     while True:
         start = time.time()
+        if n % 30 == 0 and shutil.which("ipmitool"):
+            bmc = bmc_address() or bmc
+        n += 1
         try:
             data = ipmi_read()
         except Exception as e:
             data = {"time": int(time.time()), "errors": ["ipmi: %s" % e]}
+        if bmc:
+            data["bmc_ip"] = bmc
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(data, f)
