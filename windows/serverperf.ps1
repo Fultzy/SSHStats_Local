@@ -8,12 +8,13 @@
   Reconnects on its own if the connection drops. Press Ctrl+C to quit.
 
 .EXAMPLE
+  .\serverperf.ps1                 (uses the server saved in server.txt)
   .\serverperf.ps1 me@myserver
   .\serverperf.ps1 me@192.168.1.50 -Interval 1
   .\serverperf.ps1 myserver -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
 #>
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
+    [Parameter(Position = 0)]
     [string]$Server,
     [double]$Interval = 2,
     [int]$Port = 22,
@@ -22,6 +23,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# No server given: use the one saved by install.ps1 next to this script.
+if (-not $Server) {
+    $saved = Join-Path $PSScriptRoot 'server.txt'
+    if (Test-Path $saved) { $Server = (Get-Content $saved -TotalCount 1).Trim() }
+}
+if (-not $Server) {
+    Write-Host 'Usage: serverperf user@server   (or save a default in server.txt next to this script)' -ForegroundColor Yellow
+    exit 1
+}
 $Full  = [string][char]0x2588   # solid block
 $Light = [string][char]0x2591   # light shade
 

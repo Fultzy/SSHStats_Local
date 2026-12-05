@@ -13,6 +13,7 @@ memory and swap, NVIDIA GPUs (through `nvidia-smi`) and AMD GPUs (through the
 - `server/serverstat.py` runs on Ubuntu. Python 3 standard library only.
 - `windows/serverperf.ps1` is the live console viewer.
 - `windows/serverperf.cmd` launches it without changing the PowerShell execution policy.
+- `windows/install.ps1` installs or updates the viewer and adds the `serverperf` command.
 
 ## Server setup (Ubuntu)
 
@@ -38,14 +39,22 @@ Python 3 ships with Ubuntu, so nothing else is needed.
    type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh you@server "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
    ```
    A password prompt also works; you just type it at each connect.
-3. Put the `windows` folder anywhere, for example `C:\Tools\serverperf`.
+3. Install the viewer by pasting this into PowerShell (put in your own server).
+   It downloads the files to `$HOME\serverperf`, saves your server as the default
+   and adds the folder to your PATH. Run it again any time to update.
+   ```
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/windows/install.ps1))) -Server you@server
+   ```
+   Open a new terminal afterwards so the PATH change applies everywhere.
+   Or copy the `windows` folder anywhere by hand.
 
 ## Usage
 
 ```
-serverperf.cmd you@server
-serverperf.cmd you@server -Interval 1
-serverperf.cmd you@server -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
+serverperf                       # the default server saved by install.ps1
+serverperf you@server
+serverperf you@server -Interval 1
+serverperf you@server -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
 ```
 
 The screen redraws every interval (default 2 s). Colors: green below 70%,
