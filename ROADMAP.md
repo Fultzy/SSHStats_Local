@@ -30,6 +30,6 @@ allows only these actions (a narrow sudoers rule), never blanket sudo.
 - [x] **3. Updates.** Install pending updates with live progress, then restart if needed.
 - [x] **4. Power.** Restart or shut down the server, and power it on again through
       the iDRAC.
-- [ ] **5. Housekeeping.** Clear the apt cache and old packages, prune old
+- [x] **5. Housekeeping.** Clear the apt cache and old packages, prune old
       snapshots, and find the biggest folders on a disk.
 - [ ] **6. Terminal.** One click for an SSH terminal to the server or an instance.

@@ -233,6 +233,12 @@ restart and force off (the last two ask first). The IPMI service reports the
 iDRAC's address, so the app fills it in. iDRAC8 needs firmware 2.40 or newer
 for Redfish.
 
+**Housekeeping** (same menu) frees space: clean the apt cache and unused
+packages, and trim the system logs to a size you pick. It lists every Incus
+snapshot with its age (tick them, or "Select older than 30 days", then
+Delete selected), and shows the 30 biggest folders under a path, with a click
+to look inside one. All of these ask first.
+
 iDRAC security: its password can power the server on and off, so treat it like
 root's. Make a separate iDRAC user with Operator rights for the app. If you
 tick Remember, the password is saved in `%USERPROFILE%\serverperf\idrac.json`,

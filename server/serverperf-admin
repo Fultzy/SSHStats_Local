@@ -12,6 +12,7 @@ can't be used for anything else:
   apt-upgrade                 install pending updates (output streams live)
   install-updates             apt-get update, then apt-get upgrade, in one go
   apt-clean                   clear the package cache and remove unused packages
+  journal-vacuum SIZE         trim the system logs to SIZE (100M 200M 500M 1G 2G)
   reboot | shutdown           restart or power off the server (in 1 minute)
   cancel-shutdown             call off a pending reboot or shutdown
   du PATH                     the biggest folders directly under PATH
@@ -87,6 +88,19 @@ def stream(cmd):
     return code
 
 
+def free_root():
+    st = os.statvfs("/")
+    return st.f_bavail * st.f_frsize
+
+
+def size(n):
+    n = max(0, n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
 def main(argv):
     if os.geteuid() != 0:
         return out(False, "serverperf-admin must run as root (through sudo)")
@@ -133,10 +147,20 @@ def main(argv):
                    else "apt-get upgrade failed (code %d)" % code, reboot_required=reboot)
 
     if act == "apt-clean":
-        code1, t1 = run(["apt-get", "-y", "autoremove", "--purge"], timeout=600)
+        before = free_root()
+        code1, t1 = run(["apt-get", "-y", "-o", "DPkg::Lock::Timeout=120", "autoremove", "--purge"], timeout=600)
         code2, t2 = run(["apt-get", "clean"], timeout=120)
         removed = re.search(r"(\d+) to remove", t1)
-        return out(code1 == 0 and code2 == 0, "cache cleared, %s old package(s) removed" % (removed.group(1) if removed else "0"))
+        ok = code1 == 0 and code2 == 0
+        return out(ok, ("cache cleared, %s old package(s) removed, %s freed" % (removed.group(1) if removed else "0", size(free_root() - before)))
+                   if ok else (t1 + t2).strip()[-400:])
+
+    if act == "journal-vacuum":
+        if len(args) != 1 or args[0] not in ("100M", "200M", "500M", "1G", "2G"):
+            return out(False, "size must be one of 100M 200M 500M 1G 2G")
+        before = free_root()
+        code, text = run(["journalctl", "--vacuum-size=" + args[0]], timeout=300)
+        return out(code == 0, ("system logs trimmed to %s, %s freed" % (args[0], size(free_root() - before))) if code == 0 else text.strip()[-400:])
 
     if act in ("reboot", "shutdown"):
         code, text = run(["shutdown", "-r" if act == "reboot" else "-h", "+1", "ServerPerf: %s requested from the desktop app" % act], timeout=30)
