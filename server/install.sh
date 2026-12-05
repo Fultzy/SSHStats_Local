@@ -129,6 +129,7 @@ UNITEOF
         echo "Drive SMART data works without it; for RAID volume, drive state and battery status,"
         echo "download PERCCLI for Linux from Dell (search \"PERCCLI\" at dell.com/support), then:"
         echo "  tar xzf PERCCLI_*.tar.gz && sudo dpkg -i \$(find . -name 'perccli_*.deb' | head -1)"
+        echo "If the download only has an .rpm: sudo apt-get install -y rpm2cpio cpio && rpm2cpio perccli-*.rpm | (cd / && sudo cpio -idm)"
         echo "It installs to /opt/MegaRAID/perccli and is picked up on the next check."
     fi
 fi
