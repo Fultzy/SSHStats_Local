@@ -1,8 +1,9 @@
 # ServerPerf
 
 Live health dashboard for an Ubuntu server, viewed from a Windows console over SSH.
-Nothing runs on the server between sessions: the Windows side starts the collector
-over SSH, and it stops when you close the window.
+The live view starts the collector over SSH and it stops when you close the window.
+An optional recorder service on the server keeps a history of readings, which
+`serverperf -History 24h` shows as charts.
 
 Tracks CPU (total, per core, frequency, load), CPU and other sensor temperatures,
 memory and swap, NVIDIA GPUs (through `nvidia-smi`) and AMD GPUs (through the
@@ -11,11 +12,22 @@ memory and swap, NVIDIA GPUs (through `nvidia-smi`) and AMD GPUs (through the
 ## Files
 
 - `server/serverstat.py` runs on Ubuntu. Python 3 standard library only.
+- `server/install.sh` installs or updates it on the server and sets up the history recorder service.
 - `windows/serverperf.ps1` is the live console viewer.
 - `windows/serverperf.cmd` launches it without changing the PowerShell execution policy.
 - `windows/install.ps1` installs or updates the viewer and adds the `serverperf` command.
 
 ## Server setup (Ubuntu)
+
+Easiest: paste this into Windows PowerShell. It downloads `serverstat.py` to
+`~/serverperf` on the server and installs the history recorder service (it asks
+for your sudo password once). Run it again any time to update.
+
+```
+ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
+```
+
+Or by hand, without the recorder:
 
 1. Copy the script over. From Windows PowerShell:
    ```
@@ -59,6 +71,29 @@ serverperf -HideMounts /boot/efi,/mnt/scratch   # disks to leave out (default: E
 ```
 
 Bars stretch to the window width, and the per-core CPU view is a grid sized to fit.
+If the window is tall enough, a HISTORY block shows sparklines of CPU, memory,
+network and disk I/O for this session (one column per sample, newest on the right).
+
+## History
+
+The recorder service (`serverperf-recorder`, set up by `server/install.sh`) runs
+`serverstat.py --record` on the server. It takes a reading every 15 seconds into
+`~/serverperf/history.db` (SQLite), keeps every reading for 7 days and 5-minute
+averages (with min and max) for 400 days. It uses about 30 MB and almost no CPU.
+
+```
+serverperf -History 1h          # charts for the last hour
+serverperf -History 24h
+serverperf -History 7d          # also 30d, 1y, 90m ...
+```
+
+Each row is a chart across the window with min, average and max on the right:
+CPU, CPU temperature, load, memory, swap, GPUs, each disk's used space, disk and
+network rates, and the other temperature sensors.
+
+On the server: `systemctl status serverperf-recorder` to check it,
+`python3 ~/serverperf/serverstat.py --history 24h` for the raw JSON, and
+`curl -fsSL .../server/install.sh | bash -s -- --uninstall` to remove the service.
 
 The screen redraws every interval (default 2 s). Colors: green below 70%,
 yellow from 70%, red from 90%. If the connection drops it reconnects every 5 s.

@@ -7,12 +7,15 @@ and calls nvidia-smi if it is installed.
   serverstat.py                 one JSON snapshot (CPU % sampled over 0.5 s)
   serverstat.py --stream -i 2   one JSON line every 2 s until stopped
   serverstat.py --text          one human-readable snapshot
+  serverstat.py --record        keep sampling into a history database (run as a service)
+  serverstat.py --history 24h   JSON history for the last 24 hours (1h, 6h, 7d, 30d, 1y ...)
 """
 import argparse
 import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -379,6 +382,176 @@ class Sampler:
         return report
 
 
+# ---------------------------------------------------------------- history
+# The recorder (--record) keeps a small SQLite database on the server:
+#   samples  one row per interval, kept RAW_DAYS days
+#   rollup   one row per ROLLUP seconds with [avg, min, max] of each value,
+#            kept ROLLUP_DAYS days
+# Each row's data is a flat JSON object of numbers, keyed like "cpu",
+# "mem", "disk:/mnt/bulk", "temp:coretemp/Package id 0".
+DEFAULT_DB = os.path.expanduser("~/serverperf/history.db")
+RAW_DAYS = 7
+ROLLUP = 300
+ROLLUP_DAYS = 400
+
+
+def summarize(r):
+    """Flatten a full report into the numbers worth keeping."""
+    out = {}
+
+    def put(k, v):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = round(float(v), 2)
+
+    c, m, t = r["cpu"], r["memory"], r["temps"]
+    put("cpu", c.get("usage_percent"))
+    if c.get("load_avg"):
+        put("load", c["load_avg"][0])
+    put("cpu_temp", t.get("cpu_celsius"))
+    put("mem", m.get("used_percent"))
+    put("mem_used", m.get("used_bytes"))
+    if m.get("swap_total_bytes"):
+        put("swap", m.get("swap_used_percent"))
+    for g in r["gpus"]:
+        i = g["index"]
+        put("gpu%d" % i, g.get("usage_percent"))
+        put("gpu%d_temp" % i, g.get("celsius"))
+        if g.get("mem_total_bytes") and g.get("mem_used_bytes") is not None:
+            put("gpu%d_vram" % i, 100.0 * g["mem_used_bytes"] / g["mem_total_bytes"])
+    for d in r["disks"]:
+        put("disk:" + d["mount"], d["used_percent"])
+        put("disk_free:" + d["mount"], d["free_bytes"])
+    for s in t["sensors"]:
+        put("temp:%s/%s" % (s["chip"], s["label"]), s["celsius"])
+    put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
+    put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
+    put("net_rx", sum(x["rx_bps"] for x in r["network"]))
+    put("net_tx", sum(x["tx_bps"] for x in r["network"]))
+    return out
+
+
+def open_db(path, create=False):
+    if not create and not os.path.exists(path):
+        return None
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    db = sqlite3.connect(path, timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS rollup (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+    db.commit()
+    return db
+
+
+def roll_up(db, now):
+    """Fold finished ROLLUP-second buckets of raw samples into the rollup table."""
+    row = db.execute("SELECT MAX(t) FROM rollup").fetchone()
+    if row[0] is not None:
+        start = row[0] + ROLLUP
+    else:
+        row = db.execute("SELECT MIN(t) FROM samples").fetchone()
+        if row[0] is None:
+            return
+        start = row[0] // ROLLUP * ROLLUP
+    end = int(now) // ROLLUP * ROLLUP  # current bucket is not finished yet
+    if end <= start:
+        return
+    buckets = {}
+    for t, data in db.execute("SELECT t, data FROM samples WHERE t >= ? AND t < ?", (start, end)):
+        b = buckets.setdefault(t // ROLLUP * ROLLUP, {})
+        for k, v in json.loads(data).items():
+            b.setdefault(k, []).append(v)
+    for bt, vals in sorted(buckets.items()):
+        agg = {k: [round(sum(v) / len(v), 2), min(v), max(v)] for k, v in vals.items()}
+        db.execute("INSERT OR REPLACE INTO rollup VALUES (?, ?)", (bt, json.dumps(agg, separators=(",", ":"))))
+    db.commit()
+
+
+def prune(db, now):
+    db.execute("DELETE FROM samples WHERE t < ?", (int(now - RAW_DAYS * 86400),))
+    db.execute("DELETE FROM rollup WHERE t < ?", (int(now - ROLLUP_DAYS * 86400),))
+    db.commit()
+
+
+def record(interval, path, hook=None):
+    """Sample forever into the history database. hook(report, summary) runs each time."""
+    db = open_db(path, create=True)
+    s = Sampler()
+    time.sleep(min(interval, 1.0))
+    last_prune = 0
+    while True:
+        start = time.time()
+        r = s.sample()
+        summ = summarize(r)
+        try:
+            db.execute("INSERT OR REPLACE INTO samples VALUES (?, ?)",
+                       (r["time"], json.dumps(summ, separators=(",", ":"))))
+            db.commit()
+            roll_up(db, start)
+            if start - last_prune > 3600:
+                prune(db, start)
+                last_prune = start
+        except sqlite3.Error as e:
+            sys.stderr.write("serverstat: database error: %s\n" % e)
+        if hook:
+            try:
+                hook(r, summ)
+            except Exception as e:  # never let a hook stop the recorder
+                sys.stderr.write("serverstat: %s\n" % e)
+        time.sleep(max(0.0, interval - (time.time() - start)))
+
+
+def parse_span(s):
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "y": 31536000}
+    s = s.strip().lower()
+    if s and s[-1] in units:
+        return int(float(s[:-1]) * units[s[-1]])
+    return int(float(s))
+
+
+def history(path, span, points=120, keys=None):
+    """Return {"from","to","step","times","series","stats"} for the last span seconds."""
+    db = open_db(path)
+    if db is None:
+        return {"error": "no history yet: the recorder is not installed or has not run (%s)" % path}
+    now = int(time.time())
+    frm = now - span
+    points = max(2, min(2000, points))
+    step = max(1, span // points)
+    use_raw = span <= 2 * 86400
+    table = "samples" if use_raw else "rollup"
+    times = [frm + i * step for i in range(points)]
+    sums, counts, stats = {}, {}, {}
+    for t, data in db.execute("SELECT t, data FROM %s WHERE t >= ? ORDER BY t" % table, (frm,)):
+        i = min(points - 1, (t - frm) // step)
+        for k, v in json.loads(data).items():
+            if keys and not any(k == p or k.startswith(p + ":") for p in keys):
+                continue
+            avg, lo, hi = (v, v, v) if use_raw else v
+            if k not in sums:
+                sums[k], counts[k] = [0.0] * points, [0] * points
+                stats[k] = [hi, lo, 0.0, 0]  # max, min, sum, n
+            sums[k][i] += avg
+            counts[k][i] += 1
+            st = stats[k]
+            st[0], st[1] = max(st[0], hi), min(st[1], lo)
+            st[2] += avg
+            st[3] += 1
+    series = {k: [round(s / c, 2) if c else None for s, c in zip(sums[k], counts[k])] for k in sums}
+    first = db.execute("SELECT MIN(t) FROM %s" % table).fetchone()[0]
+    db.close()
+    return {
+        "version": VERSION,
+        "host": socket.gethostname(),
+        "from": frm, "to": now, "step": step,
+        "recording_since": first,
+        "times": times,
+        "series": series,
+        "stats": {k: {"max": round(v[0], 2), "min": round(v[1], 2), "avg": round(v[2] / v[3], 2)} for k, v in stats.items()},
+    }
+
+
 def human(n):
     if n is None:
         return "?"
@@ -414,10 +587,26 @@ def as_text(r):
 def main():
     ap = argparse.ArgumentParser(description="Report machine health as JSON.")
     ap.add_argument("--stream", action="store_true", help="emit one JSON line per interval until stopped")
-    ap.add_argument("-i", "--interval", type=float, default=2.0, help="seconds between samples (default 2)")
+    ap.add_argument("-i", "--interval", type=float, default=None, help="seconds between samples (default 2, or 15 with --record)")
     ap.add_argument("--text", action="store_true", help="human-readable output instead of JSON")
+    ap.add_argument("--record", action="store_true", help="sample forever into the history database")
+    ap.add_argument("--history", metavar="SPAN", help="print history for the last SPAN (e.g. 1h, 24h, 7d, 30d) as JSON")
+    ap.add_argument("--points", type=int, default=120, help="number of points in --history output (default 120)")
+    ap.add_argument("--keys", help="comma-separated keys to include in --history (default all)")
+    ap.add_argument("--db", default=DEFAULT_DB, help="history database (default %s)" % DEFAULT_DB)
     args = ap.parse_args()
-    interval = max(0.5, args.interval)
+    interval = max(0.5, args.interval or 2.0)
+
+    if args.history:
+        keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
+        print(json.dumps(history(args.db, parse_span(args.history), args.points, keys), separators=(",", ":")))
+        return
+    if args.record:
+        try:
+            record(max(1.0, args.interval or 15.0), args.db)
+        except KeyboardInterrupt:
+            pass
+        return
 
     s = Sampler()
     try:
