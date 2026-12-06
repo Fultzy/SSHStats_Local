@@ -41,12 +41,12 @@ namespace ServerPerf
                 add("Stop", "stop");
                 add("Restart", "restart");
             }
-            if (source == "incus")
+            if (source == "incus" || source == "lxd")
             {
                 int n = Json.Arr(i, "snapshots").Length;
                 var sn = SmallButton("Snapshots" + (n > 0 ? " (" + n + ")" : ""), "Take, restore or delete snapshots of " + name);
                 sn.IsEnabled = !busy;
-                sn.Click += (s, e) => ShowSnapshots(name);
+                sn.Click += (s, e) => ShowSnapshots(name, source);
                 row.Children.Add(sn);
             }
             string rdpUser = Json.Str(i, "rdp_user");
@@ -85,10 +85,12 @@ namespace ServerPerf
         static readonly System.Text.RegularExpressions.Regex SafeName =
             new System.Text.RegularExpressions.Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$");
 
+        static readonly HashSet<string> KnownSources = new HashSet<string> { "incus", "lxd", "docker", "podman" };
+
         async void RunInstanceAction(string action, string name, string source)
         {
             string srv = server;
-            if (!SafeName.IsMatch(name ?? "") || (source != "incus" && source != "docker")) return;
+            if (!SafeName.IsMatch(name ?? "") || !KnownSources.Contains(source)) return;
             if (action == "stop" && !Confirm("Stop " + name + "?\n\nAnything running inside it stops too. It gets 60 seconds to shut down cleanly.", "Stop"))
                 return;
             if (action == "restart" && !Confirm("Restart " + name + "?", "Restart"))
@@ -126,13 +128,13 @@ namespace ServerPerf
             if (!SafeName.IsMatch(name ?? "")) return;
             string remote;
             const string shell = "sh -c 'command -v bash >/dev/null && exec bash -l || exec sh -l'";
-            if (source == "docker") remote = "docker exec -it " + name + " " + shell;
+            if (source == "docker" || source == "podman") remote = source + " exec -it " + name + " " + shell;
             else
             {
                 int slash = name.IndexOf('/');
                 string proj = slash > 0 ? " --project " + name.Substring(0, slash) : "";
                 string inst = slash > 0 ? name.Substring(slash + 1) : name;
-                remote = "incus exec " + inst + proj + " -- " + shell;
+                remote = (source == "lxd" ? "PATH=$PATH:/snap/bin lxc" : "incus") + " exec " + inst + proj + " -- " + shell;
             }
             OpenTerminal(server, remote, name);
         }

@@ -389,8 +389,36 @@ def run_json(args, timeout=20, any_exit=False):
     return p.stdout, None
 
 
+EXTRA_PATH = "/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def find_exe(name):
+    """shutil.which, also looking in /snap/bin (LXD) and the sbin folders, which a
+    non-login ssh session often leaves off PATH."""
+    return shutil.which(name) or shutil.which(name, path=EXTRA_PATH)
+
+
+def lxd_cli():
+    """LXD's client is called lxc. Only count it when it really is LXD's (the snap,
+    or one that answers to 'lxc version' with a server line)."""
+    exe = find_exe("lxc")
+    if not exe:
+        return None
+    if exe.startswith("/snap/") or os.path.exists("/snap/bin/lxd") or os.path.exists("/usr/sbin/lxd") or os.path.exists("/usr/bin/lxd"):
+        return exe
+    return None
+
+
 def incus_instances():
-    exe = shutil.which("incus")
+    return incus_like_instances(find_exe("incus"), "incus", "incus-admin")
+
+
+def lxd_instances():
+    return incus_like_instances(lxd_cli(), "lxd", "lxd")
+
+
+def incus_like_instances(exe, source, group):
+    """Incus and LXD share one command line and JSON format."""
     if not exe:
         return [], None
     out, err = run_json([exe, "list", "--all-projects", "--format", "json"])
@@ -398,12 +426,14 @@ def incus_instances():
         out, err = run_json([exe, "list", "--format", "json"])
     if err:
         if "permission denied" in err.lower() or "socket" in err.lower():
-            err += " (add this user to the incus-admin group: sudo usermod -aG incus-admin $USER)"
+            err += " (add this user to the %s group: sudo usermod -aG %s $USER, then reconnect)" % (group, group)
+        elif source == "lxd" and ("not initialized" in err.lower() or "no such file" in err.lower()):
+            return [], None
         return [], err
     try:
         data = json.loads(out or "[]")
     except ValueError as e:
-        return [], "incus: bad JSON (%s)" % e
+        return [], "%s: bad JSON (%s)" % (source, e)
     res = []
     ncpu = os.cpu_count() or 1
     for inst in data if isinstance(data, list) else []:
@@ -445,7 +475,7 @@ def incus_instances():
         project = inst.get("project")
         name = inst.get("name") or "?"
         res.append({
-            "source": "incus",
+            "source": source,
             "name": name if not project or project == "default" else "%s/%s" % (project, name),
             "type": "vm" if inst.get("type") == "virtual-machine" else "container",
             "status": status,
@@ -468,24 +498,43 @@ def incus_instances():
 
 
 def docker_instances():
-    exe = shutil.which("docker")
+    return docker_like_instances(find_exe("docker"), "docker")
+
+
+def podman_instances():
+    exe = find_exe("podman")
+    # podman-docker makes "docker" run podman: don't list the same containers twice.
+    d = find_exe("docker")
+    if exe and d and os.path.realpath(d) == os.path.realpath(exe):
+        return [], None
+    return docker_like_instances(exe, "podman")
+
+
+def docker_like_instances(exe, source):
+    """Docker and Podman take the same ps/stats commands. Podman's JSON
+    sometimes spells keys differently, so both spellings are read."""
     if not exe:
         return [], None
     out, err = run_json([exe, "ps", "-a", "--format", "{{json .}}"])
     if err:
-        if "permission denied" in err.lower():
-            return [], err + " (add this user to the docker group: sudo usermod -aG docker $USER)"
-        return [], None   # docker installed but its daemon isn't running: nothing to show
+        if "permission denied" in err.lower() and source == "docker":
+            return [], err + " (add this user to the docker group: sudo usermod -aG docker $USER, then reconnect)"
+        return [], None   # installed but its daemon isn't running: nothing to show
     items = {}
     for line in (out or "").splitlines():
         try:
             c = json.loads(line)
         except ValueError:
             continue
-        name = c.get("Names") or c.get("ID") or "?"
+        name = c.get("Names") or c.get("ID") or c.get("Id") or "?"
+        if isinstance(name, list):
+            name = name[0] if name else "?"
+        state = c.get("State") or "unknown"
+        if isinstance(state, dict):
+            state = state.get("Status") or "unknown"
         items[name] = {
-            "source": "docker", "name": name, "type": "docker",
-            "status": (c.get("State") or "unknown").lower(), "image": c.get("Image") or "",
+            "source": source, "name": name, "type": source,
+            "status": str(state).lower(), "image": c.get("Image") or "",
             "cpu_limit": os.cpu_count() or 1, "mem_used_bytes": None, "mem_limit_bytes": None,
             "disk_used_bytes": None, "processes": None, "ipv4": None,
             "cpu_percent": None, "_rx": None, "_tx": None,
@@ -497,21 +546,22 @@ def docker_instances():
                 c = json.loads(line)
             except ValueError:
                 continue
-            i = items.get(c.get("Name"))
+            g = lambda *keys: next((c[k] for k in keys if c.get(k) not in (None, "")), None)
+            i = items.get(g("Name", "name"))
             if not i:
                 continue
             try:
-                # docker: 100% = one core; we report percent of the whole host.
-                i["cpu_percent"] = round(float(c.get("CPUPerc", "0").rstrip("%")) / (os.cpu_count() or 1), 1)
+                # 100% = one core; we report percent of the whole host.
+                i["cpu_percent"] = round(float(str(g("CPUPerc", "cpu_percent", "CPU") or "0").rstrip("%")) / (os.cpu_count() or 1), 1)
             except ValueError:
                 pass
-            used, _, lim = (c.get("MemUsage") or "").partition("/")
+            used, _, lim = str(g("MemUsage", "mem_usage") or "").partition("/")
             i["mem_used_bytes"] = parse_size(used)
             i["mem_limit_bytes"] = parse_size(lim)
-            rx, _, tx = (c.get("NetIO") or "").partition("/")
+            rx, _, tx = str(g("NetIO", "net_io") or "").partition("/")
             i["_rx"], i["_tx"] = parse_size(rx), parse_size(tx)
             try:
-                i["processes"] = int(c.get("PIDs"))
+                i["processes"] = int(g("PIDs", "pids"))
             except (TypeError, ValueError):
                 pass
     return list(items.values()), None
@@ -525,7 +575,7 @@ class InstanceWatcher:
         self.items, self.errors = [], []
         self.prev = {}      # key -> (time, cpu_ns, rx, tx)
         self.lock = threading.Lock()
-        self.enabled = bool(shutil.which("incus") or shutil.which("docker"))
+        self.enabled = bool(find_exe("incus") or find_exe("docker") or find_exe("podman") or lxd_cli())
 
     def start(self):
         if not self.enabled:
@@ -548,7 +598,7 @@ class InstanceWatcher:
     def poll(self):
         now = time.time()
         items, errors = [], []
-        for fn in (incus_instances, docker_instances):
+        for fn in (incus_instances, lxd_instances, docker_instances, podman_instances):
             got, err = fn()
             items += got
             if err:
@@ -1394,6 +1444,87 @@ INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delet
 LIMITS_RE = re.compile(r"^(cpu=\d{1,3})?(,?memory=\d{1,4})?(,?disk=\d{1,6})?$")
 
 
+# ---------------------------------------------------------------- server tools
+# What the app can use, grouped by topic. Each option says whether it is
+# installed, whether it fits this machine, and how the admin helper installs it
+# (serverperf-admin install-tool ID). The app lets the user pick.
+def _pci_vendors():
+    found = {}
+    base = "/sys/bus/pci/devices"
+    try:
+        devs = os.listdir(base)
+    except OSError:
+        return found
+    for d in devs:
+        v = read(os.path.join(base, d, "vendor"), "").lower()
+        c = read(os.path.join(base, d, "class"), "").lower()
+        found.setdefault(v, []).append(c)
+    return found
+
+
+def _is_dell():
+    return "dell" in read("/sys/class/dmi/id/sys_vendor", "").lower()
+
+
+def tools_report():
+    pci = _pci_vendors()
+    megaraid = os.path.isdir("/sys/bus/pci/drivers/megaraid_sas") and bool(
+        [x for x in os.listdir("/sys/bus/pci/drivers/megaraid_sas") if x.startswith("0000:")])
+    nvidia_gpu = any(c.startswith("0x03") for c in pci.get("0x10de", []))
+    bmc = any(os.path.exists(x) for x in ("/dev/ipmi0", "/dev/ipmi/0", "/dev/ipmidev/0")) or \
+        os.path.isdir("/sys/module/ipmi_si") or _is_dell()
+    raid_tool = next((t for t in RAID_TOOLS if (os.path.isabs(t) and os.access(t, os.X_OK)) or (not os.path.isabs(t) and find_exe(t))), None)
+    apt = bool(find_exe("apt-get"))
+    snap = bool(find_exe("snap"))
+
+    def opt(oid, name, desc, installed, fits=True, why="", how="apt", note=""):
+        return {"id": oid, "name": name, "desc": desc, "installed": bool(installed), "fits": bool(fits),
+                "why": why, "how": how, "note": note,
+                "can_install": (not installed) and fits and ((how == "apt" and apt) or (how == "snap" and snap) or how == "download")}
+
+    topics = [
+        {"id": "instances", "title": "VMs and containers", "pick": "any",
+         "desc": "The Instances tab shows and controls these. Pick one or more.",
+         "options": [
+             opt("incus", "Incus", "System containers and full VMs, with snapshots. Needed for New VM and the Ubuntu desktop VM.",
+                 find_exe("incus"), note="Adds you to the incus-admin group and sets up a basic storage pool and network if none exist."),
+             opt("lxd", "LXD", "Canonical's container and VM manager (Incus started as a fork of it). Installed as a snap.",
+                 lxd_cli(), how="snap", note="Adds you to the lxd group and runs a minimal lxd init. Don't install alongside Incus unless you mean to."),
+             opt("docker", "Docker", "Application containers.", find_exe("docker"),
+                 note="Adds you to the docker group. Docker blocks forwarded traffic, which can cut off Incus/LXD VMs from the internet; the app warns when that happens."),
+             opt("podman", "Podman", "Docker-compatible containers without a daemon.", find_exe("podman")),
+         ]},
+        {"id": "disks", "title": "Disk and RAID health", "pick": "any",
+         "desc": "Drive SMART data, plus RAID controller status where there is one.",
+         "options": [
+             opt("smartmontools", "smartmontools (smartctl)", "SMART health, temperature and wear for each drive.", find_exe("smartctl")),
+             opt("perccli", "Dell PERCCLI", "RAID volumes, drive states and battery on Dell PERC / LSI MegaRAID controllers.",
+                 raid_tool, fits=megaraid, why="" if megaraid else "No PERC / MegaRAID controller found",
+                 how="download", note="Downloads PERCCLI 7.2313 from dl.dell.com (Dell's license applies), checks its fingerprint, and installs it to /opt/MegaRAID/perccli."),
+             opt("storcli", "Broadcom StorCLI", "The same for non-Dell Broadcom / LSI MegaRAID cards.",
+                 raid_tool, fits=megaraid, why="" if megaraid else "No MegaRAID controller found", how="manual",
+                 note="Broadcom only offers it behind a license page: download StorCLI for Linux from broadcom.com, then install the .deb (or the .rpm with rpm2cpio). Either tool works; PERCCLI is the one for Dell servers."),
+         ]},
+        {"id": "gpu", "title": "GPU", "pick": "one",
+         "desc": "NVIDIA cards need the driver's nvidia-smi. AMD and Intel GPUs work without anything extra.",
+         "options": [
+             opt("nvidia", "NVIDIA driver (recommended version)", "Installs the driver Ubuntu recommends for the card, which includes nvidia-smi. Needs a restart.",
+                 find_exe("nvidia-smi"), fits=nvidia_gpu, why="" if nvidia_gpu else "No NVIDIA GPU found",
+                 how="apt" if find_exe("ubuntu-drivers") or apt else "manual"),
+         ]},
+        {"id": "bmc", "title": "Fans and power (IPMI)", "pick": "one",
+         "desc": "Fan speeds, power draw and board sensors from the server's management controller (iDRAC, iLO, BMC).",
+         "options": [
+             opt("ipmitool", "ipmitool", "Reads the management controller through the local IPMI interface.",
+                 find_exe("ipmitool"), fits=bmc, why="" if bmc else "No IPMI interface found",
+                 note="After it installs, run the server update command once so the fan and power reader service gets set up."),
+         ]},
+    ]
+    return {"apt": apt, "snap": snap,
+            "helper": os.path.exists("/usr/local/lib/serverperf/serverperf-admin"),
+            "topics": topics}
+
+
 def instance_action(action, name, source="incus", arg=None):
     """Start, stop, restart or snapshot one instance. Runs as the normal user:
     the incus-admin / docker group already allows it, no sudo needed."""
@@ -1401,15 +1532,15 @@ def instance_action(action, name, source="incus", arg=None):
         return {"ok": False, "message": "unknown action %r" % action}
     if not NAME_RE.match(name or ""):
         return {"ok": False, "message": "bad instance name"}
-    if source == "docker":
-        exe = shutil.which("docker")
+    if source in ("docker", "podman"):
+        exe = find_exe(source)
         if not exe or action not in ("start", "stop", "restart", "force-stop", "delete"):
-            return {"ok": False, "message": "docker can't %s from here" % action}
+            return {"ok": False, "message": "%s can't %s from here" % (source, action)}
         cmd = [exe, {"force-stop": "kill", "delete": "rm"}.get(action, action), name]
     else:
-        exe = shutil.which("incus")
+        exe = lxd_cli() if source == "lxd" else find_exe("incus")
         if not exe:
-            return {"ok": False, "message": "incus is not installed"}
+            return {"ok": False, "message": "%s is not installed" % source}
         proj, _, inst = name.rpartition("/")
         pa = ["--project", proj] if proj else []
         if action == "set-limits":
@@ -1432,11 +1563,14 @@ def instance_action(action, name, source="incus", arg=None):
             snap = arg or time.strftime("snap-%Y%m%d-%H%M%S")
             if not NAME_RE.match(snap) or "/" in snap:
                 return {"ok": False, "message": "bad snapshot name"}
-            cmd = [exe, "snapshot", "create", inst, snap] + pa
+            cmd = ([exe, "snapshot", inst, snap] if source == "lxd" else [exe, "snapshot", "create", inst, snap]) + pa
         else:  # delete-snapshot / restore-snapshot
             if not arg or not NAME_RE.match(arg) or "/" in arg:
                 return {"ok": False, "message": "bad snapshot name"}
-            cmd = [exe, "snapshot", "delete" if action == "delete-snapshot" else "restore", inst, arg] + pa
+            if source == "lxd":
+                cmd = ([exe, "restore", inst, arg] if action == "restore-snapshot" else [exe, "delete", "%s/%s" % (inst, arg)]) + pa
+            else:
+                cmd = [exe, "snapshot", "delete" if action == "delete-snapshot" else "restore", inst, arg] + pa
     wait = 600 if action == "restore-snapshot" else 150
     out, err = run_json(cmd, timeout=wait)
     if err and action in ("snapshot", "delete-snapshot", "restore-snapshot") and "unknown command" in err.lower():
@@ -1449,7 +1583,7 @@ def instance_action(action, name, source="incus", arg=None):
         hint = " (try Force stop)" if action in ("stop", "restart") and "timeout" in err.lower() else ""
         return {"ok": False, "message": err + hint}
     done = {"start": "started", "stop": "stopped", "force-stop": "stopped", "restart": "restarted",
-            "snapshot": "snapshot %s taken" % (cmd[4] if len(cmd) > 4 else ""), "delete-snapshot": "snapshot %s deleted" % arg,
+            "snapshot": "snapshot %s taken" % (snap if action == "snapshot" else ""), "delete-snapshot": "snapshot %s deleted" % arg,
             "restore-snapshot": "restored to snapshot %s" % arg, "delete": "deleted",
             "rename": "renamed to %s" % arg}[action]
     return {"ok": True, "message": "%s %s" % (name, done)}
@@ -2159,11 +2293,12 @@ def main():
                     help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
     ap.add_argument("--instance", nargs=2, metavar=("ACTION", "NAME"),
                     help="control a VM or container: %s" % ", ".join(INSTANCE_ACTIONS))
-    ap.add_argument("--source", default="incus", choices=("incus", "docker"), help="with --instance: incus (default) or docker")
+    ap.add_argument("--source", default="incus", choices=("incus", "lxd", "docker", "podman"), help="with --instance: incus (default), lxd, docker or podman")
     ap.add_argument("--arg", help="with --instance: snapshot name")
     ap.add_argument("--ipmi", action="store_true", help="read fans, power and board sensors from the BMC now and print them (run as root)")
     ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
+    ap.add_argument("--tools", action="store_true", help="which tools the app can use, installed or not, as JSON (for the desktop app)")
     ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
     ap.add_argument("--upgradable", action="store_true", help="list packages waiting to be updated as JSON (for the desktop app)")
     ap.add_argument("--incus-options", action="store_true", help="storage pools, profiles and image presets as JSON (for the desktop app)")
@@ -2218,6 +2353,9 @@ def main():
         return
     if args.services:
         print(json.dumps(list_services(), separators=(",", ":")))
+        return
+    if args.tools:
+        print(json.dumps(tools_report(), separators=(",", ":")))
         return
     if args.instance:
         print(json.dumps(instance_action(args.instance[0], args.instance[1], args.source, args.arg), separators=(",", ":")))

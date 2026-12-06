@@ -414,6 +414,7 @@ namespace ServerPerf
             }
 
             string host = Json.Str(d, "host") ?? server;
+            MaybeOfferTools(server);
             hostText.Text = host;
             Title = "ServerPerf - " + host;
             titleHost.Text = host + "  \u25BE";

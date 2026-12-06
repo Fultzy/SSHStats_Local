@@ -138,6 +138,7 @@ UNITEOF
         echo
         echo "A Dell PERC / MegaRAID controller is present, but Dell's perccli tool isn't installed."
         echo "Drive SMART data works without it; for RAID volume, drive state and battery status,"
+        echo "install Dell PERCCLI from the desktop app (server name menu > Server tools), or"
         echo "download PERCCLI for Linux from Dell (search \"PERCCLI\" at dell.com/support), then:"
         echo "  tar xzf PERCCLI_*.tar.gz && sudo dpkg -i \$(find . -name 'perccli_*.deb' | head -1)"
         echo "If the download only has an .rpm: sudo apt-get install -y rpm2cpio cpio && rpm2cpio perccli-*.rpm | (cd / && sudo cpio -idm)"

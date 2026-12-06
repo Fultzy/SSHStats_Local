@@ -16,18 +16,25 @@ can't be used for anything else:
   reboot | shutdown           restart or power off the server (in 1 minute)
   cancel-shutdown             call off a pending reboot or shutdown
   du PATH                     the biggest folders directly under PATH
+  install-tool ID             install one tool the app can use (output streams live):
+                              incus lxd docker podman smartmontools perccli nvidia ipmitool
 """
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
+import urllib.request
 
 UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,199}\.(service|timer|socket|mount|path|target)$")
 # Stopping these from the app would cut off the app itself.
 NO_STOP = {"ssh.service", "sshd.service", "ssh.socket", "systemd-journald.service", "dbus.service"}
-ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "DEBIAN_FRONTEND": "noninteractive"}
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin", "LANG": "C.UTF-8", "DEBIAN_FRONTEND": "noninteractive"}
 
 
 LOG = "/var/log/serverperf-admin.log"
@@ -99,6 +106,169 @@ def size(n):
         if n < 1024 or unit == "TB":
             return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
         n /= 1024.0
+
+
+# ------------------------------------------------------------ install-tool
+# Dell PERCCLI for Linux. Fixed URL and fingerprint (the same ones Gentoo and
+# Nix use), so the helper can only ever fetch and install this one file.
+PERCCLI_URL = "https://dl.dell.com/FOLDER09770976M/1/PERCCLI_7.2313.0_A14_Linux.tar.gz"
+PERCCLI_SHA512 = ("640a31c774f67250a4001e427ed6934d8d9b87be97aa20ab9ecb2e19211e4adb"
+                  "1c09a0266af6f2894fcbe03c2b68b965e9d288c10cab7606c3f4ac766386f0c5")
+TOOLS = ("incus", "lxd", "docker", "podman", "smartmontools", "perccli", "nvidia", "ipmitool")
+
+
+def line(text):
+    say(json.dumps({"line": text}))
+
+
+def apt_install(*pkgs):
+    line("$ apt-get update")
+    stream(["apt-get", "-o", "DPkg::Lock::Timeout=120", "update"])
+    line("$ apt-get install " + " ".join(pkgs))
+    return stream(["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=120",
+                   "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"] + list(pkgs))
+
+
+def apt_has(pkg):
+    code, text = run(["apt-cache", "policy", pkg], timeout=60)
+    m = re.search(r"Candidate:\s*(\S+)", text)
+    return code == 0 and m is not None and m.group(1) != "(none)"
+
+
+def add_to_group(user, group):
+    if not user:
+        return
+    code, text = run(["usermod", "-aG", group, user], timeout=30)
+    line(("Added %s to the %s group (takes effect on the next connection)" % (user, group)) if code == 0
+         else "Could not add %s to %s: %s" % (user, group, text.strip()))
+
+
+def start_health_check():
+    if os.path.exists("/etc/systemd/system/serverperf-health.service"):
+        line("Running the disk check again")
+        run(["systemctl", "start", "serverperf-health.service"], timeout=300)
+
+
+def install_perccli():
+    tmp = tempfile.mkdtemp(prefix="serverperf-perccli-")
+    try:
+        path = os.path.join(tmp, "perccli.tar.gz")
+        line("Downloading " + PERCCLI_URL)
+        req = urllib.request.Request(PERCCLI_URL, headers={"User-Agent": "Mozilla/5.0"})  # Dell refuses unusual agents
+        h = hashlib.sha512()
+        with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
+            while True:
+                chunk = r.read(1 << 16)
+                if not chunk:
+                    break
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != PERCCLI_SHA512:
+            return out(False, "the download from Dell didn't match the expected fingerprint, so it was not installed")
+        line("Fingerprint checked")
+        with tarfile.open(path) as t:
+            for m in t.getmembers():
+                if m.name.startswith("/") or ".." in m.name.split("/") or not (m.isfile() or m.isdir()):
+                    continue
+                t.extract(m, tmp)
+        found = []
+        for root, _, files in os.walk(tmp):
+            found += [os.path.join(root, f) for f in files]
+        deb = next((f for f in found if re.search(r"perccli.*\.deb$", os.path.basename(f))), None)
+        rpm = next((f for f in found if re.search(r"perccli.*\.rpm$", os.path.basename(f))), None)
+        if deb:
+            line("$ dpkg -i " + os.path.basename(deb))
+            code = stream(["dpkg", "-i", deb])
+        elif rpm:
+            if not shutil.which("rpm2cpio", path=ENV["PATH"]) or not shutil.which("cpio", path=ENV["PATH"]):
+                if apt_install("rpm2cpio", "cpio") != 0:
+                    return out(False, "could not install rpm2cpio and cpio, needed to unpack Dell's package")
+            line("Unpacking " + os.path.basename(rpm) + " into /")
+            a = subprocess.Popen(["rpm2cpio", rpm], stdout=subprocess.PIPE, env=ENV)
+            b = subprocess.Popen(["cpio", "-idmu", "--quiet"], stdin=a.stdout, cwd="/", env=ENV,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            a.stdout.close()
+            text = b.communicate()[0]
+            code = b.wait() or a.wait()
+            if text.strip():
+                line(text.strip()[-400:])
+        else:
+            return out(False, "Dell's download had no perccli package in it")
+        exe = next((x for x in ("/opt/MegaRAID/perccli/perccli64", "/opt/MegaRAID/perccli/perccli") if os.access(x, os.X_OK)), None)
+        if code != 0 or not exe:
+            return out(False, "perccli did not install (code %d)" % code)
+        start_health_check()
+        return out(True, "Dell PERCCLI installed at " + exe)
+    except (OSError, ValueError, tarfile.TarError) as e:
+        return out(False, "could not download or unpack PERCCLI: %s" % e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install_tool(tid, user):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    apt = bool(shutil.which("apt-get", path=ENV["PATH"]))
+    if tid == "perccli":
+        return install_perccli()
+    if tid == "lxd":
+        if not shutil.which("snap", path=ENV["PATH"]):
+            return out(False, "LXD installs as a snap, and snapd isn't on this server (sudo apt-get install snapd)")
+        line("$ snap install lxd")
+        code = stream(["snap", "install", "lxd"])
+        if code != 0:
+            return out(False, "snap install lxd failed (code %d)" % code)
+        add_to_group(user, "lxd")
+        _, pools = run(["lxc", "storage", "list", "--format", "csv"], timeout=60)
+        if not pools.strip():
+            line("$ lxd init --minimal")
+            stream(["lxd", "init", "--minimal"])
+        return out(True, "LXD installed. Reconnect the app to see its containers.")
+    if not apt:
+        return out(False, "this server has no apt-get; install it with your distribution's package manager")
+    if tid == "incus":
+        if not apt_has("incus"):
+            return out(False, "incus isn't in this release's packages (Ubuntu 24.04 and Debian 13 have it). "
+                              "For older releases, add the Zabbly repository: https://github.com/zabbly/incus")
+        code = apt_install("incus")
+        if code != 0:
+            return out(False, "apt-get install incus failed (code %d)" % code)
+        add_to_group(user, "incus-admin")
+        _, pools = run(["incus", "storage", "list", "--format", "csv"], timeout=60)
+        if not pools.strip():
+            line("$ incus admin init --minimal")
+            stream(["incus", "admin", "init", "--minimal"])
+        return out(True, "Incus installed. Reconnect the app to see it.")
+    if tid == "docker":
+        code = apt_install("docker.io")
+        if code != 0:
+            return out(False, "apt-get install docker.io failed (code %d)" % code)
+        run(["systemctl", "enable", "--now", "docker"], timeout=120)
+        add_to_group(user, "docker")
+        return out(True, "Docker installed. Reconnect the app to see its containers.")
+    if tid == "podman":
+        code = apt_install("podman")
+        return out(code == 0, "Podman installed" if code == 0 else "apt-get install podman failed (code %d)" % code)
+    if tid == "smartmontools":
+        code = apt_install("smartmontools")
+        if code == 0:
+            start_health_check()
+        return out(code == 0, "smartmontools installed" if code == 0 else "apt-get install smartmontools failed (code %d)" % code)
+    if tid == "ipmitool":
+        code = apt_install("ipmitool")
+        for mod in ("ipmi_devintf", "ipmi_si"):
+            run(["modprobe", mod], timeout=30)
+        return out(code == 0, "ipmitool installed. Run the server update once to start the fan and power reader."
+                   if code == 0 else "apt-get install ipmitool failed (code %d)" % code)
+    if tid == "nvidia":
+        if not shutil.which("ubuntu-drivers", path=ENV["PATH"]):
+            if apt_install("ubuntu-drivers-common") != 0:
+                return out(False, "could not install ubuntu-drivers-common")
+        line("$ ubuntu-drivers install")
+        code = stream(["ubuntu-drivers", "install"])
+        return out(code == 0, "NVIDIA driver installed. Restart the server to load it." if code == 0
+                   else "ubuntu-drivers install failed (code %d)" % code, reboot_required=code == 0)
+    return out(False, "unknown tool")
 
 
 def main(argv):
@@ -185,6 +355,14 @@ def main(argv):
         rows.sort(key=lambda r: -r["bytes"])
         total = next((int(l.split("\t")[0]) for l in text.splitlines() if l.endswith("\t" + path) and l.split("\t")[0].isdigit()), None)
         return out(bool(rows) or code == 0, "%d folders" % len(rows), path=path, total=total, rows=rows[:30])
+
+    if act == "install-tool":
+        if len(args) != 1 or args[0] not in TOOLS:
+            return out(False, "tool must be one of: " + " ".join(TOOLS))
+        user = os.environ.get("SUDO_USER") or ""
+        if user == "root" or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user):
+            user = ""
+        return install_tool(args[0], user)
 
     return out(False, "unknown action %r" % act)
 

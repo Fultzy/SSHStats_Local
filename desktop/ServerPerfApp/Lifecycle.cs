@@ -33,9 +33,9 @@ namespace ServerPerf
                     menu.Items.Add(mi);
                 };
                 item("Force stop", running, running ? "Like pulling the plug: for an instance that won't stop" : "It isn't running", () => RunInstanceAction("force-stop", name, source));
-                if (source == "incus")
+                if (source == "incus" || source == "lxd")
                 {
-                    item("Rename...", !running && !name.Contains("/"), running ? "Stop it first" : null, () => RenameInstance(name));
+                    item("Rename...", !running && !name.Contains("/"), running ? "Stop it first" : null, () => RenameInstance(name, source));
                     item("CPU, memory and disk...", !name.Contains("/"), null, () => EditLimits(i));
                 }
                 menu.Items.Add(new Separator());
@@ -85,13 +85,13 @@ namespace ServerPerf
 
         static readonly Regex NewNameRe = new Regex(@"^[A-Za-z][A-Za-z0-9-]{0,62}$");
 
-        void RenameInstance(string name)
+        void RenameInstance(string name, string source)
         {
             string n = DarkWindow.Input(this, "New name for " + name + " (letters, digits and dashes, starting with a letter):", "ServerPerf - Rename", name, "Rename");
             if (n == null || (n = n.Trim()) == name) return;
             if (!NewNameRe.IsMatch(n)) { Tell("That name won't work: use letters, digits and dashes, starting with a letter.", "Rename"); return; }
             if (Json.Arr(lastSample, "instances").Any(x => Json.Str(x, "name") == n)) { Tell(n + " already exists.", "Rename"); return; }
-            RunInstanceArg("rename", name, "incus", n, "Renaming " + name + " to " + n);
+            RunInstanceArg("rename", name, source, n, "Renaming " + name + " to " + n);
         }
 
         static string GiB(string v)
@@ -177,7 +177,7 @@ namespace ServerPerf
                 dlg.Close();
             };
             dlg.ShowDialog();
-            if (arg != null) RunInstanceArg("set-limits", name, "incus", arg, "Changing " + name);
+            if (arg != null) RunInstanceArg("set-limits", name, Json.Str(i, "source") ?? "incus", arg, "Changing " + name);
         }
     }
 }

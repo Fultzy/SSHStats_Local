@@ -243,6 +243,21 @@ snapshot with its age (tick them, or "Select older than 30 days", then
 Delete selected), and shows the 30 biggest folders under a path, with a click
 to look inside one. All of these ask first.
 
+**Server tools** (same menu) lists everything the app can use, grouped by
+topic, and installs what you pick through the same root helper
+(`serverperf-admin install-tool`). Choices that don't fit the hardware are
+greyed out with the reason. On first connect the app asks once if something
+useful is missing ("Don't ask again" remembers per server).
+
+| Topic | Choices | How it installs |
+|---|---|---|
+| VMs and containers | Incus, LXD, Docker, Podman (any mix) | apt (LXD: snap); adds you to the group and runs a minimal init if nothing is set up |
+| Disk and RAID health | smartmontools; Dell PERCCLI or Broadcom StorCLI when a MegaRAID/PERC card is present | apt; PERCCLI 7.2313 downloaded from dl.dell.com and checked against a fixed SHA-512; StorCLI by hand (Broadcom's license page) |
+| GPU | NVIDIA driver (only with an NVIDIA card) | `ubuntu-drivers install`, then a restart |
+| Fans and power | ipmitool (only with a BMC / iDRAC) | apt; then run the server update once |
+
+The Instances tab shows Incus, LXD, Docker and Podman side by side.
+
 iDRAC security: its password can power the server on and off, so treat it like
 root's. Make a separate iDRAC user with Operator rights for the app. If you
 tick Remember, the password is saved in `%USERPROFILE%\serverperf\idrac.json`,

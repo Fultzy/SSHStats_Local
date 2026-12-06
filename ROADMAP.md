@@ -33,3 +33,6 @@ allows only these actions (a narrow sudoers rule), never blanket sudo.
 - [x] **5. Housekeeping.** Clear the apt cache and old packages, prune old
       snapshots, and find the biggest folders on a disk.
 - [x] **6. Terminal.** One click for an SSH terminal to the server or an instance.
+- [x] **7. Server tools.** Detect missing dependencies (Incus, LXD, Docker, Podman,
+      smartmontools, PERCCLI, NVIDIA driver, ipmitool), offer the choices that fit,
+      and install the picked ones.

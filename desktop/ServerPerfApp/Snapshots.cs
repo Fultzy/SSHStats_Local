@@ -15,12 +15,12 @@ namespace ServerPerf
     {
         readonly Dictionary<string, Window> snapWindows = new Dictionary<string, Window>();
 
-        async Task<Dictionary<string, object>> InstanceCall(string srv, string action, string name, string arg)
+        async Task<Dictionary<string, object>> InstanceCall(string srv, string action, string name, string arg, string source = "incus")
         {
             try
             {
-                return Json.Parse(await Ssh.RunJson(srv, string.Format("{0} {1} --instance {2} {3} --source incus{4}",
-                    Config.Python, Config.RemoteScript, action, name, arg == null ? "" : " --arg " + arg)));
+                return Json.Parse(await Ssh.RunJson(srv, string.Format("{0} {1} --instance {2} {3} --source {5}{4}",
+                    Config.Python, Config.RemoteScript, action, name, arg == null ? "" : " --arg " + arg, source == "lxd" ? "lxd" : "incus")));
             }
             catch (Exception e)
             {
@@ -39,7 +39,7 @@ namespace ServerPerf
             return m;
         }
 
-        void ShowSnapshots(string name)
+        void ShowSnapshots(string name, string source = "incus")
         {
             if (!SafeName.IsMatch(name ?? "")) return;
             Window existing;
@@ -76,7 +76,7 @@ namespace ServerPerf
             {
                 busy = true;
                 draw();
-                var r = await InstanceCall(srv, action, name, snap);
+                var r = await InstanceCall(srv, action, name, snap, source);
                 busy = false;
                 bool ok = IsOk(r);
                 say(SnapMessage(r), ok ? Theme.Green : Theme.Red);

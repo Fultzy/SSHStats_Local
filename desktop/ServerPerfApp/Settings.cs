@@ -19,6 +19,7 @@ namespace ServerPerf
         public string RdpSize = "full";   // full, fit, 1920x1080, 2560x1440
         public List<string> HiddenDisks = new List<string>();
         public List<string> HiddenSensors = new List<string>();
+        public List<string> ToolsNoAsk = new List<string>();   // servers where "Don't ask again" was picked for missing tools
 
         static string File_ { get { return Path.Combine(Config.Dir, "app-settings.json"); } }
 
@@ -33,6 +34,7 @@ namespace ServerPerf
                     {
                         if (s.HiddenDisks == null) s.HiddenDisks = new List<string>();
                         if (s.HiddenSensors == null) s.HiddenSensors = new List<string>();
+                        if (s.ToolsNoAsk == null) s.ToolsNoAsk = new List<string>();
                         if (s.Interval < 1 || s.Interval > 60) s.Interval = 2;
                         return s;
                     }
