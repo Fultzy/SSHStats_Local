@@ -19,6 +19,7 @@ namespace ServerPerf
         public string RdpSize = "full";   // full, fit, 1920x1080, 2560x1440
         public List<string> HiddenDisks = new List<string>();
         public List<string> HiddenSensors = new List<string>();
+        public string DownloadDir = "";                        // last folder picked for downloads from the Files tab
         public List<string> ToolsNoAsk = new List<string>();   // servers where "Don't ask again" was picked for missing tools
 
         static string File_ { get { return Path.Combine(Config.Dir, "app-settings.json"); } }

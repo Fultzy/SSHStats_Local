@@ -31,7 +31,7 @@ namespace ServerPerf
         readonly Ellipse statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 1, 8, 0), Fill = Theme.Dim };
         readonly TextBlock statusText = Text("", 13, Theme.Dim);
         readonly WrapPanel alertPanel = new WrapPanel { Margin = new Thickness(14, 0, 14, 4) };
-        Button navLive, navHistory, navInst, navBackups, navSettings;
+        Button navLive, navHistory, navInst, navBackups, navFiles, navSettings;
 
         // pages
         readonly FlowPanel tiles = new FlowPanel { MinColumn = 250, MaxColumns = 4 };
@@ -214,8 +214,9 @@ namespace ServerPerf
             navHistory = new Button { Content = "History", Margin = new Thickness(0, 0, 2, 0) };
             navInst = new Button { Content = "Instances", Margin = new Thickness(0, 0, 2, 0) };
             navBackups = new Button { Content = "Backups", Margin = new Thickness(0, 0, 2, 0) };
+            navFiles = new Button { Content = "Files", Margin = new Thickness(0, 0, 2, 0) };
             navSettings = new Button { Content = "Settings" };
-            foreach (var nb in new[] { navLive, navHistory, navInst, navBackups, navSettings })
+            foreach (var nb in new[] { navLive, navHistory, navInst, navBackups, navFiles, navSettings })
             {
                 nb.Padding = new Thickness(16, 4, 16, 5);
                 nb.FontSize = 13;
@@ -228,10 +229,12 @@ namespace ServerPerf
             navInst.Click += (s, e) => ShowPage(2);
             navSettings.Click += (s, e) => ShowPage(3);
             navBackups.Click += (s, e) => ShowPage(4);
+            navFiles.Click += (s, e) => ShowPage(5);
             nav.Children.Add(navLive);
             nav.Children.Add(navHistory);
             nav.Children.Add(navInst);
             nav.Children.Add(navBackups);
+            nav.Children.Add(navFiles);
             nav.Children.Add(navSettings);
             MakeDraggable(header);
             var who = new StackPanel();
@@ -279,6 +282,7 @@ namespace ServerPerf
             pages.Children.Add(BuildInstancesPage());
             pages.Children.Add(BuildSettingsPage());
             pages.Children.Add(BuildBackupsPage());
+            pages.Children.Add(BuildFilesPage());
             root.Children.Add(pages);
             return WrapInChrome(root, nav);
         }
@@ -297,6 +301,9 @@ namespace ServerPerf
             backupsPage.Visibility = page == 4 ? Visibility.Visible : Visibility.Collapsed;
             navBackups.Tag = page == 4 ? "on" : null;
             if (page == 4 && (DateTime.Now - backupsAt).TotalSeconds > 30) LoadBackups();
+            filesPage.Visibility = page == 5 ? Visibility.Visible : Visibility.Collapsed;
+            navFiles.Tag = page == 5 ? "on" : null;
+            if (page == 5) ShowFiles();
             if (page == 1 && !historyLoaded) LoadHistory(historySpan);
             if (page == 2)
             {
