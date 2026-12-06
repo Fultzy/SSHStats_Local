@@ -34,6 +34,7 @@ namespace ServerPerf
         public double[] Times;                // unix seconds per point, for labels and hover
         public Func<double, string> Format = v => v.ToString("0.#", CultureInfo.InvariantCulture);
         public string TimeFormat = "HH:mm";
+        public double LiveStep;               // live charts: seconds per slot, the newest at the right (for the hover time)
 
         const double AxisLeft = 52, AxisBottom = 18;
         double hoverX = double.NaN;
@@ -43,11 +44,31 @@ namespace ServerPerf
             Height = height;
             SnapsToDevicePixels = true;
             MouseMove += (s, e) => { hoverX = e.GetPosition(this).X; InvalidateVisual(); };
+            MouseEnter += (s, e) => { hoverX = e.GetPosition(this).X; InvalidateVisual(); };
             MouseLeave += (s, e) => { hoverX = double.NaN; InvalidateVisual(); };
+            // Live charts are rebuilt with each reading: a new one under a still mouse picks up the hover at once.
+            Loaded += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!IsVisible || Mouse.LeftButton == MouseButtonState.Pressed) return;
+                var p = Mouse.GetPosition(this);
+                if (p.X >= 0 && p.Y >= 0 && p.X <= ActualWidth && p.Y <= ActualHeight && IsUnderMouse())
+                {
+                    hoverX = p.X;
+                    InvalidateVisual();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
             Background = Brushes.Transparent;
         }
 
         public Brush Background { get; set; }
+
+        bool IsUnderMouse()
+        {
+            var w = Window.GetWindow(this);
+            if (w == null || !w.IsActive && !w.IsMouseOver) return false;
+            var hit = InputHitTest(Mouse.GetPosition(this)) as DependencyObject;
+            return hit == this;
+        }
 
         public void Set(params Series[] series)
         {
@@ -126,6 +147,8 @@ namespace ServerPerf
                 DrawSeries(dc, Series[si], r, n, step, lo, hi, si == 0);
 
             // Hover: a vertical line and the values under the mouse.
+            List<FormattedText> tip = null;
+            double tipX = 0;
             if (!double.IsNaN(hoverX) && hoverX >= r.Left && hoverX <= r.Right)
             {
                 int idx = (int)Math.Round((hoverX - r.Left) / step);
@@ -134,27 +157,36 @@ namespace ServerPerf
                 dc.DrawLine(cross, new Point(x, r.Top), new Point(x, r.Bottom));
                 var parts = new List<Tuple<string, Color>>();
                 if (Times != null && idx < Times.Length)
-                    parts.Add(Tuple.Create(Fmt.Local(Times[idx]).ToString(TimeFormat.Length > 5 ? "ddd HH:mm" : "HH:mm"), Colors.Gray));
+                    parts.Add(Tuple.Create(Fmt.Local(Times[idx]).ToString(TimeFormat.Length > 5 ? "ddd HH:mm" : TimeFormat == "HH:mm:ss" ? "HH:mm:ss" : "HH:mm"), Colors.Gray));
+                else if (Times == null && LiveStep > 0)
+                    parts.Add(Tuple.Create(DateTime.Now.AddSeconds(-(n - 1 - idx) * LiveStep).ToString("HH:mm:ss"), Colors.Gray));
                 foreach (var s in Series)
                 {
                     int vi = idx - (n - s.Values.Length);
                     if (vi < 0 || vi >= s.Values.Length || double.IsNaN(s.Values[vi])) continue;
                     var p = Pt(s, vi, r, n, step, lo, hi);
                     dc.DrawEllipse(Theme.B(s.Color), null, p, 3, 3);
-                    parts.Add(Tuple.Create((Series.Count > 1 ? s.Name + " " : "") + Format(s.Values[vi]), s.Color));
+                    parts.Add(Tuple.Create((Series.Count > 1 || LiveStep > 0 ? s.Name + "  " : "") + Format(s.Values[vi]), s.Color));
                 }
-                if (parts.Count > 0)
+                if (parts.Count > 1 || (parts.Count == 1 && Series.Count > 0 && parts[0].Item2 != Colors.Gray))
                 {
-                    var texts = parts.Select(t => Text(t.Item1, Theme.B(t.Item2 == Colors.Gray ? Color.FromRgb(0xb0, 0xb6, 0xbe) : t.Item2), dpi, 12)).ToList();
-                    double bw = texts.Max(t => t.Width) + 16, bh = texts.Sum(t => t.Height) + 10;
-                    double bx = x + 10 + bw > r.Right ? x - 10 - bw : x + 10;
-                    var box = new Rect(bx, r.Top + 4, bw, bh);
-                    dc.DrawRoundedRectangle(Theme.Tooltip, new Pen(Theme.GridLine, 1), box, 4, 4);
-                    double ty = box.Top + 5;
-                    foreach (var t in texts) { dc.DrawText(t, new Point(box.Left + 8, ty)); ty += t.Height; }
+                    tip = parts.Select(t => Text(t.Item1, Theme.B(t.Item2 == Colors.Gray ? Color.FromRgb(0xb0, 0xb6, 0xbe) : t.Item2), dpi, 12)).ToList();
+                    tipX = x;
                 }
             }
             dc.Pop();
+
+            // The value box is drawn outside the plot's clip, so short charts can show it whole.
+            if (tip != null)
+            {
+                double bw = tip.Max(t => t.Width) + 16, bh = tip.Sum(t => t.Height) + 10;
+                double bx = tipX + 10 + bw > r.Right ? tipX - 10 - bw : tipX + 10;
+                if (bx < 0) bx = Math.Min(r.Right - bw, tipX + 10);
+                var box = new Rect(bx, r.Top + 4, bw, bh);
+                dc.DrawRoundedRectangle(Theme.Tooltip, new Pen(Theme.GridLine, 1), box, 4, 4);
+                double ty = box.Top + 5;
+                foreach (var t in tip) { dc.DrawText(t, new Point(box.Left + 8, ty)); ty += t.Height; }
+            }
         }
 
         static Point Pt(Series s, int k, Rect r, int n, double step, double lo, double hi)
