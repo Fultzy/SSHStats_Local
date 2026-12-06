@@ -17,6 +17,16 @@ can't be used for anything else:
   cancel-shutdown             call off a pending reboot or shutdown
   du PATH                     the biggest folders directly under PATH
   backup-run UNIT             start a timer-driven backup job now (only units that look like backups)
+  backup-stop UNIT            stop a backup job that is running
+  backup-timer TIMER on|off   resume or pause a backup job's schedule
+  backup-schedule TIMER WHEN  change when it runs (writes a drop-in):
+                              hourly | every N(2,3,4,6,8,12)h | daily HH:MM | weekdays HH:MM |
+                              weekly DAY HH:MM | monthly DAY-OF-MONTH HH:MM
+  backup-create NAME SRC DEST MIRROR WHEN...
+                              a new rsync job: serverperf-backup-NAME.service + .timer
+  backup-remove NAME          remove a job made with backup-create
+  user-dir PATH               make a folder owned by you (for PC backups over SFTP), under
+                              /mnt /media /srv /data /backup* /storage or your home
   install-tool ID             install one tool the app can use (output streams live):
                               incus lxd docker podman smartmontools perccli nvidia ipmitool
 """
@@ -278,6 +288,90 @@ BACKUP_RE = re.compile(r"backup|restic|borg|rsnapshot|duplicati|duplicity|timesh
                        r"rdiff-backup|snapper|zrepl|pbs|proxmox-backup", re.I)
 
 
+def pwd_uid(user):
+    import pwd
+    return pwd.getpwnam(user).pw_uid
+
+
+def unit_props(unit, props):
+    _, text = run(["systemctl", "show", unit, "-p", ",".join(props), "--no-pager"], timeout=20)
+    return dict(l.partition("=")[::2] for l in text.splitlines())
+
+
+def backup_service(unit):
+    """True when a .service looks like a backup job and is run by a timer."""
+    p = unit_props(unit, ["ExecStart", "Description", "TriggeredBy"])
+    if not p.get("TriggeredBy", "").strip():
+        return False
+    return bool(unit.startswith("serverperf-backup-") or BACKUP_RE.search(unit) or
+                BACKUP_RE.search(p.get("ExecStart", "")) or BACKUP_RE.search(p.get("Description", "")))
+
+
+def backup_timer(timer):
+    """The service a backup timer starts, or None if it isn't a backup timer."""
+    if not UNIT_RE.match(timer) or not timer.endswith(".timer"):
+        return None
+    svc = unit_props(timer, ["Unit"]).get("Unit", "").strip()
+    if not svc or not UNIT_RE.match(svc) or not backup_service(svc):
+        return None
+    return svc
+
+
+DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
+HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def calendar_spec(words):
+    """App schedule words -> a systemd OnCalendar value (None if not understood)."""
+    if not words:
+        return None
+    w = [x.lower() for x in words]
+    hm = HM_RE.match(w[-1]) if w else None
+    t = "%02d:%s:00" % (int(hm.group(1)), hm.group(2)) if hm else None
+    if w == ["hourly"]:
+        return "hourly"
+    if len(w) == 2 and w[0] == "every" and re.match(r"^(2|3|4|6|8|12)h$", w[1]):
+        return "*-*-* 00/%s:00:00" % w[1][:-1]
+    if len(w) == 2 and w[0] == "daily" and t:
+        return "*-*-* " + t
+    if len(w) == 2 and w[0] == "weekdays" and t:
+        return "Mon..Fri *-*-* " + t
+    if len(w) == 3 and w[0] == "weekly" and w[1][:3] in DAYS and t:
+        return "%s *-*-* %s" % (DAYS[w[1][:3]], t)
+    if len(w) == 3 and w[0] == "monthly" and w[1].isdigit() and 1 <= int(w[1]) <= 28 and t:
+        return "*-*-%02d %s" % (int(w[1]), t)
+    return None
+
+
+def checked_spec(words):
+    spec = calendar_spec(words)
+    if not spec:
+        return None, "schedule not understood: " + " ".join(words)
+    code, text = run(["systemd-analyze", "calendar", spec], timeout=20)
+    if code != 0:
+        return None, "systemd rejected the schedule %r: %s" % (spec, text.strip()[-200:])
+    return spec, None
+
+
+JOB_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+PATH_OK = re.compile(r"^/[A-Za-z0-9._@+/-]*$")
+SYSTEM_DIRS = {"/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin", "/sys", "/usr", "/var"}
+
+
+def job_paths_ok(src, dest):
+    for p in (src, dest):
+        if not PATH_OK.match(p) or "/../" in p + "/" or "//" in p:
+            return "paths may only use letters, digits and . _ @ + - /"
+    src, dest = os.path.realpath(src), os.path.realpath(dest)
+    if not os.path.isdir(src):
+        return "the source folder %s doesn't exist" % src
+    if dest in SYSTEM_DIRS or any(dest == d or dest.startswith(d + "/") for d in ("/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib")):
+        return "the destination can't be a system folder"
+    if dest == src or dest.startswith(src.rstrip("/") + "/") or src.startswith(dest.rstrip("/") + "/"):
+        return "source and destination can't be inside each other"
+    return None
+
+
 def main(argv):
     if os.geteuid() != 0:
         return out(False, "serverperf-admin must run as root (through sudo)")
@@ -376,6 +470,98 @@ def main(argv):
             return out(False, "%s is already running" % args[0])
         code, text = run(["systemctl", "start", "--no-block", "--", args[0]], timeout=60)
         return out(code == 0, ("%s started" % args[0]) if code == 0 else text.strip()[-400:])
+
+    if act == "backup-stop":
+        if len(args) != 1 or not UNIT_RE.match(args[0]) or not args[0].endswith(".service") or not backup_service(args[0]):
+            return out(False, "not a backup job")
+        code, text = run(["systemctl", "stop", "--", args[0]], timeout=180)
+        return out(code == 0, ("%s stopped" % args[0]) if code == 0 else text.strip()[-400:])
+
+    if act == "backup-timer":
+        if len(args) != 2 or args[1] not in ("on", "off") or not backup_timer(args[0]):
+            return out(False, "not a backup timer")
+        cmd = ["systemctl", "enable", "--now", "--", args[0]] if args[1] == "on" else ["systemctl", "disable", "--now", "--", args[0]]
+        code, text = run(cmd, timeout=60)
+        return out(code == 0, ("schedule %s for %s" % ("resumed" if args[1] == "on" else "paused", args[0])) if code == 0 else text.strip()[-400:])
+
+    if act == "backup-schedule":
+        if len(args) < 2 or not backup_timer(args[0]):
+            return out(False, "not a backup timer")
+        spec, err = checked_spec(args[1:])
+        if err:
+            return out(False, err)
+        d = "/etc/systemd/system/%s.d" % args[0]
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "serverperf-schedule.conf"), "w") as f:
+            f.write("# Written by the ServerPerf app. Delete this file to go back to the original schedule.\n"
+                    "[Timer]\nOnCalendar=\nOnCalendar=%s\n" % spec)
+        run(["systemctl", "daemon-reload"], timeout=60)
+        code, text = run(["systemctl", "restart", "--", args[0]], timeout=60)
+        return out(code == 0, ("%s now runs: %s" % (args[0], spec)) if code == 0 else text.strip()[-400:], spec=spec)
+
+    if act == "backup-create":
+        if len(args) < 5 or not JOB_RE.match(args[0]) or args[3] not in ("mirror", "keep"):
+            return out(False, "usage: backup-create NAME SRC DEST mirror|keep WHEN...")
+        name, src, dest, mode = args[0], args[1], args[2], args[3]
+        err = job_paths_ok(src, dest)
+        if err:
+            return out(False, err)
+        spec, err = checked_spec(args[4:])
+        if err:
+            return out(False, err)
+        unit = "serverperf-backup-%s" % name
+        if os.path.exists("/etc/systemd/system/%s.service" % unit):
+            return out(False, "a job named %s already exists" % name)
+        rsync = shutil.which("rsync", path=ENV["PATH"])
+        if not rsync:
+            return out(False, "rsync isn't installed (sudo apt-get install rsync)")
+        src, dest = os.path.realpath(src), os.path.realpath(dest)
+        os.makedirs(dest, exist_ok=True)
+        flags = "-aHAX --numeric-ids --info=stats2,progress0" + (" --delete" if mode == "mirror" else "")
+        with open("/etc/systemd/system/%s.service" % unit, "w") as f:
+            f.write("[Unit]\nDescription=Backup %s to %s (ServerPerf)\n\n[Service]\nType=oneshot\nNice=10\nIOSchedulingClass=idle\n"
+                    "ExecStart=%s %s %s/ %s/\n" % (src, dest, rsync, flags, src, dest))
+        with open("/etc/systemd/system/%s.timer" % unit, "w") as f:
+            f.write("[Unit]\nDescription=Schedule for backup %s (ServerPerf)\n\n[Timer]\nOnCalendar=%s\nPersistent=true\n\n"
+                    "[Install]\nWantedBy=timers.target\n" % (name, spec))
+        run(["systemctl", "daemon-reload"], timeout=60)
+        code, text = run(["systemctl", "enable", "--now", unit + ".timer"], timeout=60)
+        return out(code == 0, ("backup job %s created: %s -> %s, %s" % (name, src, dest, spec)) if code == 0 else text.strip()[-400:])
+
+    if act == "user-dir":
+        user = os.environ.get("SUDO_USER") or ""
+        if len(args) != 1 or not PATH_OK.match(args[0]) or "/../" in args[0] + "/" or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user) or user == "root":
+            return out(False, "bad path")
+        path = os.path.normpath(args[0])
+        roots = ("/mnt/", "/media/", "/srv/", "/data/", "/storage/", "/backup", "/home/%s/" % user)
+        if not path.startswith(roots) or path.count("/") < 2:
+            return out(False, "the folder must be under /mnt, /media, /srv, /data, /storage, /backup... or your home")
+        if os.path.exists(path) and not os.path.isdir(path):
+            return out(False, "%s exists and isn't a folder" % path)
+        if os.path.isdir(path) and os.listdir(path) and os.stat(path).st_uid != pwd_uid(user):
+            return out(False, "%s already exists with files in it that aren't yours; pick an empty or new folder" % path)
+        os.makedirs(path, exist_ok=True)
+        uid = pwd_uid(user)
+        os.chown(path, uid, -1)
+        os.chmod(path, 0o700)
+        return out(True, "%s is ready (owned by %s)" % (path, user), path=path)
+
+    if act == "backup-remove":
+        if len(args) != 1 or not JOB_RE.match(args[0]):
+            return out(False, "bad job name")
+        unit = "serverperf-backup-%s" % args[0]
+        if not os.path.exists("/etc/systemd/system/%s.service" % unit):
+            return out(False, "only jobs made in the app can be removed here")
+        run(["systemctl", "disable", "--now", unit + ".timer"], timeout=60)
+        run(["systemctl", "stop", unit + ".service"], timeout=120)
+        for ext in (".service", ".timer"):
+            try:
+                os.remove("/etc/systemd/system/%s%s" % (unit, ext))
+            except OSError:
+                pass
+        shutil.rmtree("/etc/systemd/system/%s.timer.d" % unit, ignore_errors=True)
+        run(["systemctl", "daemon-reload"], timeout=60)
+        return out(True, "backup job %s removed (the backed-up files are left where they are)" % args[0])
 
     if act == "install-tool":
         if len(args) != 1 or args[0] not in TOOLS:

@@ -9,6 +9,12 @@ namespace ServerPerf
         [STAThread]
         static void Main(string[] args)
         {
+            // Task Scheduler runs "ServerPerfApp.exe --pc-backup NAME": back up this PC, no window.
+            if (args.Length >= 2 && args[0].Equals("--pc-backup", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = PcBackup.RunHeadless(args[1]);
+                return;
+            }
             bool created;
             using (var mutex = new Mutex(true, "ServerPerfApp-single-instance", out created))
             {

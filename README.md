@@ -269,6 +269,30 @@ took, next run and whether it failed. Timer jobs have **Run now** (through the
 root helper, which only starts timer-run units that look like backups) and
 **Logs**. Cron jobs show their last start from the journal.
 
+**Backup controls.** Timer jobs: Stop, Pause/Resume schedule, Change schedule
+(saved as a drop-in, `TIMER.d/serverperf-schedule.conf`; delete it to go back).
+**New backup job** asks what to back up:
+
+- *Folders on the server*: an rsync job (`serverperf-backup-NAME.service` +
+  `.timer`, mirror or keep mode) written by the root helper. Remove job deletes
+  only the job, never the copied files.
+- *Folders on this PC*: [restic](https://restic.net) sends them to a folder
+  on the server over SFTP with your SSH key, encrypted and versioned (only
+  changes are sent). The app downloads the latest restic for Windows into
+  `%USERPROFILE%\serverperf\bin` (checked against its SHA256SUMS), makes the
+  server folder through the helper (`user-dir`, owned by you), creates the
+  repository with a random password (kept DPAPI-encrypted; **Show password**
+  to save a copy, you need it to restore if the PC dies), and adds a Windows
+  Task Scheduler task `ServerPerf\PC backup - NAME` that runs
+  `ServerPerfApp.exe --pc-backup NAME` (runs while you're logged in, catches up
+  after sleep). Keep rules: last 3 plus N daily / weekly / monthly; space is
+  freed weekly. **Restore files...** restores any kept version, or one folder
+  of it, to a folder on the PC. Status and log: `pc-backup-NAME.status.json`
+  and `.log` in `%USERPROFILE%\serverperf`.
+
+Automatic snapshots: **Edit** per instance (how often, keep for, also while
+stopped) and **Add automatic snapshots...**.
+
 iDRAC security: its password can power the server on and off, so treat it like
 root's. Make a separate iDRAC user with Operator rights for the app. If you
 tick Remember, the password is saved in `%USERPROFILE%\serverperf\idrac.json`,
