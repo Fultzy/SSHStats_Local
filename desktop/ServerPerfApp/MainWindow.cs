@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -207,6 +208,7 @@ namespace ServerPerf
 
             var header = new DockPanel { Margin = new Thickness(22, 14, 22, 8), Background = Brushes.Transparent };
             var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            PreviewMouseLeftButtonUp += (s, e) => CatchUpRender();
             navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 2, 0) };
             navHistory = new Button { Content = "History", Margin = new Thickness(0, 0, 2, 0) };
             navInst = new Button { Content = "Instances", Margin = new Thickness(0, 0, 2, 0) };
@@ -216,6 +218,7 @@ namespace ServerPerf
                 nb.Padding = new Thickness(16, 4, 16, 5);
                 nb.FontSize = 13;
                 nb.BorderThickness = new Thickness(0);
+                nb.Background = Brushes.Transparent;
                 nb.MinWidth = 92;
             }
             navLive.Click += (s, e) => ShowPage(0);
@@ -420,10 +423,42 @@ namespace ServerPerf
 
             UpdateAlerts(d, host);
             lastSample = d;
+            PushInstances(d);
+            if (HoldRender()) { renderPending = true; return; }
+            RedrawCards(d);
+        }
+
+        // Cards are rebuilt on every reading. Not while a menu is open (it would lose its anchor and jump)
+        // or while a mouse button is down (the button under it would be replaced and the click lost).
+        int menusOpen;
+        bool renderPending;
+
+        bool HoldRender()
+        {
+            return menusOpen > 0 || Mouse.LeftButton == MouseButtonState.Pressed;
+        }
+
+        void RedrawCards(Dictionary<string, object> d)
+        {
+            renderPending = false;
             RenderLive(d);
             foreach (var c in cards.Children.OfType<Border>().Where(b => (b.Tag as string) == "grow").ToList()) MakeGrowable(c);
-            PushInstances(d);
             if (instPage.Visibility == Visibility.Visible) RenderInstances(d);
+        }
+
+        void CatchUpRender()
+        {
+            if (!renderPending || lastSample == null) return;
+            Dispatcher.BeginInvoke(new Action(() => { if (renderPending && !HoldRender() && lastSample != null) RedrawCards(lastSample); }),
+                System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        /// <summary>Track a menu so the cards don't redraw under it.</summary>
+        void TrackMenu(ContextMenu menu)
+        {
+            menusOpen++;
+            bool closed = false;
+            menu.Closed += (s, e) => { if (closed) return; closed = true; menusOpen = Math.Max(0, menusOpen - 1); CatchUpRender(); };
         }
 
         void RenderLive(Dictionary<string, object> d)

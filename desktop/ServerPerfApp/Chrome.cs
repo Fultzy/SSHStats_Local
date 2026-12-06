@@ -72,7 +72,7 @@ namespace ServerPerf
             var term = new Button
             {
                 Content = new TextBlock { Text = ">_", FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold, Foreground = Theme.Title },
-                BorderThickness = new Thickness(0), Padding = new Thickness(8, 3, 8, 4), Margin = new Thickness(2, 0, 0, 0),
+                BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(8, 3, 8, 4), Margin = new Thickness(2, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center, ToolTip = "Open an SSH terminal to the server",
             };
             WindowChrome.SetIsHitTestVisibleInChrome(term, true);

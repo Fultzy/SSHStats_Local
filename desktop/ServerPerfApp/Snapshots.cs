@@ -52,6 +52,7 @@ namespace ServerPerf
             var dock = new DockPanel { Margin = new Thickness(18) };
             var bar = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
             var take = SmallButton("Take snapshot now");
+            take.Tag = "on";
             DockPanel.SetDock(take, Dock.Right);
             bar.Children.Add(take);
             var head = Text(name, 15, Theme.Text, FontWeights.SemiBold);
@@ -122,6 +123,7 @@ namespace ServerPerf
                     Grid.SetColumn(btns, 2);
                     var restore = SmallButton("Restore", "Put " + name + " back to how it was at " + snap);
                     var del = SmallButton("Delete");
+                    del.Tag = "danger";
                     restore.IsEnabled = del.IsEnabled = !busy;
                     btns.Children.Add(restore);
                     btns.Children.Add(del);

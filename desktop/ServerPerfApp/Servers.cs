@@ -34,7 +34,7 @@ namespace ServerPerf
         {
             serverButton = new Button
             {
-                Content = titleHost, BorderThickness = new Thickness(0), Padding = new Thickness(8, 3, 8, 4),
+                Content = titleHost, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(8, 3, 8, 4),
                 Margin = new Thickness(6, 0, 0, 0), ToolTip = "Switch server, services, updates and power", VerticalAlignment = VerticalAlignment.Center,
             };
             System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(serverButton, true);
@@ -87,6 +87,7 @@ namespace ServerPerf
                 };
                 menu.Items.Add(rem);
             }
+            TrackMenu(menu);
             menu.IsOpen = true;
         }
 

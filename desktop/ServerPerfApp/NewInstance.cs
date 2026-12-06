@@ -110,6 +110,7 @@ namespace ServerPerf
             sp.Children.Add(deskBox);
 
             var create = SmallButton("Create");
+            create.Tag = "on";
             create.HorizontalAlignment = HorizontalAlignment.Left;
             create.Margin = new Thickness(0, 16, 0, 0);
             create.IsEnabled = false;
@@ -312,6 +313,7 @@ namespace ServerPerf
             }
             sp.Children.Add(grid);
             var go = SmallButton("Set up desktop");
+            go.Tag = "on";
             go.HorizontalAlignment = HorizontalAlignment.Left;
             go.Margin = new Thickness(0, 14, 0, 0);
             sp.Children.Add(go);
