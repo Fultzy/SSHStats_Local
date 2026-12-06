@@ -64,6 +64,7 @@ namespace ServerPerf
         {
             string r = Json.Str(j, "result");
             double? last = Json.Num(j, "last_start");
+            if (r != "running" && Json.Str(j, "kind") == "timer" && Flag(j, "paused")) return Tuple.Create("Paused", Color.FromRgb(0x8b, 0x93, 0x9e));
             switch (r)
             {
                 case "success": return Tuple.Create(Json.Str(j, "kind") == "snapshots" ? "Last snapshot" : "Succeeded", Theme.Green);
@@ -128,6 +129,12 @@ namespace ServerPerf
             var foot = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
             DockPanel.SetDock(refresh, Dock.Right);
             foot.Children.Add(refresh);
+            var newJob = SmallButton("New backup job...", "Copy a folder to another folder on a schedule (rsync)");
+            newJob.Tag = "on";
+            var known = targets.Select(x => Json.Str(x, "path")).Where(x => x != null).ToList();
+            newJob.Click += (s, e) => NewBackupJob(known);
+            DockPanel.SetDock(newJob, Dock.Right);
+            foot.Children.Add(newJob);
             var tl = Text("Backup tools installed: " + (tools.Count == 0 ? "none found" : string.Join(", ", tools)), 12.5, Theme.Dim);
             tl.VerticalAlignment = VerticalAlignment.Center;
             tl.TextWrapping = TextWrapping.Wrap;
@@ -157,7 +164,7 @@ namespace ServerPerf
                 FlowPanel.SetWide(c, true);
                 backupCards.Children.Add(c);
             }
-            if (snaps.Count > 0)
+            if (snaps.Count > 0 || Json.Arr(lastSample, "instances").Any(x => Json.Str(x, "source") == "incus" || Json.Str(x, "source") == "lxd"))
             {
                 var c = SnapshotTable(snaps);
                 FlowPanel.SetWide(c, true);
@@ -386,6 +393,7 @@ namespace ServerPerf
                 run.IsEnabled = Json.Str(j, "result") != "running";
                 run.Click += (s, e) => RunBackupNow(unit, name);
                 buttons.Children.Add(run);
+                AddBackupControls(buttons, j);
                 var logs = SmallButton("Full log", "Recent journal lines for " + unit);
                 logs.Click += (s, e) => ShowLogs(unit);
                 buttons.Children.Add(logs);
@@ -452,7 +460,7 @@ namespace ServerPerf
                 "Incus / LXD take these by themselves (snapshots.schedule). They live on the same disk as the instance, so they guard against mistakes, not disk failure.");
             var g = new Grid();
             string[] heads = { "Instance", "Schedule", "Keeps", "Count", "Newest", "Next", "State", "" };
-            double[] widths = { 2.2, 2.3, 0.9, 0.8, 1.5, 1.5, 2.2, 1.3 };
+            double[] widths = { 2.1, 2.2, 0.9, 0.7, 1.4, 1.4, 2.0, 2.0 };
             foreach (var w in widths) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w, GridUnitType.Star) });
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             for (int k = 0; k < heads.Length; k++)
@@ -485,9 +493,14 @@ namespace ServerPerf
                 var stText = Text(stateText, 12.5, Theme.B(stateColor));
                 if (Flag(q, "paused")) stText.ToolTip = "The instance is stopped, and Incus only snapshots running instances unless snapshots.schedule.stopped is true";
                 stCell.Children.Add(stText);
-                var btn = SmallButton("Snapshots", "Take, restore or delete snapshots of " + inst);
-                btn.Click += (s, e) => ShowSnapshots(inst, src);
-                btn.HorizontalAlignment = HorizontalAlignment.Left;
+                var btn = new StackPanel { Orientation = Orientation.Horizontal };
+                var sb = SmallButton("Snapshots", "Take, restore or delete snapshots of " + inst);
+                sb.Click += (s, e) => ShowSnapshots(inst, src);
+                btn.Children.Add(sb);
+                var row0 = q;
+                var eb = SmallButton("Edit", "Change how often, how long they're kept, and whether to snapshot while stopped");
+                eb.Click += (s, e) => EditSnapshotSchedule(inst, src, row0);
+                btn.Children.Add(eb);
 
                 string expiry = Json.Str(q, "expiry");
                 UIElement[] cells =
@@ -515,6 +528,14 @@ namespace ServerPerf
                 row++;
             }
             body.Children.Add(g);
+            var add = SmallButton("Add automatic snapshots...", "Give another Incus/LXD instance a snapshot schedule");
+            add.HorizontalAlignment = HorizontalAlignment.Left;
+            add.Margin = new Thickness(0, 10, 0, 0);
+            var have = new HashSet<string>(snaps.Select(x => Json.Str(x, "instance")));
+            add.Click += (s, e) => EditSnapshotSchedule(null, "incus", null,
+                Json.Arr(lastSample, "instances").Where(x => (Json.Str(x, "source") == "incus" || Json.Str(x, "source") == "lxd") && !have.Contains(Json.Str(x, "name")))
+                    .Select(x => Json.Str(x, "name")).ToList());
+            body.Children.Add(add);
             if (snaps.Any(q => Flag(q, "paused")))
             {
                 var n = Text("Stopped instances get no automatic snapshots unless snapshots.schedule.stopped is true.", 12, Theme.Dim);

@@ -1442,7 +1442,7 @@ def desktop_setup(name, desktop):
 # ---------------------------------------------------------------- instance controls
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$")
 INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot", "restore-snapshot",
-                    "delete", "rename", "set-limits")
+                    "delete", "rename", "set-limits", "snap-schedule")
 LIMITS_RE = re.compile(r"^(cpu=\d{1,3})?(,?memory=\d{1,4})?(,?disk=\d{1,6})?$")
 
 
@@ -1608,6 +1608,9 @@ def _timer_jobs():
         targets = [target_info(x) for x in backup_targets(sd.get("Description", ""), cmd, script)]
         jobs.append({
             "schedule_text": "; ".join(calendar_text(c) for c in cal) if cal else "",
+            "paused": td.get("ActiveState") != "active",
+            "app_made": svc.startswith("serverperf-backup-"),
+            "calendar": [c.strip() for c in cal],
             "runs": runs, "output": output, "targets": targets,
             "description": sd.get("Description", ""),
             "id": "timer:" + t, "kind": "timer", "name": sd.get("Description") or svc, "unit": svc, "timer": t,
@@ -1909,6 +1912,9 @@ def calendar_text(spec):
               "quarterly": "Every 3 months", "semiannually": "Every 6 months"}
     if sp.lower() in simple:
         return simple[sp.lower()]
+    ev = re.match(r"^\*-\*-\*\s+0?0/(\d+):0?0(?::00)?$", sp)
+    if ev:
+        return "Every %s hours" % int(ev.group(1))
     m = re.match(r"^(?:([A-Za-z,.]+)\s+)?(\*|\d{4})-(\*|\d{1,2})-(\*|\d{1,2})\s+(\*|[\d,]+):(\*|\d{1,2}|\*/\d+|\d+/\d+)(?::\d{1,2})?$", sp)
     if not m:
         return sp
@@ -2131,6 +2137,8 @@ def instance_action(action, name, source="incus", arg=None):
         pa = ["--project", proj] if proj else []
         if action == "set-limits":
             return set_limits(exe, inst, pa, name, arg)
+        if action == "snap-schedule":
+            return set_snap_schedule(exe, inst, pa, name, arg)
         if action == "start":
             cmd = [exe, "start", inst] + pa
         elif action == "delete":
@@ -2173,6 +2181,51 @@ def instance_action(action, name, source="incus", arg=None):
             "restore-snapshot": "restored to snapshot %s" % arg, "delete": "deleted",
             "rename": "renamed to %s" % arg}[action]
     return {"ok": True, "message": "%s %s" % (name, done)}
+
+
+SNAP_DAYS = {"mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6, "sun": 0}
+
+
+def set_snap_schedule(exe, inst, pa, name, arg):
+    """arg: schedule=off|hourly|every-6h|daily-03:00|weekly-sun-03:00,keep=7d|never,stopped=0|1"""
+    opts = dict(p.split("=", 1) for p in (arg or "").split(",") if "=" in p)
+    sch = opts.get("schedule", "")
+    m_daily = re.match(r"^daily-([01]?\d|2[0-3]):([0-5]\d)$", sch)
+    m_week = re.match(r"^weekly-(mon|tue|wed|thu|fri|sat|sun)-([01]?\d|2[0-3]):([0-5]\d)$", sch)
+    m_every = re.match(r"^every-(2|3|4|6|8|12)h$", sch)
+    if sch == "off":
+        cron = ""
+    elif sch == "hourly":
+        cron = "0 * * * *"
+    elif m_every:
+        cron = "0 */%s * * *" % m_every.group(1)
+    elif m_daily:
+        cron = "%d %d * * *" % (int(m_daily.group(2)), int(m_daily.group(1)))
+    elif m_week:
+        cron = "%d %d * * %d" % (int(m_week.group(3)), int(m_week.group(2)), SNAP_DAYS[m_week.group(1)])
+    else:
+        return {"ok": False, "message": "schedule not understood"}
+    keep = opts.get("keep", "never")
+    if keep != "never" and not re.match(r"^(1|2|3|7|14|30|60|90|365)d$", keep):
+        return {"ok": False, "message": "keep not understood"}
+    stopped = opts.get("stopped", "0") == "1"
+    steps = []
+    if cron:
+        steps.append([exe, "config", "set", inst, "snapshots.schedule=" + cron] + pa)
+        steps.append([exe, "config", "set", inst, "snapshots.schedule.stopped=" + ("true" if stopped else "false")] + pa)
+        steps.append(([exe, "config", "set", inst, "snapshots.expiry=" + keep] if keep != "never"
+                      else [exe, "config", "unset", inst, "snapshots.expiry"]) + pa)
+    else:
+        for k in ("snapshots.schedule", "snapshots.schedule.stopped", "snapshots.expiry"):
+            steps.append([exe, "config", "unset", inst, k] + pa)
+    for cmd in steps:
+        out, err = run_json(cmd, timeout=60)
+        if err and "unset" not in cmd and "not found" not in err.lower():
+            return {"ok": False, "message": err}
+    if not cron:
+        return {"ok": True, "message": "%s: automatic snapshots turned off" % name}
+    return {"ok": True, "message": "%s: automatic snapshots %s, kept %s%s" % (name, cron_text(cron), keep if keep != "never" else "forever",
+                                                                    ", also while stopped" if stopped else "")}
 
 
 def set_limits(exe, inst, pa, name, arg):
