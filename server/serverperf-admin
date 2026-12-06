@@ -25,6 +25,8 @@ can't be used for anything else:
   backup-create NAME SRC DEST MIRROR WHEN...
                               a new rsync job: serverperf-backup-NAME.service + .timer
   backup-remove NAME          remove a job made with backup-create
+  user-dir PATH               make a folder owned by you (for PC backups over SFTP), under
+                              /mnt /media /srv /data /backup* /storage or your home
   install-tool ID             install one tool the app can use (output streams live):
                               incus lxd docker podman smartmontools perccli nvidia ipmitool
 """
@@ -286,6 +288,11 @@ BACKUP_RE = re.compile(r"backup|restic|borg|rsnapshot|duplicati|duplicity|timesh
                        r"rdiff-backup|snapper|zrepl|pbs|proxmox-backup", re.I)
 
 
+def pwd_uid(user):
+    import pwd
+    return pwd.getpwnam(user).pw_uid
+
+
 def unit_props(unit, props):
     _, text = run(["systemctl", "show", unit, "-p", ",".join(props), "--no-pager"], timeout=20)
     return dict(l.partition("=")[::2] for l in text.splitlines())
@@ -520,6 +527,24 @@ def main(argv):
         run(["systemctl", "daemon-reload"], timeout=60)
         code, text = run(["systemctl", "enable", "--now", unit + ".timer"], timeout=60)
         return out(code == 0, ("backup job %s created: %s -> %s, %s" % (name, src, dest, spec)) if code == 0 else text.strip()[-400:])
+
+    if act == "user-dir":
+        user = os.environ.get("SUDO_USER") or ""
+        if len(args) != 1 or not PATH_OK.match(args[0]) or "/../" in args[0] + "/" or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user) or user == "root":
+            return out(False, "bad path")
+        path = os.path.normpath(args[0])
+        roots = ("/mnt/", "/media/", "/srv/", "/data/", "/storage/", "/backup", "/home/%s/" % user)
+        if not path.startswith(roots) or path.count("/") < 2:
+            return out(False, "the folder must be under /mnt, /media, /srv, /data, /storage, /backup... or your home")
+        if os.path.exists(path) and not os.path.isdir(path):
+            return out(False, "%s exists and isn't a folder" % path)
+        if os.path.isdir(path) and os.listdir(path) and os.stat(path).st_uid != pwd_uid(user):
+            return out(False, "%s already exists with files in it that aren't yours; pick an empty or new folder" % path)
+        os.makedirs(path, exist_ok=True)
+        uid = pwd_uid(user)
+        os.chown(path, uid, -1)
+        os.chmod(path, 0o700)
+        return out(True, "%s is ready (owned by %s)" % (path, user), path=path)
 
     if act == "backup-remove":
         if len(args) != 1 or not JOB_RE.match(args[0]):

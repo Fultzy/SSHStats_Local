@@ -18,6 +18,7 @@ namespace ServerPerf
         readonly FlowPanel backupCards = new FlowPanel { MinColumn = 420, MaxColumns = 1 };
         DateTime backupsAt = DateTime.MinValue;
         bool backupsLoading;
+        Dictionary<string, object> lastBackups;
 
         UIElement BuildBackupsPage()
         {
@@ -98,6 +99,7 @@ namespace ServerPerf
                 return;
             }
 
+            lastBackups = d;
             var all = Json.Arr(d, "jobs");
             var jobs = all.Where(q => Json.Str(q, "kind") != "snapshots").ToList();
             var snaps = all.Where(q => Json.Str(q, "kind") == "snapshots").ToList();
@@ -129,7 +131,7 @@ namespace ServerPerf
             var foot = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
             DockPanel.SetDock(refresh, Dock.Right);
             foot.Children.Add(refresh);
-            var newJob = SmallButton("New backup job...", "Copy a folder to another folder on a schedule (rsync)");
+            var newJob = SmallButton("New backup job...", "Back up folders on the server or on this PC, on a schedule");
             newJob.Tag = "on";
             var known = targets.Select(x => Json.Str(x, "path")).Where(x => x != null).ToList();
             newJob.Click += (s, e) => NewBackupJob(known);
@@ -163,6 +165,11 @@ namespace ServerPerf
                 var c = BackupCard(job);
                 FlowPanel.SetWide(c, true);
                 backupCards.Children.Add(c);
+            }
+            foreach (var pc in PcBackupCards())
+            {
+                FlowPanel.SetWide(pc, true);
+                backupCards.Children.Add(pc);
             }
             if (snaps.Count > 0 || Json.Arr(lastSample, "instances").Any(x => Json.Str(x, "source") == "incus" || Json.Str(x, "source") == "lxd"))
             {

@@ -256,6 +256,12 @@ namespace ServerPerf
         /// <summary>New rsync backup job, run by a systemd timer that the helper writes.</summary>
         void NewBackupJob(List<string> knownTargets)
         {
+            int what = DarkWindow.Ask(this, "What do you want to back up?\n\n"
+                + "Folders on the server: copied to another folder on the server (rsync), run by the server.\n\n"
+                + "Folders on this PC (" + Environment.MachineName + "): sent to the server over your SSH key, encrypted and versioned (restic), run by Windows.",
+                "ServerPerf - New backup job", "Folders on this PC", "Folders on the server", "Cancel");
+            if (what == 0) { EditPcBackup(null); return; }
+            if (what != 1) return;
             var name = new TextBox { Text = "", Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
             var src = new TextBox { Text = "/srv", HorizontalAlignment = HorizontalAlignment.Stretch };
             string baseDest = knownTargets.FirstOrDefault() ?? "/mnt/backups";
