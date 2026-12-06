@@ -116,7 +116,7 @@ namespace ServerPerf
             var sum = TitledCard("Backups", head, headColor, out body,
                 jobs.Count + " backup job" + (jobs.Count == 1 ? "" : "s") + "  ·  " + snaps.Count + " snapshot schedule" + (snaps.Count == 1 ? "" : "s")
                 + "  ·  checked " + DateTime.Now.ToString("HH:mm"));
-            body.Children.Add(Stats(
+            body.Children.Add(BigStats(
                 S("Last backup", newest == null ? "never" : Ago(newest.Value)),
                 S("Next", next == null ? "-" : In(next.Value)),
                 S("Failed (30 days)", jobs.Sum(q => Json.Arr(q, "runs").Count(r => Json.Get(r, "ok") is bool && !(bool)Json.Get(r, "ok"))).ToString(),
@@ -173,6 +173,22 @@ namespace ServerPerf
             }
         }
 
+        /// <summary>The summary row: larger labels and values than the cards' Stats.</summary>
+        static UIElement BigStats(params Tuple<string, string, Brush>[] items)
+        {
+            var g = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Margin = new Thickness(0, 12, 0, 0) };
+            foreach (var it in items)
+            {
+                var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+                sp.Children.Add(Text(it.Item1.ToUpperInvariant(), 13, Theme.Dim, FontWeights.SemiBold));
+                var v = Text(it.Item2, 22, it.Item3 ?? Theme.Text, FontWeights.SemiBold);
+                v.Margin = new Thickness(0, 4, 0, 0);
+                sp.Children.Add(v);
+                g.Children.Add(sp);
+            }
+            return g;
+        }
+
         static string Ago(double unix)
         {
             double sec = Math.Max(0, (DateTime.Now - Fmt.Local(unix)).TotalSeconds);
@@ -193,9 +209,9 @@ namespace ServerPerf
         }
 
         /// <summary>A label / value row for the detail columns.</summary>
-        static void DetailRow(Panel into, string label, string value, Brush brush = null, string tip = null)
+        static TextBlock DetailRow(Panel into, string label, string value, Brush brush = null, string tip = null)
         {
-            if (string.IsNullOrEmpty(value)) return;
+            if (string.IsNullOrEmpty(value)) return null;
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
             var l = Text(label.ToUpperInvariant(), 11, Theme.Dim, FontWeights.SemiBold);
             l.Width = 96;
@@ -207,6 +223,25 @@ namespace ServerPerf
             v.ToolTip = tip ?? value;
             row.Children.Add(v);
             into.Children.Add(row);
+            return v;
+        }
+
+        /// <summary>Some of the folder is root-only: count it with the root helper (du) and fill in the real size.</summary>
+        async void FillRootSize(string path, TextBlock into)
+        {
+            string before = into.Text.Replace(" ...", "");
+            var r = await Admin(server, "du " + path);
+            double? total = Json.Num(r, "total");
+            if (IsOk(r) && total != null)
+            {
+                into.Text = Fmt.Bytes(total);
+                into.ToolTip = "Counted with the ServerPerf helper (as root)";
+            }
+            else
+            {
+                into.Text = before == "counting" ? "unknown (folder is root-only)" : before;
+                into.ToolTip = "Some folders are root-only, and the helper couldn't count them: " + (Json.Str(r, "message") ?? "");
+            }
         }
 
         Border BackupCard(object j)
@@ -245,49 +280,75 @@ namespace ServerPerf
             head.Children.Add(titles);
             body.Children.Add(head);
 
-            // ---- two columns: when / where
+            // ---- two columns. Left: when it runs, its run history, the command.
+            // Right: where it goes, and what it printed last time.
             var cols = new Grid();
             cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
             cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var when = new StackPanel();
-            when.Children.Add(SectionLabel("When"));
+            var whenCol = new StackPanel();
+            whenCol.Children.Add(SectionLabel("When"));
             string words = Json.Str(j, "schedule_text"), raw = Json.Str(j, "schedule");
-            DetailRow(when, "Schedule", string.IsNullOrEmpty(words) ? raw : words, null, raw);
-            DetailRow(when, "Last run", ls == null ? "not seen yet" : Clock(ls.Value));
+            DetailRow(whenCol, "Schedule", string.IsNullOrEmpty(words) ? raw : words, null, raw);
+            DetailRow(whenCol, "Last run", ls == null ? "not seen yet" : Clock(ls.Value));
             double? le = Json.Num(j, "last_end");
-            if (ls != null && le != null && le >= ls) DetailRow(when, "Took", Fmt.Span(le.Value - ls.Value));
+            if (ls != null && le != null && le >= ls) DetailRow(whenCol, "Took", Fmt.Span(le.Value - ls.Value));
             double? nx = Json.Num(j, "next_run");
-            DetailRow(when, "Next run", nx == null ? null : Clock(nx.Value) + "  (" + In(nx.Value) + ")");
+            DetailRow(whenCol, "Next run", nx == null ? null : Clock(nx.Value) + "  (" + In(nx.Value) + ")");
             if (Json.Str(j, "result") == "failed" && Json.Str(j, "exit_code") != null)
-                DetailRow(when, "Exit code", Json.Str(j, "exit_code"), Theme.B(Theme.Red));
-            if (kind == "cron") DetailRow(when, "Defined in", Json.Str(j, "source"));
-            Grid.SetColumn(when, 0);
-            cols.Children.Add(when);
+                DetailRow(whenCol, "Exit code", Json.Str(j, "exit_code"), Theme.B(Theme.Red));
+            if (kind == "cron") DetailRow(whenCol, "Defined in", Json.Str(j, "source"));
 
-            var where = new StackPanel();
-            where.Children.Add(SectionLabel("Where it goes"));
+            var runs = Json.Arr(j, "runs");
+            whenCol.Children.Add(SectionLabel(kind == "cron" ? "Starts in the last 8 days" : "Runs in the last 30 days", new Thickness(0, 16, 0, 6)));
+            if (runs.Length == 0)
+            {
+                var nr = Text(kind == "cron" ? "No starts found in the journal (reading cron's lines needs the adm group)." : "No runs in the journal yet.", 12.5, Theme.Dim);
+                nr.TextWrapping = TextWrapping.Wrap;
+                whenCol.Children.Add(nr);
+            }
+            else whenCol.Children.Add(RunStrip(runs, kind == "cron"));
+
+            string cmd = Json.Str(j, "command");
+            if (!string.IsNullOrEmpty(cmd))
+            {
+                whenCol.Children.Add(SectionLabel("Command", new Thickness(0, 16, 0, 4)));
+                whenCol.Children.Add(new TextBlock
+                {
+                    Text = cmd, FontFamily = new FontFamily("Consolas"), FontSize = 13, Foreground = Theme.Title, ToolTip = cmd,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+            }
+            Grid.SetColumn(whenCol, 0);
+            cols.Children.Add(whenCol);
+
+            var whereCol = new StackPanel();
+            whereCol.Children.Add(SectionLabel("Where it goes"));
             var tg = Json.Arr(j, "targets");
             if (tg.Length == 0)
             {
                 var nt2 = Text("No destination folder found in its description, command or script.", 12.5, Theme.Dim);
                 nt2.TextWrapping = TextWrapping.Wrap;
-                where.Children.Add(nt2);
+                whereCol.Children.Add(nt2);
             }
             foreach (var t in tg)
             {
+                string path = Json.Str(t, "path");
                 double? size = Json.Num(t, "size"), free = Json.Num(t, "disk_free"), total = Json.Num(t, "disk_total");
-                DetailRow(where, "Folder", Json.Str(t, "path"));
-                DetailRow(where, "Size", size == null ? "too big to count quickly" : Fmt.Bytes(size) + (Flag(t, "size_partial") ? " (at least; some folders not readable)" : ""));
+                bool partial = Flag(t, "size_partial") || (Json.Get(t, "readable") is bool && !(bool)Json.Get(t, "readable"));
+                DetailRow(whereCol, "Folder", path);
+                var sizeText = DetailRow(whereCol, "Size", size == null && !partial ? "too big to count quickly"
+                    : partial ? (size > 0 ? "at least " + Fmt.Bytes(size) : "counting") + " ..." : Fmt.Bytes(size));
+                if (partial && sizeText != null) FillRootSize(path, sizeText);
                 if (Json.Num(t, "copies") != null)
-                    DetailRow(where, "Copies", Fmt.Num(Json.Num(t, "copies"), "0") + "  ·  newest " + Json.Str(Json.Get(t, "newest"), "name")
+                    DetailRow(whereCol, "Copies", Fmt.Num(Json.Num(t, "copies"), "0") + "  ·  newest " + Json.Str(Json.Get(t, "newest"), "name")
                         + "  ·  oldest " + Json.Str(Json.Get(t, "oldest"), "name"));
                 else if (Json.Num(t, "modified") != null)
-                    DetailRow(where, "Changed", Clock(Json.Num(t, "modified").Value));
+                    DetailRow(whereCol, "Changed", Clock(Json.Num(t, "modified").Value));
                 if (total > 0)
                 {
                     double usedPct = (total.Value - (free ?? 0)) / total.Value * 100;
-                    var drow = new DockPanel { Margin = new Thickness(0, 4, 0, 6) };
+                    var drow = new DockPanel { Margin = new Thickness(0, 4, 0, 8) };
                     var dl = Text("DISK", 11, Theme.Dim, FontWeights.SemiBold);
                     dl.Width = 96;
                     DockPanel.SetDock(dl, Dock.Left);
@@ -297,45 +358,27 @@ namespace ServerPerf
                     DockPanel.SetDock(dv, Dock.Right);
                     drow.Children.Add(dv);
                     drow.Children.Add(MakeBar(usedPct, 7));
-                    where.Children.Add(drow);
+                    whereCol.Children.Add(drow);
                 }
             }
-            Grid.SetColumn(where, 2);
-            cols.Children.Add(where);
-            body.Children.Add(cols);
 
-            // ---- run history strip
-            var runs = Json.Arr(j, "runs");
-            body.Children.Add(SectionLabel(kind == "cron" ? "Starts in the last 8 days" : "Runs in the last 30 days", new Thickness(0, 14, 0, 6)));
-            if (runs.Length == 0)
-                body.Children.Add(Text(kind == "cron" ? "No starts found in the journal (it needs the adm group to read cron's lines)." : "No runs in the journal yet.", 12.5, Theme.Dim));
-            else body.Children.Add(RunStrip(runs, kind == "cron"));
-
-            // ---- command and last output
-            string cmd = Json.Str(j, "command");
-            if (!string.IsNullOrEmpty(cmd))
-            {
-                body.Children.Add(SectionLabel("Command", new Thickness(0, 12, 0, 4)));
-                body.Children.Add(new TextBlock
-                {
-                    Text = cmd, FontFamily = new FontFamily("Consolas"), FontSize = 12.5, Foreground = Theme.Title, ToolTip = cmd,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                });
-            }
             var output = Json.Arr(j, "output").Select(x => x as string).Where(x => x != null).ToList();
-            TextBox outBox = null;
-            if (output.Count > 0)
-            {
-                outBox = new TextBox
+            whereCol.Children.Add(SectionLabel("Last run's output", new Thickness(0, 16, 0, 6)));
+            if (output.Count == 0)
+                whereCol.Children.Add(Text(kind == "timer" ? "It printed nothing last time." : "Cron output isn't kept in the journal.", 12.5, Theme.Dim));
+            else
+                whereCol.Children.Add(new TextBox
                 {
                     Text = string.Join(Environment.NewLine, output), IsReadOnly = true, FontFamily = new FontFamily("Consolas"), FontSize = 12,
-                    TextWrapping = TextWrapping.NoWrap, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 200,
+                    TextWrapping = TextWrapping.NoWrap, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 190,
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Theme.ChartBack, Foreground = Theme.Text,
-                    BorderBrush = Theme.CardEdge, Padding = new Thickness(8), Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed,
-                };
-            }
+                    BorderBrush = Theme.CardEdge, Padding = new Thickness(8),
+                });
+            Grid.SetColumn(whereCol, 2);
+            cols.Children.Add(whereCol);
+            body.Children.Add(cols);
 
-            var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+            var buttons = new WrapPanel { Margin = new Thickness(0, 14, 0, 0) };
             if (kind == "timer" && !string.IsNullOrEmpty(unit))
             {
                 var run = SmallButton("Run now", "Start " + unit + " now, outside its schedule");
@@ -347,13 +390,6 @@ namespace ServerPerf
                 logs.Click += (s, e) => ShowLogs(unit);
                 buttons.Children.Add(logs);
             }
-            if (outBox != null)
-            {
-                var show = SmallButton("Last run's output (" + output.Count + " lines)", "What the job printed the last time it ran");
-                var box = outBox;
-                show.Click += (s, e) => box.Visibility = box.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                buttons.Children.Add(show);
-            }
             if (kind == "cron")
             {
                 var t = Text("Cron jobs run on their own schedule; open a terminal (>_) to run one by hand.", 12, Theme.Dim);
@@ -361,7 +397,6 @@ namespace ServerPerf
                 buttons.Children.Add(t);
             }
             body.Children.Add(buttons);
-            if (outBox != null) body.Children.Add(outBox);
             return Card(body, new Thickness(20, 16, 20, 16));
         }
 
@@ -417,7 +452,7 @@ namespace ServerPerf
                 "Incus / LXD take these by themselves (snapshots.schedule). They live on the same disk as the instance, so they guard against mistakes, not disk failure.");
             var g = new Grid();
             string[] heads = { "Instance", "Schedule", "Keeps", "Count", "Newest", "Next", "State", "" };
-            double[] widths = { 2.2, 2.4, 1, 0.8, 1.6, 1.6, 2.2, 1.2 };
+            double[] widths = { 2.2, 2.3, 0.9, 0.8, 1.5, 1.5, 2.2, 1.3 };
             foreach (var w in widths) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w, GridUnitType.Star) });
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             for (int k = 0; k < heads.Length; k++)
@@ -434,7 +469,7 @@ namespace ServerPerf
                 string inst = Json.Str(q, "instance"), src = Json.Str(q, "source") ?? "incus";
                 double? newest = Json.Num(q, "last_start"), nx = Json.Num(q, "next_run");
                 string stateText; Color stateColor;
-                if (Flag(q, "paused")) { stateText = "Paused: instance is stopped"; stateColor = Color.FromRgb(0x8b, 0x93, 0x9e); }
+                if (Flag(q, "paused")) { stateText = "Paused (stopped)"; stateColor = Color.FromRgb(0x8b, 0x93, 0x9e); }
                 else if (Flag(q, "missed")) { stateText = "Missed the last one"; stateColor = Theme.Yellow; }
                 else if (newest == null) { stateText = "None yet"; stateColor = Color.FromRgb(0x8b, 0x93, 0x9e); }
                 else { stateText = "On schedule"; stateColor = Theme.Green; }
@@ -447,7 +482,9 @@ namespace ServerPerf
                 nameCell.Children.Add(nt);
                 var stCell = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 stCell.Children.Add(new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, Fill = Theme.B(stateColor), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
-                stCell.Children.Add(Text(stateText, 12.5, Theme.B(stateColor)));
+                var stText = Text(stateText, 12.5, Theme.B(stateColor));
+                if (Flag(q, "paused")) stText.ToolTip = "The instance is stopped, and Incus only snapshots running instances unless snapshots.schedule.stopped is true";
+                stCell.Children.Add(stText);
                 var btn = SmallButton("Snapshots", "Take, restore or delete snapshots of " + inst);
                 btn.Click += (s, e) => ShowSnapshots(inst, src);
                 btn.HorizontalAlignment = HorizontalAlignment.Left;

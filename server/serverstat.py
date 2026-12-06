@@ -2016,30 +2016,57 @@ def _du(path, timeout=20):
 
 
 def backup_targets(*texts):
-    """Folders a job seems to write to: absolute paths named in its description,
-    command or script that exist as folders. Biggest guesses first."""
-    seen, found = set(), []
-    for text in texts:
+    """Folders a job seems to write to. The first text that names an existing
+    folder wins (callers pass the description first, so "Nightly backup to
+    /mnt/x" decides). Within a text, folders with "backup" in the path come
+    first; otherwise the last path on an rsync/cp/tar line (its destination)."""
+    def folders(text):
+        out = []
         for m in PATH_RE.finditer(text or ""):
             p = m.group(1).rstrip("/.,;:")
             for cand in (p, os.path.dirname(p)):
-                if cand and cand not in seen and os.path.isdir(cand) and cand not in ("/mnt", "/media", "/srv", "/home", "/opt", "/data"):
-                    seen.add(cand)
-                    found.append(cand)
+                if cand and os.path.isdir(cand) and cand not in ("/mnt", "/media", "/srv", "/home", "/opt", "/data"):
+                    if cand not in out:
+                        out.append(cand)
                     break
-    # keep the outermost folders only (a/b and a/b/c -> a/b)
-    found.sort(key=len)
-    keep = []
-    for f in found:
-        if not any(f.startswith(k.rstrip("/") + "/") for k in keep):
-            keep.append(f)
-    return keep[:3]
+        return out
+
+    for text in texts:
+        found = folders(text)
+        if not found and text is texts[0]:
+            named = [m.group(1).rstrip("/.,;:") for m in PATH_RE.finditer(text or "")]
+            if named:
+                return named[:1]                    # named in the description but not visible to us (root-only)
+        if not found:
+            continue
+        named = [f for f in found if re.search(r"backup|bak|snapshot|archive|dump", f, re.I)]
+        if named:
+            named.sort(key=len, reverse=True)       # the most specific one
+            keep = []
+            for f in named:
+                if not any(k.startswith(f.rstrip("/") + "/") for k in keep):
+                    keep.append(f)
+            return keep[:2]
+        dests = []
+        for line in (text or "").splitlines():
+            if re.search(r"\b(rsync|cp|tar|rclone|restic|borg|mv|scp|zfs\s+send)\b", line):
+                fl = folders(line)
+                if fl:
+                    dests.append(fl[-1])
+        if dests:
+            return list(dict.fromkeys(dests))[:2]
+        if text is texts[0]:
+            return found[:1]                        # the description named a folder: trust it
+    return []
 
 
 def target_info(path):
-    info = {"path": path}
+    info = {"path": path, "readable": os.access(path, os.R_OK | os.X_OK)}
+    probe = path
+    while probe and probe != "/" and not os.path.exists(probe):
+        probe = os.path.dirname(probe)
     try:
-        st = os.statvfs(path)
+        st = os.statvfs(probe or "/")
         info["disk_total"] = st.f_blocks * st.f_frsize
         info["disk_free"] = st.f_bavail * st.f_frsize
     except OSError:
