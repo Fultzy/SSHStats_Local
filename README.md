@@ -309,6 +309,13 @@ part of Windows 10 and 11. It uses the same server as the console view
   way to retry one that failed). The setup first waits up to 3 minutes for the
   VM's network, and if it never works it prints the VM's addresses, routes and
   DNS servers so you can see why.
+- **More** on each instance: Force stop, Rename (stopped Incus instances),
+  CPU, memory and disk (disk can only grow; a running VM picks up memory and
+  disk after a restart), and Delete (stopped only; you type the name to confirm,
+  and its snapshots go too).
+- **Remote desktop size** in Settings: full screen at your monitor's
+  resolution (default), a window that fills the screen, or 1920 × 1080 /
+  2560 × 1440. Ctrl+Alt+Break switches full screen on and off in Remote Desktop.
 - All pop-up windows and questions use the same dark title bar and border as
   the main window. These run as your user through
   `serverstat.py --instance ACTION NAME`, which the incus-admin or docker group

@@ -28,6 +28,36 @@ namespace ServerPerf
             }
         }
 
+        /// <summary>Screen size lines for the .rdp file, from the Settings choice and the monitor the app is on.</summary>
+        IEnumerable<string> RdpSizeLines()
+        {
+            string choice = settings != null ? settings.RdpSize ?? "full" : "full";
+            System.Drawing.Rectangle bounds, work;
+            try
+            {
+                var scr = System.Windows.Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+                bounds = scr.Bounds;
+                work = scr.WorkingArea;
+            }
+            catch (Exception)
+            {
+                bounds = work = new System.Drawing.Rectangle(0, 0, 1920, 1080);
+            }
+            int w, h;
+            var m = Regex.Match(choice, @"^(\d{3,5})x(\d{3,5})$");
+            if (m.Success) { w = int.Parse(m.Groups[1].Value); h = int.Parse(m.Groups[2].Value); }
+            else if (choice == "fit") { w = work.Width - 24; h = work.Height - 64; }
+            else { w = bounds.Width; h = bounds.Height; }
+            w = Math.Max(800, w / 4 * 4);   // even sizes keep xrdp happy
+            h = Math.Max(600, h / 2 * 2);
+            yield return "screen mode id:i:" + (choice == "full" ? 2 : 1);
+            yield return "desktopwidth:i:" + w;
+            yield return "desktopheight:i:" + h;
+            yield return "smart sizing:i:1";
+            yield return "dynamic resolution:i:1";
+            if (choice == "fit") yield return "winposstr:s:0,1," + work.Left + "," + work.Top + "," + (work.Left + work.Width) + "," + (work.Top + work.Height);
+        }
+
         static int FreePort()
         {
             var l = new TcpListener(IPAddress.Loopback, 0);
@@ -81,9 +111,8 @@ namespace ServerPerf
             var sb = new StringBuilder();
             sb.AppendLine("full address:s:127.0.0.1:" + port);
             if (!string.IsNullOrEmpty(user)) sb.AppendLine("username:s:" + user);
-            sb.AppendLine("screen mode id:i:1");
-            sb.AppendLine("smart sizing:i:1");
-            sb.AppendLine("dynamic resolution:i:1");
+            foreach (var l in RdpSizeLines()) sb.AppendLine(l);
+            sb.AppendLine("session bpp:i:32");
             sb.AppendLine("authentication level:i:0");   // xrdp's own certificate is self-signed; the SSH tunnel is what protects the link
             sb.AppendLine("prompt for credentials:i:1");
             sb.AppendLine("redirectclipboard:i:1");

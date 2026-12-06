@@ -457,6 +457,8 @@ def incus_instances():
             "processes": st.get("processes") if status == "running" else None,
             "ipv4": ipv4,
             "rdp_user": cfg.get("user.serverperf.rdp_user") or None,
+            "limits": {"cpu": cfg.get("limits.cpu") or "", "memory": cfg.get("limits.memory") or "",
+                       "disk": ((inst.get("expanded_devices") or {}).get("root") or {}).get("size") or ""},
             "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
                           for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)],
             "_cpu_ns": (st.get("cpu") or {}).get("usage"),
@@ -1387,7 +1389,9 @@ def desktop_setup(name, desktop):
 
 # ---------------------------------------------------------------- instance controls
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$")
-INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot", "restore-snapshot")
+INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot", "restore-snapshot",
+                    "delete", "rename", "set-limits")
+LIMITS_RE = re.compile(r"^(cpu=\d{1,3})?(,?memory=\d{1,4})?(,?disk=\d{1,6})?$")
 
 
 def instance_action(action, name, source="incus", arg=None):
@@ -1399,17 +1403,25 @@ def instance_action(action, name, source="incus", arg=None):
         return {"ok": False, "message": "bad instance name"}
     if source == "docker":
         exe = shutil.which("docker")
-        if not exe or action not in ("start", "stop", "restart", "force-stop"):
-            return {"ok": False, "message": "docker can't %s" % action}
-        cmd = [exe, "kill" if action == "force-stop" else action, name]
+        if not exe or action not in ("start", "stop", "restart", "force-stop", "delete"):
+            return {"ok": False, "message": "docker can't %s from here" % action}
+        cmd = [exe, {"force-stop": "kill", "delete": "rm"}.get(action, action), name]
     else:
         exe = shutil.which("incus")
         if not exe:
             return {"ok": False, "message": "incus is not installed"}
         proj, _, inst = name.rpartition("/")
         pa = ["--project", proj] if proj else []
+        if action == "set-limits":
+            return set_limits(exe, inst, pa, name, arg)
         if action == "start":
             cmd = [exe, "start", inst] + pa
+        elif action == "delete":
+            cmd = [exe, "delete", inst] + pa
+        elif action == "rename":
+            if not arg or not re.match(r"^[A-Za-z][A-Za-z0-9-]{0,62}$", arg):
+                return {"ok": False, "message": "the new name may use letters, digits and dashes, and must start with a letter"}
+            cmd = [exe, "rename", inst, arg] + pa
         elif action == "stop":
             cmd = [exe, "stop", inst, "--timeout", "60"] + pa
         elif action == "force-stop":
@@ -1438,8 +1450,47 @@ def instance_action(action, name, source="incus", arg=None):
         return {"ok": False, "message": err + hint}
     done = {"start": "started", "stop": "stopped", "force-stop": "stopped", "restart": "restarted",
             "snapshot": "snapshot %s taken" % (cmd[4] if len(cmd) > 4 else ""), "delete-snapshot": "snapshot %s deleted" % arg,
-            "restore-snapshot": "restored to snapshot %s" % arg}[action]
+            "restore-snapshot": "restored to snapshot %s" % arg, "delete": "deleted",
+            "rename": "renamed to %s" % arg}[action]
     return {"ok": True, "message": "%s %s" % (name, done)}
+
+
+def set_limits(exe, inst, pa, name, arg):
+    """arg like "cpu=4,memory=8,disk=40" (GiB; 0 = no limit for cpu/memory). Disk can only grow."""
+    if not arg or not LIMITS_RE.match(arg):
+        return {"ok": False, "message": "bad limits (like cpu=4,memory=8,disk=40)"}
+    vals = dict(kv.split("=") for kv in arg.split(",") if kv)
+    done, notes = [], []
+    if "cpu" in vals:
+        v = int(vals["cpu"])
+        cmd = [exe, "config", "set", inst, "limits.cpu=%d" % v] if v else [exe, "config", "unset", inst, "limits.cpu"]
+        out, err = run_json(cmd + pa, timeout=60)
+        if err:
+            return {"ok": False, "message": err}
+        done.append("CPU %s" % (v or "no limit"))
+    if "memory" in vals:
+        v = int(vals["memory"])
+        cmd = [exe, "config", "set", inst, "limits.memory=%dGiB" % v] if v else [exe, "config", "unset", inst, "limits.memory"]
+        out, err = run_json(cmd + pa, timeout=60)
+        if err:
+            return {"ok": False, "message": err}
+        done.append("memory %s" % ("%d GiB" % v if v else "no limit"))
+    if "disk" in vals and int(vals["disk"]) > 0:
+        v = int(vals["disk"])
+        out, err = run_json([exe, "config", "device", "set", inst, "root", "size=%dGiB" % v] + pa, timeout=300)
+        if err and ("doesn't exist" in err or "not found" in err.lower() or "profile" in err.lower()):
+            out, err = run_json([exe, "config", "device", "override", inst, "root", "size=%dGiB" % v] + pa, timeout=300)
+        if err:
+            return {"ok": False, "message": "disk: " + err + (" (disks can only grow, not shrink)" if "shrink" in err.lower() else "")}
+        done.append("disk %d GiB" % v)
+    out, _ = run_json([exe, "list", inst, "--format", "json"] + pa, timeout=30)
+    try:
+        info = (json.loads(out or "[]") or [{}])[0]
+        if info.get("type") == "virtual-machine" and (info.get("status") or "").lower() == "running":
+            notes.append("a VM picks up memory and disk changes after a restart")
+    except (ValueError, IndexError, AttributeError):
+        pass
+    return {"ok": True, "message": "%s: %s%s" % (name, ", ".join(done) or "nothing changed", ("; " + "; ".join(notes)) if notes else "")}
 
 
 # ---------------------------------------------------------------- top level
