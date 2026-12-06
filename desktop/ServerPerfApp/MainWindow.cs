@@ -1067,6 +1067,7 @@ namespace ServerPerf
             SavePlacement();
             if (stream != null) stream.Stop();
             foreach (var w in watches.Values) w.Stream.Stop();
+            CloseTunnels();
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             Application.Current.Shutdown();
         }

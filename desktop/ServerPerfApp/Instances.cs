@@ -126,6 +126,11 @@ namespace ServerPerf
                 S("Memory", Fmt.Bytes(memSum) + (hostMem > 0 ? "  (" + Fmt.Num(memSum / hostMem * 100, "0") + "%)" : "")),
                 S("Running", running.Length.ToString(), Theme.B(Theme.Green)),
                 S("Stopped", stopped.Length.ToString(), stopped.Length > 0 ? Theme.Dim : null)));
+            var newBtn = SmallButton("New VM or container", "Create an Incus container or VM, including an Ubuntu desktop VM");
+            newBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            newBtn.Margin = new Thickness(0, 12, 0, 0);
+            newBtn.Click += (s, e) => ShowNewInstance();
+            body.Children.Add(newBtn);
             instTop.Children.Add(sum);
 
             // Busiest instances, as one bar list.

@@ -52,14 +52,22 @@ namespace ServerPerf
             });
         }
 
-        /// <summary>Run a long command, handing each {"line": ...} on as it arrives (on a worker thread).
+        /// <summary>Run a long command, handing each {"line": ...} text on as it arrives (on a worker thread).
         /// Returns the final JSON answer (the last '{' line that isn't a progress line).</summary>
         public static Task<string> RunLines(string server, string remoteCmd, Action<string> onLine)
+        {
+            return RunStream(server, remoteCmd, null, d => onLine(Json.Str(d, "line") ?? ""));
+        }
+
+        /// <summary>Like RunLines, but hands on the whole progress object and can send one line on stdin
+        /// (for secrets, which then never appear on a command line).</summary>
+        public static Task<string> RunStream(string server, string remoteCmd, string stdinLine, Action<System.Collections.Generic.Dictionary<string, object>> onProgress)
         {
             return Task.Run(() =>
             {
                 using (var p = Process.Start(Start(server, remoteCmd)))
                 {
+                    if (stdinLine != null) p.StandardInput.WriteLine(stdinLine);
                     p.StandardInput.Close();
                     var err = p.StandardError.ReadToEndAsync();
                     string line, json = null;
@@ -68,8 +76,7 @@ namespace ServerPerf
                         if (!line.StartsWith("{")) continue;
                         if (line.StartsWith("{\"line\""))
                         {
-                            var d = Json.Parse(line);
-                            onLine(Json.Str(d, "line") ?? "");
+                            try { onProgress(Json.Parse(line)); } catch (Exception) { }
                         }
                         else json = line;
                     }

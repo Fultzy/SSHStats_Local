@@ -456,6 +456,7 @@ def incus_instances():
             "disk_used_bytes": disk or None,
             "processes": st.get("processes") if status == "running" else None,
             "ipv4": ipv4,
+            "rdp_user": cfg.get("user.serverperf.rdp_user") or None,
             "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
                           for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)],
             "_cpu_ns": (st.get("cpu") or {}).get("usage"),
@@ -1137,6 +1138,202 @@ def list_services():
         out["services"].append({"unit": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
                                 "description": parts[4] if len(parts) > 4 else ""})
     return out
+
+
+# ---------------------------------------------------------------- new instances
+# Presets for the app's New instance form: (label, image, kind, cpu, mem GiB, disk GiB, desktop)
+IMAGE_PRESETS = [
+    ("Ubuntu 24.04 Desktop (VM with remote desktop)", "images:ubuntu/24.04/desktop", "vm", 4, 8, 40, True),
+    ("Ubuntu 24.04 LTS", "images:ubuntu/24.04", "container", 2, 2, 0, False),
+    ("Ubuntu 22.04 LTS", "images:ubuntu/22.04", "container", 2, 2, 0, False),
+    ("Debian 12", "images:debian/12", "container", 2, 2, 0, False),
+    ("Fedora 41", "images:fedora/41", "container", 2, 2, 0, False),
+    ("Alpine 3.20", "images:alpine/3.20", "container", 1, 1, 0, False),
+    ("Arch Linux", "images:archlinux", "container", 2, 2, 0, False),
+]
+IMAGE_RE = re.compile(r"^[A-Za-z0-9-]{1,40}:[A-Za-z0-9._/-]{1,100}$")
+POOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+INST_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,62}$")
+
+
+def incus_options():
+    """Storage pools, profiles and image presets for the New instance form."""
+    out = {"pools": [], "profiles": [], "default_pool": None,
+           "presets": [{"label": p[0], "image": p[1], "type": p[2], "cpu": p[3], "memory_gib": p[4],
+                        "disk_gib": p[5], "desktop": p[6]} for p in IMAGE_PRESETS]}
+    exe = shutil.which("incus")
+    if not exe:
+        out["error"] = "incus is not installed"
+        return out
+    txt, err = run_json([exe, "storage", "list", "--format", "json"])
+    if err:
+        out["error"] = err
+    try:
+        for p in json.loads(txt or "[]"):
+            out["pools"].append({"name": p.get("name"), "driver": p.get("driver")})
+    except ValueError:
+        pass
+    txt, err = run_json([exe, "profile", "list", "--format", "json"])
+    try:
+        for p in json.loads(txt or "[]"):
+            out["profiles"].append(p.get("name"))
+            if p.get("name") == "default":
+                root = (p.get("devices") or {}).get("root") or {}
+                out["default_pool"] = root.get("pool")
+    except ValueError:
+        pass
+    return out
+
+
+def emit(obj):
+    """Print one JSON line; keep going quietly if the app has gone away."""
+    try:
+        sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def stream_cmd(cmd, stdin_text=None):
+    """Run cmd, emitting its output as {"line": ...} (progress bars split on CR). Returns the exit code."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, start_new_session=True)
+    if stdin_text is not None:
+        try:
+            p.stdin.write(stdin_text.encode())
+            p.stdin.close()
+        except OSError:
+            pass
+    buf, last, last_t = b"", None, 0.0
+    while True:
+        chunk = p.stdout.read1(4096)
+        if not chunk:
+            break
+        buf += chunk
+        parts = re.split(rb"[\r\n]", buf)
+        buf = parts.pop()
+        for part in parts:
+            line = part.decode("utf-8", "replace").strip()
+            if not line or line == last:
+                continue
+            # Progress bars repeat many times a second: pass on at most 2 a second.
+            if last and line[:20] == last[:20] and time.time() - last_t < 0.5:
+                continue
+            last, last_t = line, time.time()
+            emit({"line": line})
+    if buf.strip():
+        emit({"line": buf.decode("utf-8", "replace").strip()})
+    return p.wait()
+
+
+DESKTOP_SCRIPT = r"""set -e
+export DEBIAN_FRONTEND=noninteractive
+U=__USER__
+echo "Waiting for the system inside to finish starting ..."
+for i in $(seq 1 60); do
+  if ! pgrep -x apt-get >/dev/null && ! pgrep -f unattended-upgrade >/dev/null && ! pgrep -x dpkg >/dev/null; then break; fi
+  sleep 5
+done
+if ! id "$U" >/dev/null 2>&1; then
+  echo "Creating user $U"
+  useradd -m -s /bin/bash -G sudo "$U"
+fi
+chpasswd <<'SERVERPERF_PW_END'
+__USER__:__PASSWORD__
+SERVERPERF_PW_END
+echo "Installing xrdp (the Remote Desktop server) ..."
+apt-get update
+apt-get install -y -o DPkg::Lock::Timeout=300 xrdp
+adduser xrdp ssl-cert >/dev/null 2>&1 || true
+H=$(getent passwd "$U" | cut -d: -f6)
+printf '%s\n' 'export GNOME_SHELL_SESSION_MODE=ubuntu' 'export XDG_CURRENT_DESKTOP=ubuntu:GNOME' \
+  'export XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg' > "$H/.xsessionrc"
+chown "$U:$U" "$H/.xsessionrc"
+mkdir -p /etc/polkit-1/rules.d
+printf '%s\n' 'polkit.addRule(function(action, subject) {' \
+  '  if ((action.id.indexOf("org.freedesktop.color-manager.") == 0 ||' \
+  '       action.id == "org.freedesktop.packagekit.system-sources-refresh") && subject.isInGroup("sudo")) {' \
+  '    return polkit.Result.YES;' '  }' '});' > /etc/polkit-1/rules.d/45-serverperf-rdp.rules
+systemctl enable xrdp >/dev/null 2>&1 || true
+systemctl restart xrdp
+echo "Remote Desktop is ready: sign in as $U"
+"""
+
+
+def launch_instance(spec):
+    """Create and start an Incus instance from the app's form; optionally set up remote desktop.
+    spec comes on stdin as JSON so the desktop password never shows in a process list."""
+    import signal
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    exe = shutil.which("incus")
+    if not exe:
+        return {"ok": False, "message": "incus is not installed"}
+    name = str(spec.get("name") or "")
+    image = str(spec.get("image") or "")
+    kind = spec.get("type")
+    pool = spec.get("pool") or None
+    try:
+        cpu = int(spec.get("cpu") or 0)
+        mem = int(spec.get("memory_gib") or 0)
+        disk = int(spec.get("disk_gib") or 0)
+    except (TypeError, ValueError):
+        return {"ok": False, "message": "CPU, memory and disk must be whole numbers"}
+    if not INST_NAME_RE.match(name):
+        return {"ok": False, "message": "the name may use letters, digits and dashes, and must start with a letter"}
+    if not IMAGE_RE.match(image):
+        return {"ok": False, "message": "bad image name (like images:ubuntu/24.04)"}
+    if kind not in ("vm", "container"):
+        return {"ok": False, "message": "type must be vm or container"}
+    if not (0 <= cpu <= 256 and 0 <= mem <= 4096 and 0 <= disk <= 100000):
+        return {"ok": False, "message": "CPU, memory or disk is out of range"}
+    if pool and not POOL_RE.match(pool):
+        return {"ok": False, "message": "bad storage pool name"}
+    desktop = spec.get("desktop") or None
+    u = pw = None
+    if desktop:
+        u, pw = str(desktop.get("user") or ""), str(desktop.get("password") or "")
+        if not USER_RE.match(u) or u in ("root", "ubuntu", "xrdp"):
+            return {"ok": False, "message": "pick a lower-case user name for the desktop (not root or ubuntu)"}
+        if len(pw) < 6 or "\n" in pw or "\r" in pw or "\0" in pw:
+            return {"ok": False, "message": "the desktop password needs at least 6 characters, on one line"}
+        if kind != "vm":
+            return {"ok": False, "message": "remote desktop setup needs a VM"}
+
+    cmd = [exe, "launch", image, name]
+    if kind == "vm":
+        cmd.append("--vm")
+    if cpu:
+        cmd += ["-c", "limits.cpu=%d" % cpu]
+    if mem:
+        cmd += ["-c", "limits.memory=%dGiB" % mem]
+    if pool:
+        cmd += ["-s", pool]
+    if disk:
+        cmd += ["-d", "root,size=%dGiB" % disk]
+    emit({"line": "$ " + " ".join(cmd), "step": "Creating %s (downloading the image the first time)" % name})
+    code = stream_cmd(cmd)
+    if code != 0:
+        return {"ok": False, "message": "incus launch failed (see the output above)"}
+    if not desktop:
+        return {"ok": True, "message": "%s is up" % name}
+
+    emit({"line": "Waiting for the VM to boot ...", "step": "Waiting for %s to boot" % name})
+    deadline = time.time() + 600
+    while True:
+        p = subprocess.run([exe, "exec", name, "--", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if p.returncode == 0:
+            break
+        if time.time() > deadline:
+            return {"ok": False, "message": "%s was created, but it didn't finish booting within 10 minutes" % name}
+        time.sleep(5)
+    emit({"line": "Setting up remote desktop inside %s ..." % name, "step": "Installing remote desktop (a few minutes)"})
+    script = DESKTOP_SCRIPT.replace("__USER__", u).replace("__PASSWORD__", pw)
+    code = stream_cmd([exe, "exec", name, "--", "bash", "-s"], stdin_text=script)
+    if code != 0:
+        return {"ok": False, "message": "%s is running, but the remote desktop setup failed (see the output above)" % name}
+    run_json([exe, "config", "set", name, "user.serverperf.rdp_user=" + u])
+    return {"ok": True, "message": "%s is ready. Open desktop signs in as %s" % (name, u), "rdp_user": u}
 
 
 # ---------------------------------------------------------------- instance controls
@@ -1869,6 +2066,8 @@ def main():
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
     ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
     ap.add_argument("--upgradable", action="store_true", help="list packages waiting to be updated as JSON (for the desktop app)")
+    ap.add_argument("--incus-options", action="store_true", help="storage pools, profiles and image presets as JSON (for the desktop app)")
+    ap.add_argument("--launch", action="store_true", help="create an instance from a JSON spec on stdin (for the desktop app)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -1895,6 +2094,16 @@ def main():
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.incus_options:
+        print(json.dumps(incus_options(), separators=(",", ":")))
+        return
+    if args.launch:
+        try:
+            spec = json.loads(sys.stdin.readline() or "{}")
+        except ValueError:
+            spec = None
+        emit(launch_instance(spec) if isinstance(spec, dict) else {"ok": False, "message": "bad launch request"})
         return
     if args.upgradable:
         print(json.dumps(list_upgradable(), separators=(",", ":")))
