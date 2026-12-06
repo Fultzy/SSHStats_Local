@@ -20,11 +20,6 @@ namespace ServerPerf
             return new Button { Content = text, ToolTip = tip, FontSize = 12, Padding = new Thickness(10, 3, 10, 4), Margin = new Thickness(0, 0, 6, 0) };
         }
 
-        bool Confirm(string question, string action, Window owner = null)
-        {
-            return MessageBox.Show(owner ?? this, question, "ServerPerf - " + action, MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
-        }
-
         /// <summary>Buttons for one instance: Start, or Stop / Restart / Snapshot / Shell.</summary>
         UIElement InstanceButtons(object i)
         {
@@ -55,6 +50,12 @@ namespace ServerPerf
                 row.Children.Add(sn);
             }
             string rdpUser = Json.Str(i, "rdp_user");
+            if (running && rdpUser == null && source == "incus" && Json.Str(i, "type") == "vm")
+            {
+                var setup = SmallButton("Set up desktop", "Install Remote Desktop (xrdp) inside " + name + " so the Desktop button can open it");
+                setup.Click += (s, e) => ShowDesktopSetup(name);
+                row.Children.Add(setup);
+            }
             if (running && rdpUser != null)
             {
                 var dk = SmallButton("Desktop", "Open " + name + "'s desktop in Windows Remote Desktop (sign in as " + rdpUser + ")");
@@ -111,7 +112,7 @@ namespace ServerPerf
             string msg = Json.Str(res, "message") ?? "no answer";
             if (!ok && msg.Contains("unrecognized arguments")) msg = "The server script is too old for this. Update it with the server command.";
             instNotes[name] = Tuple.Create(msg, ok ? Theme.Green : Theme.Red, DateTime.Now.AddSeconds(ok ? 15 : 60));
-            if (!ok && (action == "stop" || action == "restart") && Confirm(msg + "\n\nForce stop " + name + " instead?", "Stop failed"))
+            if (!ok && (action == "stop" || action == "restart") && Confirm(msg + "\n\nForce stop " + name + " instead?", "Stop failed", null, "Force stop"))
             {
                 RunInstanceAction("force-stop", name, source);
                 return;
@@ -163,7 +164,7 @@ namespace ServerPerf
             }
             catch (Exception e)
             {
-                MessageBox.Show(this, "Could not open a terminal: " + e.Message, "ServerPerf");
+                Tell("Could not open a terminal: " + e.Message, "Terminal");
             }
         }
     }

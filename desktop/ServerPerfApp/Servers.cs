@@ -81,7 +81,7 @@ namespace ServerPerf
                 var rem = new MenuItem { Header = "Remove " + server, Foreground = Theme.Text };
                 rem.Click += (s, e) =>
                 {
-                    if (MessageBox.Show(this, "Stop watching " + server + "?", "ServerPerf", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                    if (!Confirm("Stop watching " + server + "?", "Remove server", null, "Remove")) return;
                     Config.RemoveServer(server);
                     SwitchServer(Config.Servers[0]);
                 };

@@ -1103,10 +1103,9 @@ namespace ServerPerf
 
         string AskServerName(string initial, string prompt)
         {
-            var dlg = new Window
+            var dlg = new DarkWindow("ServerPerf - server", false)
             {
-                Title = "ServerPerf - server", Width = 420, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen, Background = Theme.Back,
+                Width = 420, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = !IsVisible,
             };
             if (IsVisible) { dlg.Owner = this; dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
             var p = new StackPanel { Margin = new Thickness(14) };

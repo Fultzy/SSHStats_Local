@@ -316,7 +316,7 @@ namespace ServerPerf
             on.Click += async (s, e) => await press("On", "Powering on");
             gracefulOff.Click += async (s, e) =>
             {
-                if (Confirm("Ask " + srv + " to shut down, like a short press of its power button?", "Shut down through the iDRAC", win))
+                if (Confirm("Ask " + srv + " to shut down, like a short press of its power button?", "Shut down through the iDRAC", win, "Shut down"))
                     await press("GracefulShutdown", "Asking it to shut down");
             };
             forceRestart.Click += async (s, e) =>

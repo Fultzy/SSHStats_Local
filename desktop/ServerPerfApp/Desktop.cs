@@ -42,7 +42,7 @@ namespace ServerPerf
             string srv = server;
             if (string.IsNullOrEmpty(ip) || !Ipv4Re.IsMatch(ip))
             {
-                MessageBox.Show(this, name + " has no IP address yet. Wait for it to finish starting, then try again.", "ServerPerf - Open desktop");
+                Tell(name + " has no IP address yet. Wait for it to finish starting, then try again.", "Open desktop");
                 return;
             }
             int port = FreePort();
@@ -54,7 +54,7 @@ namespace ServerPerf
             };
             Process tunnel;
             try { tunnel = Process.Start(psi); }
-            catch (Exception e) { MessageBox.Show(this, "Could not start ssh: " + e.Message, "ServerPerf - Open desktop"); return; }
+            catch (Exception e) { Tell("Could not start ssh: " + e.Message, "Open desktop"); return; }
             lock (tunnels) tunnels.Add(tunnel);
             var err = tunnel.StandardError.ReadToEndAsync();
 
@@ -72,7 +72,7 @@ namespace ServerPerf
             {
                 try { if (!tunnel.HasExited) tunnel.Kill(); } catch (Exception) { }
                 string why = err.Wait(2000) ? err.Result.Trim() : "";
-                MessageBox.Show(this, "Could not open the tunnel to " + name + ". " + (why.Length > 0 ? why : "ssh gave no reason."), "ServerPerf - Open desktop");
+                Tell("Could not open the tunnel to " + name + ". " + (why.Length > 0 ? why : "ssh gave no reason."), "Open desktop");
                 return;
             }
 
@@ -89,7 +89,7 @@ namespace ServerPerf
             sb.AppendLine("redirectclipboard:i:1");
             sb.AppendLine("audiomode:i:2");
             try { File.WriteAllText(rdp, sb.ToString()); }
-            catch (Exception e) { MessageBox.Show(this, "Could not write " + rdp + ": " + e.Message, "ServerPerf"); return; }
+            catch (Exception e) { Tell("Could not write " + rdp + ": " + e.Message, "Open desktop"); return; }
 
             Process mstsc;
             var started = DateTime.Now;
@@ -97,7 +97,7 @@ namespace ServerPerf
             catch (Exception e)
             {
                 try { tunnel.Kill(); } catch (Exception) { }
-                MessageBox.Show(this, "Could not start Remote Desktop (mstsc): " + e.Message, "ServerPerf - Open desktop");
+                Tell("Could not start Remote Desktop (mstsc): " + e.Message, "Open desktop");
                 return;
             }
             // Close the tunnel when Remote Desktop closes (if mstsc hands off and exits right away, keep it until the app exits).
