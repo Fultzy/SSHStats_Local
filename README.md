@@ -243,6 +243,32 @@ snapshot with its age (tick them, or "Select older than 30 days", then
 Delete selected), and shows the 30 biggest folders under a path, with a click
 to look inside one. All of these ask first.
 
+**Server tools** (same menu) lists everything the app can use, grouped by
+topic, and installs what you pick through the same root helper
+(`serverperf-admin install-tool`). Choices that don't fit the hardware are
+greyed out with the reason. On first connect the app asks once if something
+useful is missing ("Don't ask again" remembers per server).
+
+| Topic | Choices | How it installs |
+|---|---|---|
+| VMs and containers | Incus, LXD, Docker, Podman (any mix) | apt (LXD: snap); adds you to the group and runs a minimal init if nothing is set up |
+| Disk and RAID health | smartmontools; Dell PERCCLI or Broadcom StorCLI when a MegaRAID/PERC card is present | apt; PERCCLI 7.2313 downloaded from dl.dell.com and checked against a fixed SHA-512; StorCLI by hand (Broadcom's license page) |
+| GPU | NVIDIA driver (only with an NVIDIA card) | `ubuntu-drivers install`, then a restart |
+| Fans and power | ipmitool (only with a BMC / iDRAC) | apt; then run the server update once |
+
+The Instances tab shows Incus, LXD, Docker and Podman side by side.
+
+**Backups tab.** Lists every backup job the server script can find, whatever
+tool runs it: systemd timers, `/etc/crontab`, `/etc/cron.d`, the cron.daily /
+weekly / monthly folders and your own crontab, when the job's name or command
+mentions a backup tool (restic, borg, borgmatic, kopia, rsnapshot, rsync,
+rclone, duplicati, duplicity, timeshift, sanoid/syncoid, zfs send, incus
+export, ...), plus Incus/LXD instances with automatic snapshots
+(`snapshots.schedule`). Each card shows the schedule, last run, how long it
+took, next run and whether it failed. Timer jobs have **Run now** (through the
+root helper, which only starts timer-run units that look like backups) and
+**Logs**. Cron jobs show their last start from the journal.
+
 iDRAC security: its password can power the server on and off, so treat it like
 root's. Make a separate iDRAC user with Operator rights for the app. If you
 tick Remember, the password is saved in `%USERPROFILE%\serverperf\idrac.json`,

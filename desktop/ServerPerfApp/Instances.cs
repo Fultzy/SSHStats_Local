@@ -56,12 +56,12 @@ namespace ServerPerf
 
         static string InstKind(string type)
         {
-            return type == "vm" ? "VM" : type == "docker" ? "Docker" : "Container";
+            return type == "vm" ? "VM" : type == "docker" ? "Docker" : type == "podman" ? "Podman" : "Container";
         }
 
         static Color KindColor(string type)
         {
-            return type == "vm" ? Theme.Purple : type == "docker" ? Theme.Accent : Theme.Teal;
+            return type == "vm" ? Theme.Purple : type == "docker" ? Theme.Accent : type == "podman" ? Theme.Pink : Theme.Teal;
         }
 
         /// <summary>Remember each running instance's CPU for its little live chart.</summary>
@@ -110,6 +110,12 @@ namespace ServerPerf
                            "ssh -t " + server + " \"curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash\"",
                     TextWrapping = TextWrapping.Wrap, Foreground = Theme.Title, FontSize = 14,
                 });
+                var setup = SmallButton("Set up Incus, LXD, Docker or Podman...", "Pick a VM or container manager and install it on the server");
+                setup.Tag = "on";
+                setup.HorizontalAlignment = HorizontalAlignment.Left;
+                setup.Margin = new Thickness(0, 12, 0, 0);
+                setup.Click += (s, e) => ShowTools();
+                body.Children.Add(setup);
                 FlowPanel.SetWide(c, true);
                 instTop.Children.Add(c);
                 return;
@@ -124,7 +130,7 @@ namespace ServerPerf
 
             // ---- summary
             var sum = G(TitledCard("VMs and containers", running.Length + " running", running.Length > 0 ? Theme.Green : Theme.Yellow, out body,
-                string.Join("  ·  ", new[] { "vm", "container", "docker" }
+                string.Join("  ·  ", new[] { "vm", "container", "docker", "podman" }
                     .Select(t => new { t, n = all.Count(i => Json.Str(i, "type") == t) })
                     .Where(x => x.n > 0).Select(x => x.n + " " + InstKind(x.t).ToLowerInvariant() + (x.n > 1 ? "s" : "")))));
             body.Children.Add(Live(80, 10, PctF, L("All instances", "i_cpu_total", Theme.Teal)));
