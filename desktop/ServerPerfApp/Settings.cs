@@ -16,6 +16,7 @@ namespace ServerPerf
     {
         public double Interval = 2;
         public bool Notifications = true;
+        public string RdpSize = "full";   // full, fit, 1920x1080, 2560x1440
         public List<string> HiddenDisks = new List<string>();
         public List<string> HiddenSensors = new List<string>();
 
@@ -156,6 +157,28 @@ namespace ServerPerf
             hint.Margin = new Thickness(0, 6, 0, 0);
             body.Children.Add(hint);
             settingsCards.Children.Add(win);
+
+            // Remote desktop size
+            var rdpCard = TitledCard("Remote desktop size", null, Theme.Green, out body, "For the Desktop button on VMs. Saved on this PC.");
+            var rdpBar = new WrapPanel();
+            Action markRdp = null;
+            foreach (var opt in new[] { Tuple.Create("full", "Full screen"), Tuple.Create("fit", "Window, fills the screen"),
+                Tuple.Create("1920x1080", "1920 × 1080"), Tuple.Create("2560x1440", "2560 × 1440") })
+            {
+                var b = new Button { Content = opt.Item2, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 3, 10, 4), Tag = settings.RdpSize == opt.Item1 ? "on" : null };
+                string v = opt.Item1;
+                b.Click += (s, e) => { settings.RdpSize = v; settings.Save(); markRdp(); };
+                b.DataContext = v;
+                rdpBar.Children.Add(b);
+            }
+            markRdp = () => { foreach (Button x in rdpBar.Children) x.Tag = (string)x.DataContext == settings.RdpSize ? "on" : null; };
+            body.Children.Add(rdpBar);
+            var rdpHint = Text("Full screen uses your monitor's resolution; press Ctrl+Alt+Break to switch between full screen and a window. "
+                + "The size is set when you connect, so reconnect after changing it.", 12, Theme.Dim);
+            rdpHint.TextWrapping = TextWrapping.Wrap;
+            rdpHint.Margin = new Thickness(0, 4, 0, 0);
+            body.Children.Add(rdpHint);
+            settingsCards.Children.Add(rdpCard);
 
             // Alerts
             var alerts = TitledCard("Alert limits", null, Theme.Green, out body, "Saved on the server, so the console and the recorder use them too");

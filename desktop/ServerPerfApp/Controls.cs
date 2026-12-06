@@ -68,6 +68,7 @@ namespace ServerPerf
                 sh.Click += (s, e) => OpenInstanceShell(name, source);
                 row.Children.Add(sh);
             }
+            row.Children.Add(MoreButton(i, busy));
             if (note != null && (note.Item3 == DateTime.MaxValue || note.Item3 > DateTime.Now))
             {
                 var t = Text(note.Item1, 12, Theme.B(note.Item2));
