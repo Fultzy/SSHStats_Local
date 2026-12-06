@@ -170,34 +170,64 @@ namespace ServerPerf
 
             MakeGrowable(sum);
 
-            // ---- one card per running instance
+            // ---- one card per instance; stopped ones keep their own tile, dimmed
             foreach (var i in running) instCards.Children.Add(InstanceCard(i));
+            foreach (var i in stopped) instCards.Children.Add(StoppedCard(i));
+        }
 
-            // ---- stopped ones, listed together
-            if (stopped.Length > 0)
+        Border StoppedCard(object i)
+        {
+            string name = Json.Str(i, "name"), type = Json.Str(i, "type");
+            string status = Json.Str(i, "status");
+            if (string.IsNullOrEmpty(status)) status = "stopped";
+            status = char.ToUpperInvariant(status[0]) + status.Substring(1);
+
+            var body = new StackPanel();
+            var info = new StackPanel { Opacity = 0.7 };
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var v = Text(status, 16, Theme.Dim, FontWeights.SemiBold);
+            DockPanel.SetDock(v, Dock.Right);
+            head.Children.Add(v);
+            var titles = new StackPanel();
+            var line = new StackPanel { Orientation = Orientation.Horizontal };
+            line.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Theme.Dim, Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+            var nt = Text(name, 16, Theme.Text, FontWeights.SemiBold);
+            nt.TextTrimming = TextTrimming.CharacterEllipsis;
+            nt.ToolTip = name;
+            line.Children.Add(nt);
+            titles.Children.Add(line);
+            var sub = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+            sub.Children.Add(Badge(InstKind(type), KindColor(type)));
+            string img = Json.Str(i, "image");
+            if (!string.IsNullOrEmpty(img)) sub.Children.Add(Text(img, 12, Theme.Dim));
+            titles.Children.Add(sub);
+            head.Children.Add(titles);
+            info.Children.Add(head);
+
+            // Same height as a running tile's chart, so the grid stays even.
+            info.Children.Add(new Border
             {
-                var c = TitledCard("Stopped", stopped.Length.ToString(), Color.FromRgb(0x8b, 0x93, 0x9e), out body);
-                foreach (var i in stopped)
+                Height = 54,
+                Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)),
+                CornerRadius = new CornerRadius(4),
+                Child = new TextBlock
                 {
-                    string type = Json.Str(i, "type");
-                    var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
-                    var st = Text(Json.Str(i, "status"), 12, Theme.Dim);
-                    DockPanel.SetDock(st, Dock.Right);
-                    row.Children.Add(st);
-                    var badge = Badge(InstKind(type), KindColor(type));
-                    DockPanel.SetDock(badge, Dock.Left);
-                    row.Children.Add(badge);
-                    var start = InstanceButtons(i);
-                    ((FrameworkElement)start).Margin = new Thickness(8, 0, 8, 0);
-                    DockPanel.SetDock(start, Dock.Right);
-                    row.Children.Add(start);
-                    var n = Text(Json.Str(i, "name"), 14, Theme.Title);
-                    n.ToolTip = Json.Str(i, "image");
-                    row.Children.Add(n);
-                    body.Children.Add(row);
-                }
-                instCards.Children.Add(c);
-            }
+                    Text = "Not running", Foreground = Theme.Dim, FontSize = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            });
+
+            var lim = Json.Obj(i, "limits");
+            string lc = Json.Str(lim, "cpu"), lm = Json.Str(lim, "memory"), ld = Json.Str(lim, "disk");
+            int snaps = Json.Arr(i, "snapshots").Length;
+            info.Children.Add(Stats(
+                S("CPU", string.IsNullOrEmpty(lc) ? "No limit" : lc + (lc.All(char.IsDigit) ? (lc == "1" ? " core" : " cores") : "")),
+                S("Memory", string.IsNullOrEmpty(lm) ? "No limit" : lm),
+                S("Disk", string.IsNullOrEmpty(ld) ? "Default" : ld),
+                S("Snapshots", snaps.ToString())));
+            body.Children.Add(info);
+            body.Children.Add(InstanceButtons(i));
+            return Card(body, new Thickness(16, 12, 16, 14));
         }
 
         Border InstanceCard(object i)
