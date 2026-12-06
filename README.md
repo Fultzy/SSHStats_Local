@@ -313,6 +313,27 @@ key) can do those things without your sudo password. They can't get a root
 shell or run anything else through it. To leave the controls out, install with
 `--no-controls`; `--uninstall` removes the helper and the sudo rule too.
 
+## Files tab
+
+Browse the server's folders in the desktop app and copy files both ways.
+
+- **Copying** goes through the same SSH key login as everything else, as one tar
+  stream: Windows' own `tar.exe` on the PC (Windows 10 1803 or later) and
+  `serverstat.py --recv` / `--send` on the server. Each copy shows percent, data
+  done, speed and time left, and can be cancelled (what was copied stays).
+  **Upload files...**, **Upload folder...**, or drag files and folders in from
+  Explorer (drop on a folder row to upload into it). **Download...** asks for a
+  folder on the PC (remembered). Double-click a file to copy it to a temp folder
+  and open it with its Windows program.
+- **New folder, Rename, Delete** run as your own login (`serverstat.py --files`,
+  request as JSON on stdin so odd names never pass through a shell). Delete
+  confirms with the file count and size; top-level and system folders, your
+  home, `~/.ssh` and `~/serverperf` are refused whatever the permissions say.
+- **Root-only folders** can be listed read-only through the helper
+  (`serverperf-admin ls PATH`); nothing in them can be changed or copied.
+- **What's using space** shows the biggest folders in the current folder with
+  bars (helper `du`, as root; falls back to counting as you).
+
 ## Fans and power (IPMI)
 
 On servers with a BMC (Dell iDRAC and most rack/tower servers),
