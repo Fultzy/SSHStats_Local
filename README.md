@@ -295,7 +295,16 @@ part of Windows 10 and 11. It uses the same server as the console view
   inside it (Windows Terminal if installed). **Snapshots** (Incus) lists its
   snapshots with Take snapshot now, Restore and Delete. Restore warns that
   later changes are lost and offers to snapshot the current state first. On
-  ZFS storage Incus can only restore the newest snapshot. These run as your user through
+  ZFS storage Incus can only restore the newest snapshot.
+- **New VM or container** (on the Instances tab) creates an Incus instance:
+  pick a preset or type any image (like `images:debian/12`), container or VM,
+  name, CPU, memory, disk size and storage pool, and watch it launch. The
+  **Ubuntu 24.04 Desktop** preset makes a VM from `images:ubuntu/24.04/desktop`,
+  then installs xrdp inside it and creates the desktop user you pick (the
+  password goes over SSH on stdin, never on a command line). Such VMs get a
+  **Desktop** button: it opens an SSH tunnel from your PC to the VM's port 3389
+  and starts Windows Remote Desktop (mstsc) on it, so nothing extra is opened on
+  your network. The tunnel closes when Remote Desktop does. These run as your user through
   `serverstat.py --instance ACTION NAME`, which the incus-admin or docker group
   already allows.
 - **Services and updates** card on the Overview: failed services (hover for the

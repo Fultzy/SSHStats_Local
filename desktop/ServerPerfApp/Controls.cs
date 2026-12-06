@@ -54,6 +54,13 @@ namespace ServerPerf
                 sn.Click += (s, e) => ShowSnapshots(name);
                 row.Children.Add(sn);
             }
+            string rdpUser = Json.Str(i, "rdp_user");
+            if (running && rdpUser != null)
+            {
+                var dk = SmallButton("Desktop", "Open " + name + "'s desktop in Windows Remote Desktop (sign in as " + rdpUser + ")");
+                dk.Click += (s, e) => OpenDesktop(name, Json.Str(i, "ipv4"), rdpUser);
+                row.Children.Add(dk);
+            }
             if (running)
             {
                 var sh = SmallButton("Shell", "Open a terminal inside " + name);
