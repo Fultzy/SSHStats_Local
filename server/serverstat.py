@@ -1603,7 +1603,13 @@ def _timer_jobs():
         status = sd.get("ExecMainStatus", "")
         result = "running" if running else ("never" if not start else
                                             "success" if sd.get("Result") == "success" and status in ("0", "") else "failed")
+        runs, output = unit_runs(svc)
+        script = _script_text(cmd)
+        targets = [target_info(x) for x in backup_targets(sd.get("Description", ""), cmd, script)]
         jobs.append({
+            "schedule_text": "; ".join(calendar_text(c) for c in cal) if cal else "",
+            "runs": runs, "output": output, "targets": targets,
+            "description": sd.get("Description", ""),
             "id": "timer:" + t, "kind": "timer", "name": sd.get("Description") or svc, "unit": svc, "timer": t,
             "tool": _tool_of(cmd + " " + svc), "command": cmd[:300], "user": sd.get("User") or "root",
             "schedule": ", ".join(c.strip() for c in cal) or ("every " + td.get("TimersMonotonic", "")[:60] if td.get("TimersMonotonic") else ""),
@@ -1674,12 +1680,22 @@ def _cron_jobs():
         last = max((t for t, c in runs if key and c.strip().startswith(key)), default=None)
         if sched.startswith("@") and src.startswith("/etc/cron.") and last is None:
             last = None   # cron.daily etc. run through run-parts; their start shows as the run-parts line
+        cron_expr = sched if not sched.startswith("@") or sched in CRON_AT else ""
+        if sched in ("@hourly", "@daily", "@weekly", "@monthly") and src.startswith("/etc/cron."):
+            cron_expr = ""   # run-parts times come from /etc/crontab or anacron; leave them out
+        targets = [target_info(x) for x in backup_targets(cmd, _script_text(cmd if not src.startswith("/etc/cron.") or "/etc/cron.d/" in src else src))]
         jobs.append({
+            "schedule_text": cron_text(sched) if not src.startswith("/etc/cron.") or "/etc/cron.d/" in src else
+                             {"@hourly": "Every hour", "@daily": "Once a day", "@weekly": "Once a week", "@monthly": "Once a month"}.get(sched, sched),
+            "next_run_calc": cron_next(cron_expr) if cron_expr else None,
+            "runs": [{"start": t, "end": None, "ok": None} for t, c in sorted(runs) if key and c.strip().startswith(key)][-30:],
+            "targets": targets,
             "id": "cron:%s:%s" % (src, key), "kind": "cron", "name": os.path.basename(src) if src.startswith("/etc/cron.") and "/etc/cron.d/" not in src else cmd[:80],
             "source": src, "tool": _tool_of(cmd + " " + src), "command": cmd[:300], "user": user,
             "schedule": sched, "enabled": True, "last_start": last, "last_end": None, "next_run": None,
             "result": "unknown" if last else "never seen", "exit_code": None, "can_run": False,
         })
+        jobs[-1]["next_run"] = jobs[-1].pop("next_run_calc")
     return jobs
 
 
@@ -1709,13 +1725,31 @@ def _snapshot_schedules():
                     last = t
             name = inst.get("name") or "?"
             proj = inst.get("project")
+            first = None
+            for sn in snaps:
+                t = _iso_epoch(sn.get("created_at"))
+                if t and (first is None or t < first):
+                    first = t
+            sch = sched.strip()
+            is_cron = len(sch.split()) == 5 or sch in CRON_AT
+            status = (inst.get("status") or "").lower()
+            when_stopped = str(cfg.get("snapshots.schedule.stopped", "false")).lower() == "true"
             jobs.append({
+                "schedule_text": cron_text(sch) if is_cron else sch,
+                "schedule_raw": sch, "expiry": cfg.get("snapshots.expiry") or "",
+                "instance_status": status, "snapshots_when_stopped": when_stopped,
+                "paused": status != "running" and not when_stopped,
+                "oldest": first, "missed": bool(is_cron and status == "running" and (cron_prev(sch) or 0) > (last or 0) + 600
+                                                and (cron_prev(sch) or 0) < time.time() - 600),
+                "next_run_calc": cron_next(sch) if is_cron and (status == "running" or when_stopped) else None,
+                "type": "vm" if inst.get("type") == "virtual-machine" else "container",
                 "id": "%s-snap:%s" % (src, name), "kind": "snapshots", "name": "Snapshots of " + name, "instance": name if not proj or proj == "default" else "%s/%s" % (proj, name),
                 "source": src, "tool": src + " snapshots", "command": "", "user": "",
                 "schedule": sched + ((", kept " + cfg["snapshots.expiry"]) if cfg.get("snapshots.expiry") else ""),
                 "enabled": True, "last_start": last, "last_end": None, "next_run": None,
                 "result": "success" if last else "never", "exit_code": None, "can_run": False, "count": len(snaps),
             })
+            jobs[-1]["next_run"] = jobs[-1].pop("next_run_calc")
     return jobs
 
 
@@ -1732,6 +1766,308 @@ def _iso_epoch(v):
         return int(t - off) if t > 86400 else None
     except ValueError:
         return None
+
+
+# ---- schedules in plain words, and the next time a cron line fires
+DOW = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+DOW_ABBR = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
+MONTHS = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+CRON_AT = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0",
+           "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *"}
+
+
+def _cron_field(f, lo, hi, names=None):
+    """Set of values a cron field matches, or None if it can't be read."""
+    out = set()
+    for part in f.lower().split(","):
+        step = 1
+        if "/" in part:
+            part, st = part.split("/", 1)
+            if not st.isdigit() or int(st) == 0:
+                return None
+            step = int(st)
+        if part in ("*", ""):
+            a, b = lo, hi
+        elif "-" in part:
+            a, b = part.split("-", 1)
+            a = names.get(a[:3], a) if names else a
+            b = names.get(b[:3], b) if names else b
+            try:
+                a, b = int(a), int(b)
+            except ValueError:
+                return None
+        else:
+            v = names.get(part[:3], part) if names else part
+            try:
+                a = b = int(v)
+            except ValueError:
+                return None
+            if step > 1:
+                b = hi
+        out.update(range(a, b + 1, step))
+    if names is not None:
+        out = {x % 7 for x in out}
+    return out
+
+
+def cron_next(expr, after=None, limit_days=400):
+    """Next start time (epoch) of a 5-field cron line, in the server's local time."""
+    expr = CRON_AT.get(expr.strip(), expr)
+    f = expr.split()
+    if len(f) != 5:
+        return None
+    mi, hr, dom, mon, dow = (_cron_field(f[0], 0, 59), _cron_field(f[1], 0, 23), _cron_field(f[2], 1, 31),
+                             _cron_field(f[3], 1, 12), _cron_field(f[4], 0, 7, DOW_ABBR))
+    if None in (mi, hr, dom, mon, dow):
+        return None
+    dom_any, dow_any = f[2] == "*", f[4] == "*"
+    t = int((after or time.time()) // 60 * 60 + 60)
+    end = t + limit_days * 86400
+    while t < end:
+        lt = time.localtime(t)
+        day_ok = (lt.tm_mday in dom) if dow_any else ((lt.tm_wday + 1) % 7 in dow) if dom_any else \
+            (lt.tm_mday in dom or (lt.tm_wday + 1) % 7 in dow)
+        if lt.tm_mon not in mon or not day_ok:
+            t = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) + 86400
+            continue
+        if lt.tm_hour not in hr:
+            t = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, 0, 0, 0, 0, -1))) + 3600
+            continue
+        if lt.tm_min in mi:
+            return t
+        t += 60
+    return None
+
+
+def cron_prev(expr, before=None):
+    """Most recent start time at or before now (searches back up to 35 days)."""
+    now = int(before or time.time())
+    lo = now - 35 * 86400
+    t = cron_next(expr, lo - 60, limit_days=36)
+    last = None
+    while t is not None and t <= now:
+        last = t
+        t = cron_next(expr, t, limit_days=36)
+    return last
+
+
+def _hm(h, m):
+    return "%02d:%02d" % (h, m)
+
+
+def _join(words):
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def cron_text(expr):
+    expr = expr.strip()
+    if expr in CRON_AT:
+        return {"@hourly": "Every hour", "@daily": "Every day at 00:00", "@midnight": "Every day at 00:00",
+                "@weekly": "Every Sunday at 00:00", "@monthly": "On the 1st of every month at 00:00",
+                "@yearly": "Every year on 1 January", "@annually": "Every year on 1 January"}[expr]
+    if expr == "@reboot":
+        return "When the server starts"
+    f = expr.split()
+    if len(f) != 5:
+        return expr
+    m, h, dom, mon, dow = f
+    if m.startswith("*/") and h == "*" and dom == mon == dow == "*":
+        return "Every %s minutes" % m[2:]
+    if m.isdigit() and h == "*" and dom == mon == dow == "*":
+        return "Every hour at :%02d" % int(m)
+    if m.isdigit() and h.startswith("*/") and dom == mon == dow == "*":
+        return "Every %s hours at :%02d" % (h[2:], int(m))
+    if not m.isdigit():
+        return expr
+    hours = _cron_field(h, 0, 23)
+    if not hours:
+        return expr
+    times = _join([_hm(x, int(m)) for x in sorted(hours)]) if len(hours) <= 4 else "%d times a day" % len(hours)
+    if dom == "*" and mon == "*" and dow == "*":
+        return "Every day at " + times
+    if dom == "*" and mon == "*":
+        days = _cron_field(dow, 0, 7, DOW_ABBR)
+        if not days:
+            return expr
+        if days == {1, 2, 3, 4, 5}:
+            return "Weekdays at " + times
+        if days == {0, 6}:
+            return "Weekends at " + times
+        return "Every " + _join([DOW[d] for d in sorted(days)]) + " at " + times
+    if dow == "*" and mon == "*" and dom.isdigit():
+        n = int(dom)
+        suf = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return "On the %d%s of every month at %s" % (n, suf, times)
+    return expr
+
+
+def calendar_text(spec):
+    """systemd OnCalendar in words, for the common shapes."""
+    sp = spec.strip()
+    simple = {"minutely": "Every minute", "hourly": "Every hour", "daily": "Every day at 00:00", "weekly": "Every Monday at 00:00",
+              "monthly": "On the 1st of every month at 00:00", "yearly": "Every year on 1 January", "annually": "Every year on 1 January",
+              "quarterly": "Every 3 months", "semiannually": "Every 6 months"}
+    if sp.lower() in simple:
+        return simple[sp.lower()]
+    m = re.match(r"^(?:([A-Za-z,.]+)\s+)?(\*|\d{4})-(\*|\d{1,2})-(\*|\d{1,2})\s+(\*|[\d,]+):(\*|\d{1,2}|\*/\d+|\d+/\d+)(?::\d{1,2})?$", sp)
+    if not m:
+        return sp
+    days, y, mo, d, h, mi = m.groups()
+    if h == "*":
+        return "Every hour at :%02d" % int(mi) if mi.isdigit() else sp
+    if not mi.isdigit():
+        return sp
+    times = _join([_hm(int(x), int(mi)) for x in h.split(",")])
+    if days:
+        names = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+        ds = days.lower()
+        if ds in ("mon..fri", "mon-fri"):
+            return "Weekdays at " + times
+        if ds in ("sat,sun", "sat..sun"):
+            return "Weekends at " + times
+        parts = [names.get(x[:3], x) for x in ds.split(",")]
+        return "Every " + _join(parts) + " at " + times
+    if mo == "*" and d == "*":
+        return "Every day at " + times
+    if mo == "*" and d.isdigit():
+        n = int(d)
+        suf = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return "On the %d%s of every month at %s" % (n, suf, times)
+    return sp
+
+
+# ---- runs of a systemd unit, from the journal
+J_START = "7d4958e842da4a758f6c1cdc7b36dcc5"     # Starting ...
+J_DONE = "39f53479d3a045ac8e11786248231fbf"      # Finished ... / Started ...
+J_DEACT = "7ad2d189f7e94e70a38c781354912448"     # Deactivated successfully
+J_FAILED = "d9b373ed55a64feb8242e02dbe79a49c"    # Failed with result ...
+J_JOBFAIL = "be02cf6855d2428ba40df7e9d022f03d"
+
+
+def unit_runs(unit, days=30, keep=30):
+    """Recent runs of a unit: start, end, ok, plus the last run's own output lines."""
+    out, _ = run_json(["journalctl", "-u", unit, "--since", "-%ddays" % days, "-o", "json", "--no-pager", "-q",
+                       "--output-fields=MESSAGE,MESSAGE_ID,JOB_RESULT,SYSLOG_IDENTIFIER,_PID"], timeout=30)
+    runs, cur, lines = [], None, []
+    for raw in (out or "").splitlines():
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        ts = int(e.get("__REALTIME_TIMESTAMP", "0")) / 1e6
+        mid = e.get("MESSAGE_ID")
+        if mid == J_START:
+            if cur:
+                runs.append(cur)
+            cur = {"start": int(ts), "end": None, "ok": None}
+            lines = []
+        elif cur is None:
+            continue
+        elif mid in (J_DONE, J_DEACT):
+            if e.get("JOB_RESULT", "done") not in ("done", ""):
+                cur["ok"] = False
+            elif cur["ok"] is None:
+                cur["ok"] = True
+            cur["end"] = int(ts)
+        elif mid in (J_FAILED, J_JOBFAIL):
+            cur["ok"] = False
+            cur["end"] = int(ts)
+        elif e.get("SYSLOG_IDENTIFIER") != "systemd" and mid is None:
+            msg = e.get("MESSAGE")
+            if isinstance(msg, list):   # non-UTF8 output comes as bytes
+                try:
+                    msg = bytes(msg).decode("utf-8", "replace")
+                except (TypeError, ValueError):
+                    msg = None
+            if isinstance(msg, str) and msg.strip():
+                lines.append(msg.rstrip()[:300])
+                lines = lines[-12:]
+    if cur:
+        runs.append(cur)
+    return runs[-keep:], lines
+
+
+# ---- where a backup writes to, and how big that is
+PATH_RE = re.compile(r"(?<![\w.$-])(/(?:mnt|media|srv|backup|backups|data|storage|var/backups|home|opt|tank|pool)[\w@%+=:,./-]*)")
+
+
+def _script_text(cmd):
+    """The text of the script a job runs, when it is a readable text file (<64 KB)."""
+    for tok in (cmd or "").split():
+        tok = tok.strip("'\";")
+        if tok.startswith("/") and os.path.isfile(tok):
+            try:
+                if os.path.getsize(tok) < 65536:
+                    with open(tok, "rb") as fh:
+                        data = fh.read()
+                    if b"\0" not in data[:4096]:
+                        return data.decode("utf-8", "replace")
+            except OSError:
+                pass
+    return ""
+
+
+def _du(path, timeout=20):
+    out, err = run_json(["du", "-sxb", path], timeout=timeout, any_exit=True)
+    try:
+        return int((out or "").split()[0]), bool(err)
+    except (ValueError, IndexError):
+        return None, True
+
+
+def backup_targets(*texts):
+    """Folders a job seems to write to: absolute paths named in its description,
+    command or script that exist as folders. Biggest guesses first."""
+    seen, found = set(), []
+    for text in texts:
+        for m in PATH_RE.finditer(text or ""):
+            p = m.group(1).rstrip("/.,;:")
+            for cand in (p, os.path.dirname(p)):
+                if cand and cand not in seen and os.path.isdir(cand) and cand not in ("/mnt", "/media", "/srv", "/home", "/opt", "/data"):
+                    seen.add(cand)
+                    found.append(cand)
+                    break
+    # keep the outermost folders only (a/b and a/b/c -> a/b)
+    found.sort(key=len)
+    keep = []
+    for f in found:
+        if not any(f.startswith(k.rstrip("/") + "/") for k in keep):
+            keep.append(f)
+    return keep[:3]
+
+
+def target_info(path):
+    info = {"path": path}
+    try:
+        st = os.statvfs(path)
+        info["disk_total"] = st.f_blocks * st.f_frsize
+        info["disk_free"] = st.f_bavail * st.f_frsize
+    except OSError:
+        pass
+    size, partial = _du(path)
+    info["size"] = size
+    info["size_partial"] = partial
+    try:
+        kids = [os.path.join(path, k) for k in os.listdir(path)]
+    except OSError:
+        kids = []
+    dated = []
+    for k in kids:
+        if re.search(r"(19|20)\d\d[-_.]?\d\d[-_.]?\d\d", os.path.basename(k)):
+            try:
+                dated.append((os.path.getmtime(k), os.path.basename(k)))
+            except OSError:
+                pass
+    if len(dated) >= 2:
+        dated.sort()
+        info["copies"] = len(dated)
+        info["oldest"] = {"name": dated[0][1], "time": int(dated[0][0])}
+        info["newest"] = {"name": dated[-1][1], "time": int(dated[-1][0])}
+    try:
+        info["modified"] = int(os.path.getmtime(path))
+    except OSError:
+        pass
+    return info
 
 
 def backups_report():
