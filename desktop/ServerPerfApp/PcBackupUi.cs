@@ -76,6 +76,12 @@ namespace ServerPerf
             titles.Children.Add(sub);
             head.Children.Add(titles);
             body.Children.Add(head);
+            if (state == "Running")
+                body.Children.Add(LiveBackupBox(new LiveBackup
+                {
+                    Pc = true, PcName = j.Name, Start = st.RunningSince,
+                    Typical = TypicalDuration(st.Runs.Select(r => Tuple.Create((double)r.Start, (double)r.End, r.Ok))),
+                }));
 
             var cols = new Grid();
             cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

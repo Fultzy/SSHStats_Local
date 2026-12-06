@@ -46,6 +46,19 @@ namespace ServerPerf
         public int Snapshots;
         public long LastPrune;
         public List<string> Output = new List<string>();
+        /// <summary>Live progress of the run that is going now (from restic's status lines); null when idle.</summary>
+        public PcProgress Progress;
+    }
+
+    /// <summary>restic's latest status line while a backup runs.</summary>
+    class PcProgress
+    {
+        public long At;              // when this was written (unix seconds)
+        public string Phase = "";    // "Scanning and backing up", "Applying keep rules", ...
+        public double Percent;       // 0..1
+        public long FilesDone, TotalFiles, BytesDone, TotalBytes;
+        public long SecondsElapsed, SecondsRemaining;
+        public string CurrentFile = "";
     }
 
     /// <summary>restic on the PC, talking to the server over SFTP with the same SSH key the app uses.
@@ -81,7 +94,14 @@ namespace ServerPerf
 
         static void SaveStatus(string name, PcStatus st)
         {
-            try { File.WriteAllText(StatusFile(name), Js.Serialize(st)); } catch (Exception) { }
+            try
+            {
+                // Write a temp file and swap it in, so the app never reads a half-written file.
+                string f = StatusFile(name), tmp = f + ".tmp";
+                File.WriteAllText(tmp, Js.Serialize(st));
+                if (File.Exists(f)) File.Replace(tmp, f, null); else File.Move(tmp, f);
+            }
+            catch (Exception) { }
         }
 
         public static string Protect(string secret)
@@ -194,7 +214,9 @@ namespace ServerPerf
             st.Running = true;
             st.RunningSince = Now();
             st.Output = new List<string>();
+            st.Progress = new PcProgress { At = Now(), Phase = "Starting" };
             SaveStatus(name, st);
+            long lastSave = 0;
             var run = new PcRun { Start = Now() };
             var log = new StringBuilder();
             Action<string> say = l =>
@@ -214,9 +236,33 @@ namespace ServerPerf
                     .Append(" --exclude-caches --exclude-if-present .nobackup");
                 foreach (var e in job.Excludes) args.Append(" --exclude ").Append(Quote(e));
                 foreach (var f in job.Folders) args.Append(' ').Append(Quote(f.TrimEnd('\\')));
+                st.Progress.Phase = "Backing up";
                 code = RunRestic(job, args.ToString(), l =>
                 {
-                    if (l.StartsWith("{\"message_type\":\"summary\""))
+                    if (l.StartsWith("{\"message_type\":\"status\""))
+                    {
+                        try
+                        {
+                            var d = Json.Parse(l);
+                            var pr = st.Progress ?? new PcProgress();
+                            pr.Phase = "Backing up";
+                            pr.Percent = Json.Num(d, "percent_done") ?? 0;
+                            pr.FilesDone = (long)(Json.Num(d, "files_done") ?? 0);
+                            pr.TotalFiles = (long)(Json.Num(d, "total_files") ?? 0);
+                            pr.BytesDone = (long)(Json.Num(d, "bytes_done") ?? 0);
+                            pr.TotalBytes = (long)(Json.Num(d, "total_bytes") ?? 0);
+                            pr.SecondsElapsed = (long)(Json.Num(d, "seconds_elapsed") ?? 0);
+                            pr.SecondsRemaining = (long)(Json.Num(d, "seconds_remaining") ?? 0);
+                            var cur = Json.Arr(d, "current_files");
+                            if (cur != null && cur.Length > 0) pr.CurrentFile = cur[0] as string ?? "";
+                            pr.At = Now();
+                            st.Progress = pr;
+                            // Write at most every 2 seconds; the app reads this file to draw the bar.
+                            if (pr.At - lastSave >= 2) { lastSave = pr.At; SaveStatus(name, st); }
+                        }
+                        catch (Exception) { }
+                    }
+                    else if (l.StartsWith("{\"message_type\":\"summary\""))
                     {
                         var d = Json.Parse(l);
                         st.FilesNew = (long)(Json.Num(d, "files_new") ?? 0);
@@ -244,6 +290,8 @@ namespace ServerPerf
                         Quote(Environment.MachineName), job.KeepDaily, job.KeepWeekly, job.KeepMonthly);
                     bool prune = Now() - st.LastPrune > 7 * 86400;
                     if (prune) keep += " --prune";
+                    st.Progress = new PcProgress { At = Now(), Phase = prune ? "Freeing space on the server" : "Applying keep rules", Percent = 1 };
+                    SaveStatus(name, st);
                     say("Applying the keep rules" + (prune ? " and freeing space (weekly)" : "") + " ...");
                     int fc = RunRestic(job, keep, l => { if (!l.StartsWith("{")) say(l); });
                     if (fc == 0 && prune) st.LastPrune = Now();
@@ -266,6 +314,7 @@ namespace ServerPerf
             st.Runs.Add(run);
             if (st.Runs.Count > 60) st.Runs.RemoveRange(0, st.Runs.Count - 60);
             st.Running = false;
+            st.Progress = null;
             SaveStatus(name, st);
             try { File.AppendAllText(LogFile(name), log.ToString()); } catch (Exception) { }
             return run.Ok ? 0 : 1;

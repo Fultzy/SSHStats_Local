@@ -80,6 +80,7 @@ namespace ServerPerf
         {
             backupTop.Children.Clear();
             backupCards.Children.Clear();
+            liveBackups.Clear();
             StackPanel body;
 
             var refresh = SmallButton("Refresh", "Look for backup jobs again");
@@ -293,6 +294,11 @@ namespace ServerPerf
             titles.Children.Add(sub);
             head.Children.Add(titles);
             body.Children.Add(head);
+            if (Json.Str(j, "result") == "running" && kind == "timer" && !string.IsNullOrEmpty(unit))
+            {
+                var past = Json.Arr(j, "runs").Select(r => Tuple.Create(Json.Num(r, "start") ?? 0, Json.Num(r, "end") ?? 0, Json.Get(r, "ok") is bool && (bool)Json.Get(r, "ok")));
+                body.Children.Add(LiveBackupBox(new LiveBackup { Unit = unit, Start = ls ?? NowUnix(), Typical = TypicalDuration(past) }));
+            }
 
             // ---- two columns. Left: when it runs, its run history, the command.
             // Right: where it goes, and what it printed last time.

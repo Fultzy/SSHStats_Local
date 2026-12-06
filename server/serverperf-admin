@@ -18,6 +18,7 @@ can't be used for anything else:
   du PATH                     the biggest folders directly under PATH
   backup-run UNIT             start a timer-driven backup job now (only units that look like backups)
   backup-stop UNIT            stop a backup job that is running
+  backup-progress UNIT        how far a running backup job is: data read and written so far, current file
   backup-timer TIMER on|off   resume or pause a backup job's schedule
   backup-schedule TIMER WHEN  change when it runs (writes a drop-in):
                               hourly | every N(2,3,4,6,8,12)h | daily HH:MM | weekdays HH:MM |
@@ -307,6 +308,62 @@ def backup_service(unit):
                 BACKUP_RE.search(p.get("ExecStart", "")) or BACKUP_RE.search(p.get("Description", "")))
 
 
+SKIP_FILE_RE = re.compile(r"^/(proc|sys|dev|run)/|\.log$|/journal/|^/var/log/|\.so(\.[\d.]+)?$|^/usr/(lib|bin|sbin)/|^/etc/ld\.so")
+
+
+def backup_progress(unit):
+    """Live numbers for a running backup service: bytes read and written by all its processes
+    (from /proc/PID/io, so it works for any tool) and the file it has open right now."""
+    p = unit_props(unit, ["ActiveState", "ControlGroup", "ExecMainStartTimestampMonotonic", "ExecMainStartTimestamp"])
+    running = p.get("ActiveState") in ("active", "activating")
+    res = {"running": running, "read_bytes": 0, "write_bytes": 0, "processes": 0, "current_file": "", "programs": []}
+    cg = p.get("ControlGroup", "").strip()
+    if not running or not cg or cg == "/" or ".." in cg:
+        return res
+    pids = set()
+    for root in ("/sys/fs/cgroup", "/sys/fs/cgroup/unified", "/sys/fs/cgroup/systemd"):
+        base = os.path.join(root, cg.lstrip("/"))
+        for dirpath, _, files in os.walk(base):
+            if "cgroup.procs" in files:
+                try:
+                    pids.update(int(x) for x in open(os.path.join(dirpath, "cgroup.procs")).read().split())
+                except (OSError, ValueError):
+                    pass
+        if pids:
+            break
+    progs, best, best_pos = [], "", -1
+    for pid in sorted(pids):
+        try:
+            io = dict(l.split(": ", 1) for l in open("/proc/%d/io" % pid).read().splitlines())
+            res["read_bytes"] += int(io.get("read_bytes", 0))
+            res["write_bytes"] += int(io.get("write_bytes", 0))
+            res["processes"] += 1
+            comm = open("/proc/%d/comm" % pid).read().strip()
+            if comm not in progs:
+                progs.append(comm)
+        except (OSError, ValueError):
+            continue
+        try:
+            for fd in os.listdir("/proc/%d/fd" % pid):
+                try:
+                    target = os.readlink("/proc/%d/fd/%s" % (pid, fd))
+                except OSError:
+                    continue
+                if not target.startswith("/") or SKIP_FILE_RE.search(target) or target.endswith(" (deleted)"):
+                    continue
+                try:
+                    pos = int(open("/proc/%d/fdinfo/%s" % (pid, fd)).readline().split()[1])
+                except (OSError, ValueError, IndexError):
+                    pos = 0
+                if pos >= best_pos and os.path.isfile(target):
+                    best, best_pos = target, pos
+        except OSError:
+            pass
+    res["programs"] = progs[:6]
+    res["current_file"] = best[:300]
+    return res
+
+
 def backup_timer(timer):
     """The service a backup timer starts, or None if it isn't a backup timer."""
     if not UNIT_RE.match(timer) or not timer.endswith(".timer"):
@@ -470,6 +527,11 @@ def main(argv):
             return out(False, "%s is already running" % args[0])
         code, text = run(["systemctl", "start", "--no-block", "--", args[0]], timeout=60)
         return out(code == 0, ("%s started" % args[0]) if code == 0 else text.strip()[-400:])
+
+    if act == "backup-progress":
+        if len(args) != 1 or not UNIT_RE.match(args[0]) or not args[0].endswith(".service") or not backup_service(args[0]):
+            return out(False, "not a backup job")
+        return out(True, "progress", **backup_progress(args[0]))
 
     if act == "backup-stop":
         if len(args) != 1 or not UNIT_RE.match(args[0]) or not args[0].endswith(".service") or not backup_service(args[0]):
