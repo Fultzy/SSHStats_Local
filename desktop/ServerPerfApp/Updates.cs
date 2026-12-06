@@ -30,6 +30,7 @@ namespace ServerPerf
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             var install = SmallButton("Install updates", "apt-get update, then apt-get upgrade, on the server");
             install.IsEnabled = false;
+            install.Tag = "on";
             var restart = SmallButton("Restart server", "Restart the server in 1 minute");
             restart.Visibility = Visibility.Collapsed;
             var cancel = SmallButton("Cancel restart");

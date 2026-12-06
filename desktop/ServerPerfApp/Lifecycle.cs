@@ -40,6 +40,7 @@ namespace ServerPerf
                 }
                 menu.Items.Add(new Separator());
                 item("Delete...", !running, running ? "Stop it first" : "Delete it for good", () => DeleteInstance(name, source, Json.Arr(i, "snapshots").Length));
+                TrackMenu(menu);
                 menu.IsOpen = true;
             };
             return more;

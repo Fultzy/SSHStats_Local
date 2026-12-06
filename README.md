@@ -316,6 +316,10 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Remote desktop size** in Settings: full screen at your monitor's
   resolution (default), a window that fills the screen, or 1920 × 1080 /
   2560 × 1440. Ctrl+Alt+Break switches full screen on and off in Remote Desktop.
+- Buttons have a visible fill and border; the main action is blue and
+  destructive ones (delete, force off) are red. Menus, drop-down lists, check
+  boxes and radio buttons are dark too. The cards don't redraw while a menu is
+  open or a mouse button is held, so menus stay put and clicks aren't lost.
 - All pop-up windows and questions use the same dark title bar and border as
   the main window. These run as your user through
   `serverstat.py --instance ACTION NAME`, which the incus-admin or docker group

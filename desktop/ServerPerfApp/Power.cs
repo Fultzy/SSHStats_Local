@@ -243,6 +243,8 @@ namespace ServerPerf
             var forceRestart = SmallButton("Force restart", "Like pressing reset: for a frozen server");
             var forceOff = SmallButton("Force off", "Like holding the power button: for a frozen server");
             var forget = SmallButton("Forget", "Remove the saved iDRAC sign-in for this server");
+            on.Tag = "on";
+            forceRestart.Tag = forceOff.Tag = "danger";
             foreach (var b in new[] { state, on, gracefulOff, forceRestart, forceOff, forget }) row2.Children.Add(b);
             sp.Children.Add(row2);
             var idStatus = Text("", 13, Theme.Dim);

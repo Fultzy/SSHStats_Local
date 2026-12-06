@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -113,6 +114,12 @@ namespace ServerPerf
         /// The first button is the default (Enter); the last is Cancel (Escape) when there are two or more.</summary>
         public static int Ask(Window owner, string text, string title, params string[] buttons)
         {
+            return Ask(owner, text, title, false, buttons);
+        }
+
+        /// <summary>As Ask; with danger the first button is red (for deleting or cutting power).</summary>
+        public static int Ask(Window owner, string text, string title, bool danger, params string[] buttons)
+        {
             if (buttons == null || buttons.Length == 0) buttons = new[] { "OK" };
             var dlg = new DarkWindow(title, false) { Width = 460, SizeToContent = SizeToContent.Height, MaxHeight = 700 };
             if (owner != null && owner.IsVisible) { dlg.Owner = owner; dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
@@ -127,7 +134,7 @@ namespace ServerPerf
                 int k = i;
                 var b = new Button { Content = buttons[i], MinWidth = 86, Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(8, 0, 0, 0),
                     IsDefault = i == 0, IsCancel = buttons.Length > 1 && i == buttons.Length - 1 };
-                if (i == 0) b.Tag = "on";
+                if (i == 0) b.Tag = danger ? "danger" : "on";
                 b.Click += (s, e) => { result = k; dlg.Close(); };
                 row.Children.Add(b);
             }
@@ -149,7 +156,7 @@ namespace ServerPerf
             var box = new TextBox { Text = initial ?? "", Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(4) };
             sp.Children.Add(box);
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
-            var go = new Button { Content = ok, MinWidth = 86, Padding = new Thickness(12, 4, 12, 5), IsDefault = true, Tag = "on" };
+            var go = new Button { Content = ok, MinWidth = 86, Padding = new Thickness(12, 4, 12, 5), IsDefault = true, Tag = ok == "Delete" ? "danger" : "on" };
             var no = new Button { Content = "Cancel", MinWidth = 86, Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
             go.Click += (s, e) => { result = box.Text; dlg.Close(); };
             no.Click += (s, e) => dlg.Close();
@@ -182,7 +189,9 @@ namespace ServerPerf
         /// <summary>Ask before doing something. The OK button says what happens (yes, or the title).</summary>
         bool Confirm(string question, string action, Window owner = null, string yes = null)
         {
-            return DarkWindow.Ask(owner ?? this, question, "ServerPerf - " + action, yes ?? action, "Cancel") == 0;
+            string y = yes ?? action;
+            bool danger = new[] { "Delete", "Force", "Stop", "Shut down", "Restore", "Trim", "Remove", "Clean" }.Any(w => y.StartsWith(w));
+            return DarkWindow.Ask(owner ?? this, question, "ServerPerf - " + action, danger, y, "Cancel") == 0;
         }
 
         void Tell(string text, string title, Window owner = null)

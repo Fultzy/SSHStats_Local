@@ -103,6 +103,7 @@ namespace ServerPerf
             var snapBar = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             var selOld = SmallButton("Select older than 30 days");
             var delSel = SmallButton("Delete selected");
+            delSel.Tag = "danger";
             snapBar.Children.Add(selOld);
             snapBar.Children.Add(delSel);
             sp.Children.Add(snapBar);
