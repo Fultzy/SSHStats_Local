@@ -193,7 +193,7 @@ namespace ServerPerf
             {
                 string n = name.Text.Trim(), img = image.Text.Trim();
                 int c, m, d;
-                Func<string, bool> bad = msg => { status.Text = msg; status.Foreground = Theme.B(Theme.Red); return false; };
+                Func<string, bool> bad = why => { status.Text = why; status.Foreground = Theme.B(Theme.Red); return false; };
                 if (!InstNameRe.IsMatch(n)) { bad("The name may use letters, digits and dashes, and must start with a letter."); return; }
                 if (Json.Arr(lastSample, "instances").Any(x => Json.Str(x, "name") == n)) { bad(n + " already exists. Pick another name."); return; }
                 if (!Regex.IsMatch(img, @"^[A-Za-z0-9-]{1,40}:[A-Za-z0-9._/-]{1,100}$")) { bad("Enter an image like images:debian/12"); return; }
