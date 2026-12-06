@@ -14,6 +14,8 @@ namespace ServerPerf
         ScrollViewer instPage;
         readonly FlowPanel instTop = new FlowPanel { MinColumn = 420, MaxColumns = 2 };
         readonly FlowPanel instCards = new FlowPanel { MinColumn = 330, MaxColumns = 4 };
+        readonly FlowPanel instStopped = new FlowPanel { MinColumn = 330, MaxColumns = 4 };
+        readonly TextBlock instStoppedHead = Text("", 18, Theme.Title, FontWeights.SemiBold);
         readonly FlowPanel instHistory = new FlowPanel { MinColumn = 520, MaxColumns = 2 };
         readonly WrapPanel instRangeBar = new WrapPanel { Margin = new Thickness(7, 14, 7, 0) };
         readonly TextBlock instHistoryStatus = Text("", 13, Theme.Dim);
@@ -25,6 +27,10 @@ namespace ServerPerf
             var stack = new StackPanel { Margin = new Thickness(14, 0, 14, 14) };
             stack.Children.Add(instTop);
             stack.Children.Add(instCards);
+            instStoppedHead.Margin = new Thickness(7, 14, 7, 6);
+            instStoppedHead.Visibility = Visibility.Collapsed;
+            stack.Children.Add(instStoppedHead);
+            stack.Children.Add(instStopped);
 
             var head = new DockPanel { LastChildFill = false };
             var ht = Text("History", 18, Theme.Title, FontWeights.SemiBold);
@@ -91,6 +97,8 @@ namespace ServerPerf
         {
             instTop.Children.Clear();
             instCards.Children.Clear();
+            instStopped.Children.Clear();
+            instStoppedHead.Visibility = Visibility.Collapsed;
             StackPanel body;
 
             if (Json.Get(d, "instances") == null && Json.Get(d, "instance_errors") == null)
@@ -170,9 +178,14 @@ namespace ServerPerf
 
             MakeGrowable(sum);
 
-            // ---- one card per instance; stopped ones keep their own tile, dimmed
+            // ---- one card per instance; stopped ones get their own section below
             foreach (var i in running) instCards.Children.Add(InstanceCard(i));
-            foreach (var i in stopped) instCards.Children.Add(StoppedCard(i));
+            foreach (var i in stopped) instStopped.Children.Add(StoppedCard(i));
+            if (stopped.Length > 0)
+            {
+                instStoppedHead.Text = "Stopped (" + stopped.Length + ")";
+                instStoppedHead.Visibility = Visibility.Visible;
+            }
         }
 
         Border StoppedCard(object i)
