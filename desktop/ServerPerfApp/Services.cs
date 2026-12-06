@@ -47,18 +47,6 @@ namespace ServerPerf
             return Json.Get(r, "ok") is bool && (bool)Json.Get(r, "ok");
         }
 
-        /// <summary>A plain dark window owned by the main window, for logs, lists and progress.</summary>
-        Window ToolWindow(string title, double w, double h)
-        {
-            var win = new Window
-            {
-                Title = title, Width = w, Height = h, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Background = Theme.Back, Foreground = Theme.Text, ShowInTaskbar = false, FontFamily = FontFamily,
-            };
-            win.KeyDown += (s, e) => { if (e.Key == Key.Escape) win.Close(); };
-            return win;
-        }
-
         /// <summary>Start, stop or restart a service, after a confirm for stop and restart.</summary>
         async Task<bool> ServiceAction(string action, string unit, Window owner = null)
         {
@@ -66,7 +54,7 @@ namespace ServerPerf
             if (!UnitName.IsMatch(unit ?? "") || (action != "start" && action != "stop" && action != "restart")) return false;
             if (action == "stop" && NoStop.Contains(unit))
             {
-                MessageBox.Show(owner ?? this, unit + " can't be stopped from the app: it would cut off the connection to the server.", "ServerPerf");
+                Tell(unit + " can't be stopped from the app: it would cut off the connection to the server.", "Stop service", owner);
                 return false;
             }
             if (action == "stop" && !Confirm(unit + "\n\nStop this service on " + srv + "? Whatever it provides stops until it is started again.", "Stop service", owner))
@@ -79,7 +67,7 @@ namespace ServerPerf
             bool ok = IsOk(res);
             string msg = Json.Str(res, "message") ?? "no answer";
             svcNotes[unit] = Tuple.Create(msg, ok ? Theme.Green : Theme.Red, DateTime.Now.AddSeconds(ok ? 20 : 90));
-            if (!ok && owner != null) MessageBox.Show(owner, msg, "ServerPerf - " + unit);
+            if (!ok && owner != null) Tell(msg, unit, owner);
             return ok;
         }
 

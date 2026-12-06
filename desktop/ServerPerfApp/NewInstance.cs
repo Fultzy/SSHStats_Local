@@ -26,7 +26,7 @@ namespace ServerPerf
             bool running = false;
             win.Closing += (s, e) =>
             {
-                if (running && !Confirm("The new instance keeps being created on the server; you just won't see the progress here. Close anyway?", "Still creating", win))
+                if (running && !Confirm("The new instance keeps being created on the server; you just won't see the progress here. Close anyway?", "Still creating", win, "Close"))
                     e.Cancel = true;
             };
             win.Closed += (s, e) => newInstWindow = null;
@@ -216,7 +216,7 @@ namespace ServerPerf
                 }
                 if (!Confirm("Create " + (vm ? "VM" : "container") + " " + n + " on " + srv + "?\n\n" + img + "\n"
                     + (c > 0 ? c + " CPU, " : "") + (m > 0 ? m + " GiB memory, " : "") + (d > 0 ? d + " GiB disk, " : "") + "pool " + (pl ?? "default")
-                    + (desk ? "\n\nThen it installs Remote Desktop inside and creates user " + duser.Text.Trim() + "." : ""), "Create instance", win)) return;
+                    + (desk ? "\n\nThen it installs Remote Desktop inside and creates user " + duser.Text.Trim() + "." : ""), "Create instance", win, "Create")) return;
 
                 running = true;
                 create.IsEnabled = false;
@@ -266,6 +266,131 @@ namespace ServerPerf
             };
             win.Show();
             load();
+        }
+
+        /// <summary>Install Remote Desktop in an existing VM (or try again after a failed setup).</summary>
+        void ShowDesktopSetup(string name)
+        {
+            if (!SafeName.IsMatch(name ?? "") || name.Contains("/")) return;
+            string srv = server;
+            var win = ToolWindow("Set up desktop - " + name, 720, 640);
+            bool running = false;
+            win.Closing += (s, e) =>
+            {
+                if (running && !Confirm("The setup keeps going on the server; you just won't see the progress here. Close anyway?", "Still working", win, "Close"))
+                    e.Cancel = true;
+            };
+            var sp = new StackPanel { Margin = new Thickness(18) };
+            win.Content = new ScrollViewer { Content = sp, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var note = Text("Installs xrdp inside " + name + " and creates this user (or sets its password if it exists). The VM needs a working "
+                + "internet connection to download xrdp. For an Ubuntu desktop VM; on other systems the install may differ.", 13, Theme.Dim);
+            note.TextWrapping = TextWrapping.Wrap;
+            note.Margin = new Thickness(0, 0, 0, 10);
+            sp.Children.Add(note);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var duser = new TextBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Text = (Environment.UserName ?? "").ToLowerInvariant() };
+            if (!DeskUserRe.IsMatch(duser.Text) || duser.Text == "ubuntu" || duser.Text == "root") duser.Text = "desk";
+            Func<PasswordBox> pwBox = () => new PasswordBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Background = Theme.ChartBack,
+                Foreground = Theme.Text, BorderBrush = Theme.CardEdge, Padding = new Thickness(6, 4, 6, 4), CaretBrush = Theme.Text };
+            var dpw = pwBox();
+            var dpw2 = pwBox();
+            int r = 0;
+            foreach (var pair in new[] { Tuple.Create("User", (FrameworkElement)duser), Tuple.Create("Password", (FrameworkElement)dpw), Tuple.Create("Again", (FrameworkElement)dpw2) })
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var t = Text(pair.Item1, 13, Theme.Title);
+                t.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetRow(t, r);
+                Grid.SetRow(pair.Item2, r);
+                Grid.SetColumn(pair.Item2, 1);
+                pair.Item2.Margin = new Thickness(0, 4, 0, 4);
+                grid.Children.Add(t);
+                grid.Children.Add(pair.Item2);
+                r++;
+            }
+            sp.Children.Add(grid);
+            var go = SmallButton("Set up desktop");
+            go.HorizontalAlignment = HorizontalAlignment.Left;
+            go.Margin = new Thickness(0, 14, 0, 0);
+            sp.Children.Add(go);
+            var status = Text("", 13, Theme.Dim);
+            status.TextWrapping = TextWrapping.Wrap;
+            status.Margin = new Thickness(0, 10, 0, 0);
+            sp.Children.Add(status);
+            var progress = new ProgressBar { Height = 4, Margin = new Thickness(0, 8, 0, 0), IsIndeterminate = true, Visibility = Visibility.Collapsed,
+                Foreground = Theme.B(Theme.Accent), Background = Theme.ChartBack, BorderThickness = new Thickness(0) };
+            sp.Children.Add(progress);
+            var box = new TextBox
+            {
+                IsReadOnly = true, FontFamily = new FontFamily("Consolas"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Height = 260,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Theme.ChartBack, Foreground = Theme.Text,
+                BorderBrush = Theme.CardEdge, Padding = new Thickness(8), Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed,
+            };
+            sp.Children.Add(box);
+            var copy = SmallButton("Copy output");
+            copy.HorizontalAlignment = HorizontalAlignment.Left;
+            copy.Margin = new Thickness(0, 8, 0, 0);
+            copy.Visibility = Visibility.Collapsed;
+            copy.Click += (s, e) => { try { Clipboard.SetText(box.Text ?? ""); } catch (Exception) { } };
+            sp.Children.Add(copy);
+            var open = SmallButton("Open desktop");
+            open.HorizontalAlignment = HorizontalAlignment.Left;
+            open.Margin = new Thickness(0, 8, 0, 0);
+            open.Visibility = Visibility.Collapsed;
+            sp.Children.Add(open);
+
+            go.Click += async (s, e) =>
+            {
+                string u = duser.Text.Trim();
+                Action<string> bad = why => { status.Text = why; status.Foreground = Theme.B(Theme.Red); };
+                if (!DeskUserRe.IsMatch(u) || u == "root" || u == "ubuntu") { bad("Pick a lower-case desktop user name (not root or ubuntu)."); return; }
+                if (dpw.Password.Length < 6) { bad("The password needs at least 6 characters."); return; }
+                if (dpw.Password != dpw2.Password) { bad("The two passwords don't match."); return; }
+                var spec = new Dictionary<string, object> { { "user", u }, { "password", dpw.Password } };
+                running = true;
+                go.IsEnabled = false;
+                status.Foreground = Theme.Text;
+                status.Text = "Starting ...";
+                progress.Visibility = box.Visibility = copy.Visibility = Visibility.Visible;
+                box.Clear();
+                Dictionary<string, object> res;
+                try
+                {
+                    string json = await Ssh.RunStream(srv, Config.Python + " " + Config.RemoteScript + " --desktop-setup " + name,
+                        new JavaScriptSerializer().Serialize(spec), pr => Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            box.AppendText((Json.Str(pr, "line") ?? "") + Environment.NewLine);
+                            box.ScrollToEnd();
+                            if (Json.Str(pr, "step") != null) status.Text = Json.Str(pr, "step") + " ...";
+                        })));
+                    res = Json.Parse(json);
+                }
+                catch (Exception ex)
+                {
+                    res = new Dictionary<string, object> { { "ok", false }, { "message", ex.Message } };
+                }
+                running = false;
+                progress.Visibility = Visibility.Collapsed;
+                bool ok = IsOk(res);
+                string m = Json.Str(res, "message") ?? "no answer";
+                if (m.Contains("unrecognized arguments")) m = "The server script is too old for this. Run the server update command.";
+                status.Text = m;
+                status.Foreground = Theme.B(ok ? Theme.Green : Theme.Red);
+                go.IsEnabled = true;
+                dpw.Password = dpw2.Password = "";
+                if (ok)
+                {
+                    open.Visibility = Visibility.Visible;
+                    open.Click += (s2, e2) =>
+                    {
+                        var inst = Json.Arr(lastSample, "instances").FirstOrDefault(x => Json.Str(x, "name") == name);
+                        OpenDesktop(name, Json.Str(inst, "ipv4"), u);
+                    };
+                }
+            };
+            win.Show();
         }
     }
 }

@@ -304,7 +304,13 @@ part of Windows 10 and 11. It uses the same server as the console view
   password goes over SSH on stdin, never on a command line). Such VMs get a
   **Desktop** button: it opens an SSH tunnel from your PC to the VM's port 3389
   and starts Windows Remote Desktop (mstsc) on it, so nothing extra is opened on
-  your network. The tunnel closes when Remote Desktop does. These run as your user through
+  your network. The tunnel closes when Remote Desktop does. A running VM without
+  remote desktop gets **Set up desktop**, which runs the same setup (also the
+  way to retry one that failed). The setup first waits up to 3 minutes for the
+  VM's network, and if it never works it prints the VM's addresses, routes and
+  DNS servers so you can see why.
+- All pop-up windows and questions use the same dark title bar and border as
+  the main window. These run as your user through
   `serverstat.py --instance ACTION NAME`, which the incus-admin or docker group
   already allows.
 - **Services and updates** card on the Overview: failed services (hover for the

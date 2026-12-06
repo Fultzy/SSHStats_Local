@@ -134,7 +134,7 @@ namespace ServerPerf
                 bool reboot = Json.Get(res, "reboot_required") is bool && (bool)Json.Get(res, "reboot_required");
                 offerRestart(reboot);
                 if (ok && reboot && Confirm("The updates need a restart of " + srv + " to finish.\n\nRestart it now? "
-                    + "It goes down in 1 minute, and everything on it (VMs and containers too) stops until it is back.", "Restart needed", win))
+                    + "It goes down in 1 minute, and everything on it (VMs and containers too) stops until it is back.", "Restart needed", win, "Restart now"))
                     await RestartServer(srv, status, cancel, win);
             };
 
@@ -153,7 +153,7 @@ namespace ServerPerf
 
             win.Closing += (s, e) =>
             {
-                if (running && !Confirm("The updates keep installing on the server; you just won't see the progress here.\n\nClose anyway?", "Updates running", win))
+                if (running && !Confirm("The updates keep installing on the server; you just won't see the progress here.\n\nClose anyway?", "Updates running", win, "Close"))
                     e.Cancel = true;
             };
             win.Closed += (s, e) => updatesWindow = null;
@@ -168,7 +168,7 @@ namespace ServerPerf
             status.Text = ok ? "Restarting in 1 minute. The app reconnects by itself once the server is back." : Json.Str(r, "message");
             status.Foreground = Theme.B(ok ? Theme.Yellow : Theme.Red);
             if (ok) cancel.Visibility = Visibility.Visible;
-            else MessageBox.Show(owner, status.Text, "ServerPerf - restart");
+            else Tell(status.Text, "Restart", owner);
         }
     }
 }

@@ -1230,7 +1230,22 @@ def stream_cmd(cmd, stdin_text=None):
 DESKTOP_SCRIPT = r"""set -e
 export DEBIAN_FRONTEND=noninteractive
 U=__USER__
-echo "Waiting for the system inside to finish starting ..."
+echo "Waiting for the network inside the VM ..."
+ok=0
+for i in $(seq 1 36); do
+  if getent hosts archive.ubuntu.com >/dev/null 2>&1; then ok=1; break; fi
+  sleep 5
+done
+if [ "$ok" = 0 ]; then
+  echo "NETWORK PROBLEM: the VM still can't look up archive.ubuntu.com after 3 minutes, so it can't download xrdp."
+  echo "--- its addresses:"; ip -4 -br addr 2>&1 || true
+  echo "--- its routes:"; ip route 2>&1 || true
+  echo "--- its DNS servers:"; (resolvectl dns 2>/dev/null || grep nameserver /etc/resolv.conf) 2>&1 || true
+  if ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then echo "--- 1.1.1.1 answers, so the way out works and only DNS (name lookups) is broken."
+  else echo "--- 1.1.1.1 doesn't answer either, so the VM has no way out to the internet at all."; fi
+  exit 3
+fi
+echo "Network OK. Waiting for the system inside to finish starting ..."
 for i in $(seq 1 60); do
   if ! pgrep -x apt-get >/dev/null && ! pgrep -f unattended-upgrade >/dev/null && ! pgrep -x dpkg >/dev/null; then break; fi
   sleep 5
@@ -1318,20 +1333,54 @@ def launch_instance(spec):
     if not desktop:
         return {"ok": True, "message": "%s is up" % name}
 
-    emit({"line": "Waiting for the VM to boot ...", "step": "Waiting for %s to boot" % name})
+    return desktop_setup(name, desktop)
+
+
+def network_hints():
+    """Host-side clues for an instance with no internet."""
+    hints = []
+    if shutil.which("docker") or os.path.exists("/var/run/docker.sock"):
+        hints.append("Docker is installed on this server. Docker sets the firewall to drop forwarded traffic, which "
+                     "often cuts Incus VMs and containers off from the internet. The usual fix (as root): "
+                     "iptables -I DOCKER-USER -i incusbr0 -j ACCEPT ; "
+                     "iptables -I DOCKER-USER -o incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
+    return hints
+
+
+def desktop_setup(name, desktop):
+    """Install xrdp and create the desktop user inside a running Incus VM. Safe to run again."""
+    import signal
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    exe = shutil.which("incus")
+    if not exe:
+        return {"ok": False, "message": "incus is not installed"}
+    if not INST_NAME_RE.match(name or ""):
+        return {"ok": False, "message": "bad instance name"}
+    u, pw = str((desktop or {}).get("user") or ""), str((desktop or {}).get("password") or "")
+    if not USER_RE.match(u) or u in ("root", "ubuntu", "xrdp"):
+        return {"ok": False, "message": "pick a lower-case user name for the desktop (not root or ubuntu)"}
+    if len(pw) < 6 or "\n" in pw or "\r" in pw or "\0" in pw:
+        return {"ok": False, "message": "the desktop password needs at least 6 characters, on one line"}
+    emit({"line": "Waiting for %s to boot ..." % name, "step": "Waiting for %s to boot" % name})
     deadline = time.time() + 600
     while True:
         p = subprocess.run([exe, "exec", name, "--", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if p.returncode == 0:
             break
         if time.time() > deadline:
-            return {"ok": False, "message": "%s was created, but it didn't finish booting within 10 minutes" % name}
+            return {"ok": False, "message": "%s didn't finish booting within 10 minutes (is it running?)" % name}
         time.sleep(5)
     emit({"line": "Setting up remote desktop inside %s ..." % name, "step": "Installing remote desktop (a few minutes)"})
     script = DESKTOP_SCRIPT.replace("__USER__", u).replace("__PASSWORD__", pw)
     code = stream_cmd([exe, "exec", name, "--", "bash", "-s"], stdin_text=script)
+    if code == 3:
+        for h in network_hints():
+            emit({"line": "HINT: " + h})
+        return {"ok": False, "message": "%s is running but has no working internet, so the desktop setup can't download xrdp. "
+                "See the network details above. Once it's fixed, use Set up desktop on %s to try again." % (name, name)}
     if code != 0:
-        return {"ok": False, "message": "%s is running, but the remote desktop setup failed (see the output above)" % name}
+        return {"ok": False, "message": "%s is running, but the remote desktop setup failed (see the output above). "
+                "Set up desktop on %s tries again." % (name, name)}
     run_json([exe, "config", "set", name, "user.serverperf.rdp_user=" + u])
     return {"ok": True, "message": "%s is ready. Open desktop signs in as %s" % (name, u), "rdp_user": u}
 
@@ -2067,6 +2116,7 @@ def main():
     ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
     ap.add_argument("--upgradable", action="store_true", help="list packages waiting to be updated as JSON (for the desktop app)")
     ap.add_argument("--incus-options", action="store_true", help="storage pools, profiles and image presets as JSON (for the desktop app)")
+    ap.add_argument("--desktop-setup", metavar="NAME", help="install remote desktop in a VM; user and password as JSON on stdin (for the desktop app)")
     ap.add_argument("--launch", action="store_true", help="create an instance from a JSON spec on stdin (for the desktop app)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
@@ -2097,6 +2147,13 @@ def main():
         return
     if args.incus_options:
         print(json.dumps(incus_options(), separators=(",", ":")))
+        return
+    if args.desktop_setup:
+        try:
+            spec = json.loads(sys.stdin.readline() or "{}")
+        except ValueError:
+            spec = None
+        emit(desktop_setup(args.desktop_setup, spec) if isinstance(spec, dict) else {"ok": False, "message": "bad request"})
         return
     if args.launch:
         try:

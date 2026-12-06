@@ -135,11 +135,10 @@ namespace ServerPerf
                         if (!Confirm("Restore " + name + " to snapshot " + snap + "?\n\nEverything that changed in " + name + " since then "
                             + "(files, installed software, settings, data) is thrown away and can't be brought back. "
                             + "If it is running, it restarts.", "Restore snapshot", win)) return;
-                        var first = MessageBox.Show(win, "Take a snapshot of " + name + " as it is right now first, so you can come back to it?\n\n"
-                            + "Yes (recommended): snapshot now, then restore.\nNo: restore without saving the current state.",
-                            "ServerPerf - Save current state first?", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
-                        if (first == MessageBoxResult.Cancel) return;
-                        if (first == MessageBoxResult.Yes)
+                        int first = DarkWindow.Ask(win, "Take a snapshot of " + name + " as it is right now first, so you can come back to it?",
+                            "ServerPerf - Save current state first?", "Snapshot, then restore", "Restore without saving", "Cancel");
+                        if (first != 0 && first != 1) return;
+                        if (first == 0)
                         {
                             say("Saving the current state first ...", Theme.Yellow);
                             if (!await act("snapshot", "before-restore-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"))) return;
@@ -167,7 +166,7 @@ namespace ServerPerf
             timer.Start();
             win.Closing += (s, e) =>
             {
-                if (busy && !Confirm("A snapshot action is still running on the server; it will finish there. Close anyway?", "Still working", win))
+                if (busy && !Confirm("A snapshot action is still running on the server; it will finish there. Close anyway?", "Still working", win, "Close"))
                     e.Cancel = true;
             };
             win.Closed += (s, e) => { timer.Stop(); snapWindows.Remove(name); };
