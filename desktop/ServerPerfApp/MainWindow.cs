@@ -180,7 +180,7 @@ namespace ServerPerf
 
         Chart LiveChart(double height, double min, double max, params Tuple<string, string, Color>[] series)
         {
-            var c = new Chart(height) { Min = min, Max = max, Slots = LiveSlots, IsHitTestVisible = false };
+            var c = new Chart(height) { Min = min, Max = max, Slots = LiveSlots, LiveStep = Config.Interval };
             c.Set(series.Select(s => new Series(s.Item1, LiveValues(s.Item2), s.Item3)).ToArray());
             return c;
         }
