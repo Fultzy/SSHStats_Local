@@ -16,6 +16,7 @@ can't be used for anything else:
   reboot | shutdown           restart or power off the server (in 1 minute)
   cancel-shutdown             call off a pending reboot or shutdown
   du PATH                     the biggest folders directly under PATH
+  backup-run UNIT             start a timer-driven backup job now (only units that look like backups)
   install-tool ID             install one tool the app can use (output streams live):
                               incus lxd docker podman smartmontools perccli nvidia ipmitool
 """
@@ -271,6 +272,12 @@ def install_tool(tid, user):
     return out(False, "unknown tool")
 
 
+# Same rule as serverstat.py's backup finder.
+BACKUP_RE = re.compile(r"backup|restic|borg|rsnapshot|duplicati|duplicity|timeshift|rclone|rsync|sanoid|syncoid|"
+                       r"zfs\s+send|incus\s+export|lxc\s+export|vzdump|kopia|urbackup|bacula|bareos|veeam|autorestic|borgmatic|"
+                       r"rdiff-backup|snapper|zrepl|pbs|proxmox-backup", re.I)
+
+
 def main(argv):
     if os.geteuid() != 0:
         return out(False, "serverperf-admin must run as root (through sudo)")
@@ -355,6 +362,20 @@ def main(argv):
         rows.sort(key=lambda r: -r["bytes"])
         total = next((int(l.split("\t")[0]) for l in text.splitlines() if l.endswith("\t" + path) and l.split("\t")[0].isdigit()), None)
         return out(bool(rows) or code == 0, "%d folders" % len(rows), path=path, total=total, rows=rows[:30])
+
+    if act == "backup-run":
+        if len(args) != 1 or not UNIT_RE.match(args[0]) or not args[0].endswith(".service"):
+            return out(False, "bad unit name")
+        _, text = run(["systemctl", "show", args[0], "-p", "ExecStart,Description,TriggeredBy,ActiveState", "--no-pager"], timeout=20)
+        props = dict(l.partition("=")[::2] for l in text.splitlines())
+        if not props.get("TriggeredBy", "").strip():
+            return out(False, "%s isn't run by a timer" % args[0])
+        if not (BACKUP_RE.search(args[0]) or BACKUP_RE.search(props.get("ExecStart", "")) or BACKUP_RE.search(props.get("Description", ""))):
+            return out(False, "%s doesn't look like a backup job" % args[0])
+        if props.get("ActiveState") in ("active", "activating"):
+            return out(False, "%s is already running" % args[0])
+        code, text = run(["systemctl", "start", "--no-block", "--", args[0]], timeout=60)
+        return out(code == 0, ("%s started" % args[0]) if code == 0 else text.strip()[-400:])
 
     if act == "install-tool":
         if len(args) != 1 or args[0] not in TOOLS:

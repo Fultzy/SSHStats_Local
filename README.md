@@ -258,6 +258,17 @@ useful is missing ("Don't ask again" remembers per server).
 
 The Instances tab shows Incus, LXD, Docker and Podman side by side.
 
+**Backups tab.** Lists every backup job the server script can find, whatever
+tool runs it: systemd timers, `/etc/crontab`, `/etc/cron.d`, the cron.daily /
+weekly / monthly folders and your own crontab, when the job's name or command
+mentions a backup tool (restic, borg, borgmatic, kopia, rsnapshot, rsync,
+rclone, duplicati, duplicity, timeshift, sanoid/syncoid, zfs send, incus
+export, ...), plus Incus/LXD instances with automatic snapshots
+(`snapshots.schedule`). Each card shows the schedule, last run, how long it
+took, next run and whether it failed. Timer jobs have **Run now** (through the
+root helper, which only starts timer-run units that look like backups) and
+**Logs**. Cron jobs show their last start from the journal.
+
 iDRAC security: its password can power the server on and off, so treat it like
 root's. Make a separate iDRAC user with Operator rights for the app. If you
 tick Remember, the password is saved in `%USERPROFILE%\serverperf\idrac.json`,

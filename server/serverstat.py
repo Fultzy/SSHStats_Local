@@ -12,6 +12,8 @@ and calls nvidia-smi if it is installed.
 """
 import argparse
 import fnmatch
+import calendar
+import glob
 import json
 import os
 import re
@@ -1525,6 +1527,227 @@ def tools_report():
             "topics": topics}
 
 
+# ---------------------------------------------------------------- backups
+# Backup jobs are found by what they run, whatever the tool: systemd timers,
+# cron lines and Incus/LXD snapshot schedules whose name or command mentions a
+# backup tool. The root helper (serverperf-admin backup-run) uses the same rule.
+BACKUP_RE = re.compile(r"backup|restic|borg|rsnapshot|duplicati|duplicity|timeshift|rclone|rsync|sanoid|syncoid|"
+                       r"zfs\s+send|incus\s+export|lxc\s+export|vzdump|kopia|urbackup|bacula|bareos|veeam|autorestic|borgmatic|"
+                       r"rdiff-backup|snapper|zrepl|pbs|proxmox-backup", re.I)
+BACKUP_SKIP = {"dpkg-db-backup.timer"}   # Ubuntu's own copy of the package database, not a user backup
+BACKUP_TOOLS = ["restic", "borg", "borgmatic", "autorestic", "kopia", "rsnapshot", "duplicati-cli", "duplicity", "timeshift",
+                "rclone", "rsync", "sanoid", "syncoid", "rdiff-backup", "snapper", "zrepl", "urbackupclientctl",
+                "proxmox-backup-client", "veeamconfig"]
+
+
+def _tool_of(text):
+    t = (text or "").lower()
+    for name in ("borgmatic", "autorestic", "restic", "borg", "kopia", "rsnapshot", "duplicati", "duplicity", "timeshift",
+                 "rclone", "syncoid", "sanoid", "zrepl", "rdiff-backup", "snapper", "proxmox-backup", "veeam", "urbackup",
+                 "incus export", "lxc export", "zfs send", "vzdump", "rsync"):
+        if name in t:
+            return name
+    return "script"
+
+
+def _usec_to_epoch(v):
+    """systemctl show gives timestamps like 'Sat 2026-12-06 03:00:01 UTC' (or n/a)."""
+    v = (v or "").strip()
+    if not v or v in ("n/a", "0"):
+        return None
+    for fmt in ("%a %Y-%m-%d %H:%M:%S %Z", "%a %Y-%m-%d %H:%M:%S"):
+        try:
+            parts = v.split()
+            txt = " ".join(parts[:4]) if fmt.endswith("%Z") else " ".join(parts[:3])
+            t = time.strptime(txt, fmt)
+            # the zone in the text is the server's local zone (or UTC); mktime reads local time
+            return int(calendar.timegm(t)) if parts[3:4] == ["UTC"] else int(time.mktime(t))
+        except (ValueError, IndexError):
+            continue
+    return None
+
+
+def _show(unit, props):
+    out, _ = run_json(["systemctl", "show", unit, "-p", ",".join(props), "--no-pager"], timeout=20)
+    d = {}
+    for line in (out or "").splitlines():
+        k, _, v = line.partition("=")
+        d[k] = v
+    return d
+
+
+def _timer_jobs():
+    jobs = []
+    out, _ = run_json(["systemctl", "list-units", "--type=timer", "--all", "--plain", "--no-legend", "--no-pager"], timeout=20)
+    timers = [l.split()[0] for l in (out or "").splitlines() if l.split()]
+    out2, _ = run_json(["systemctl", "list-unit-files", "--type=timer", "--plain", "--no-legend", "--no-pager"], timeout=20)
+    for l in (out2 or "").splitlines():
+        if l.split() and l.split()[0] not in timers and "@" not in l.split()[0]:
+            timers.append(l.split()[0])
+    for t in timers:
+        if t in BACKUP_SKIP:
+            continue
+        td = _show(t, ["Unit", "TimersCalendar", "TimersMonotonic", "LastTriggerUSec", "NextElapseUSecRealtime",
+                       "ActiveState", "UnitFileState", "Description"])
+        svc = td.get("Unit") or t[:-6] + ".service"
+        sd = _show(svc, ["ExecStart", "Description", "Result", "ActiveState", "ExecMainStatus",
+                         "ExecMainStartTimestamp", "ExecMainExitTimestamp", "User"])
+        cmd = sd.get("ExecStart", "")
+        m = re.search(r"argv\[\]=([^;]*)", cmd)
+        cmd = m.group(1).strip() if m else cmd
+        if not (BACKUP_RE.search(t) or BACKUP_RE.search(svc) or BACKUP_RE.search(cmd) or BACKUP_RE.search(sd.get("Description", ""))):
+            continue
+        cal = re.findall(r"OnCalendar=([^;]+)", td.get("TimersCalendar", ""))
+        start, end = _usec_to_epoch(sd.get("ExecMainStartTimestamp")), _usec_to_epoch(sd.get("ExecMainExitTimestamp"))
+        running = sd.get("ActiveState") in ("active", "activating")
+        status = sd.get("ExecMainStatus", "")
+        result = "running" if running else ("never" if not start else
+                                            "success" if sd.get("Result") == "success" and status in ("0", "") else "failed")
+        jobs.append({
+            "id": "timer:" + t, "kind": "timer", "name": sd.get("Description") or svc, "unit": svc, "timer": t,
+            "tool": _tool_of(cmd + " " + svc), "command": cmd[:300], "user": sd.get("User") or "root",
+            "schedule": ", ".join(c.strip() for c in cal) or ("every " + td.get("TimersMonotonic", "")[:60] if td.get("TimersMonotonic") else ""),
+            "enabled": td.get("UnitFileState") == "enabled" or td.get("ActiveState") == "active",
+            "last_start": start, "last_end": end if end and start and end >= start else None,
+            "next_run": _usec_to_epoch(td.get("NextElapseUSecRealtime")),
+            "result": result, "exit_code": status or None, "can_run": True,
+        })
+    return jobs
+
+
+def _cron_lines():
+    """(source, schedule, user, command) for every cron line we can read."""
+    rows = []
+    files = ["/etc/crontab"] + sorted(glob.glob("/etc/cron.d/*"))
+    for f in files:
+        try:
+            for line in open(f, errors="replace"):
+                line = line.strip()
+                if not line or line.startswith("#") or re.match(r"^[A-Z_]+=", line):
+                    continue
+                parts = line.split(None, 6 if not line.startswith("@") else 2)
+                if line.startswith("@") and len(parts) >= 3:
+                    rows.append((f, parts[0], parts[1], parts[2]))
+                elif len(parts) >= 7:
+                    rows.append((f, " ".join(parts[:5]), parts[5], parts[6]))
+        except OSError:
+            continue
+    for period in ("hourly", "daily", "weekly", "monthly"):
+        for f in sorted(glob.glob("/etc/cron.%s/*" % period)):
+            rows.append((f, "@" + period, "root", f))
+    out, _ = run_json(["crontab", "-l"], timeout=10)
+    me = os.environ.get("USER") or ""
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or re.match(r"^[A-Z_]+=", line):
+            continue
+        parts = line.split(None, 5 if not line.startswith("@") else 1)
+        if line.startswith("@") and len(parts) >= 2:
+            rows.append(("crontab of " + me, parts[0], me, parts[1]))
+        elif len(parts) >= 6:
+            rows.append(("crontab of " + me, " ".join(parts[:5]), me, parts[5]))
+    return rows
+
+
+def _cron_runs():
+    """Last start time per cron command from the journal (needs the adm or systemd-journal group)."""
+    out, _ = run_json(["journalctl", "-t", "CRON", "-t", "cron", "--since", "-8days", "-o", "short-unix", "--no-pager", "-q"], timeout=30)
+    runs = []
+    for line in (out or "").splitlines():
+        m = re.match(r"^(\d+)(?:\.\d+)?\s+\S+\s+\S+:\s+\((\S+)\)\s+CMD\s+\((.*)\)\s*$", line)
+        if m:
+            runs.append((int(m.group(1)), m.group(3)))
+    return runs
+
+
+def _cron_jobs():
+    jobs = []
+    runs = None
+    for src, sched, user, cmd in _cron_lines():
+        if not (BACKUP_RE.search(cmd) or BACKUP_RE.search(src)):
+            continue
+        if "run-parts" in cmd and "/etc/cron." in cmd:
+            continue
+        if runs is None:
+            runs = _cron_runs()
+        key = cmd.strip()[:60]
+        last = max((t for t, c in runs if key and c.strip().startswith(key)), default=None)
+        if sched.startswith("@") and src.startswith("/etc/cron.") and last is None:
+            last = None   # cron.daily etc. run through run-parts; their start shows as the run-parts line
+        jobs.append({
+            "id": "cron:%s:%s" % (src, key), "kind": "cron", "name": os.path.basename(src) if src.startswith("/etc/cron.") and "/etc/cron.d/" not in src else cmd[:80],
+            "source": src, "tool": _tool_of(cmd + " " + src), "command": cmd[:300], "user": user,
+            "schedule": sched, "enabled": True, "last_start": last, "last_end": None, "next_run": None,
+            "result": "unknown" if last else "never seen", "exit_code": None, "can_run": False,
+        })
+    return jobs
+
+
+def _snapshot_schedules():
+    """Incus / LXD instances with automatic snapshots (snapshots.schedule)."""
+    jobs = []
+    for exe, src in ((find_exe("incus"), "incus"), (lxd_cli(), "lxd")):
+        if not exe:
+            continue
+        out, err = run_json([exe, "list", "--all-projects", "--format", "json"], timeout=60)
+        if err:
+            continue
+        try:
+            data = json.loads(out or "[]")
+        except ValueError:
+            continue
+        for inst in data:
+            cfg = inst.get("expanded_config") or {}
+            sched = cfg.get("snapshots.schedule")
+            if not sched:
+                continue
+            snaps = [sn for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)]
+            last = None
+            for sn in snaps:
+                t = _iso_epoch(sn.get("created_at"))
+                if t and (last is None or t > last):
+                    last = t
+            name = inst.get("name") or "?"
+            proj = inst.get("project")
+            jobs.append({
+                "id": "%s-snap:%s" % (src, name), "kind": "snapshots", "name": "Snapshots of " + name, "instance": name if not proj or proj == "default" else "%s/%s" % (proj, name),
+                "source": src, "tool": src + " snapshots", "command": "", "user": "",
+                "schedule": sched + ((", kept " + cfg["snapshots.expiry"]) if cfg.get("snapshots.expiry") else ""),
+                "enabled": True, "last_start": last, "last_end": None, "next_run": None,
+                "result": "success" if last else "never", "exit_code": None, "can_run": False, "count": len(snaps),
+            })
+    return jobs
+
+
+def _iso_epoch(v):
+    if not v:
+        return None
+    try:
+        v = re.sub(r"\.\d+", "", v).replace("Z", "+00:00")
+        m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)([+-]\d\d):?(\d\d)", v)
+        if not m:
+            return None
+        t = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+        off = int(m.group(2)) * 3600 + (1 if m.group(2)[0] == "+" else -1) * int(m.group(3)) * 60
+        return int(t - off) if t > 86400 else None
+    except ValueError:
+        return None
+
+
+def backups_report():
+    jobs, errors = [], []
+    for fn in (_timer_jobs, _cron_jobs, _snapshot_schedules):
+        try:
+            jobs += fn()
+        except Exception as e:  # one broken source must not hide the others
+            errors.append("%s: %s" % (fn.__name__.strip("_"), e))
+    tools = [t for t in BACKUP_TOOLS if find_exe(t)]
+    if os.path.exists("/opt/duplicati") or find_exe("duplicati-server"):
+        tools.append("duplicati")
+    return {"jobs": jobs, "tools": tools, "errors": errors,
+            "root_crontab_hidden": not os.access("/var/spool/cron/crontabs", os.R_OK), "now": int(time.time())}
+
+
 def instance_action(action, name, source="incus", arg=None):
     """Start, stop, restart or snapshot one instance. Runs as the normal user:
     the incus-admin / docker group already allows it, no sudo needed."""
@@ -2298,6 +2521,7 @@ def main():
     ap.add_argument("--ipmi", action="store_true", help="read fans, power and board sensors from the BMC now and print them (run as root)")
     ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
+    ap.add_argument("--backups", action="store_true", help="backup jobs found on this server (timers, cron, snapshot schedules) as JSON")
     ap.add_argument("--tools", action="store_true", help="which tools the app can use, installed or not, as JSON (for the desktop app)")
     ap.add_argument("--services", action="store_true", help="list systemd services and their state as JSON (for the desktop app)")
     ap.add_argument("--upgradable", action="store_true", help="list packages waiting to be updated as JSON (for the desktop app)")
@@ -2356,6 +2580,9 @@ def main():
         return
     if args.tools:
         print(json.dumps(tools_report(), separators=(",", ":")))
+        return
+    if args.backups:
+        print(json.dumps(backups_report(), separators=(",", ":")))
         return
     if args.instance:
         print(json.dumps(instance_action(args.instance[0], args.instance[1], args.source, args.arg), separators=(",", ":")))

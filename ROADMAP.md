@@ -36,3 +36,5 @@ allows only these actions (a narrow sudoers rule), never blanket sudo.
 - [x] **7. Server tools.** Detect missing dependencies (Incus, LXD, Docker, Podman,
       smartmontools, PERCCLI, NVIDIA driver, ipmitool), offer the choices that fit,
       and install the picked ones.
+- [x] **8. Backups tab.** Find backup jobs (timers, cron, snapshot schedules) for any
+      tool; last run, result, next run; Run now and logs for timer jobs.

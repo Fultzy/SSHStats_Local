@@ -113,6 +113,10 @@ namespace ServerPerf
             if (historyPage.Visibility == Visibility.Visible) LoadHistory(historySpan);
             if (instPage.Visibility == Visibility.Visible) LoadInstanceHistory(instSpan);
             if (settingsPage.Visibility == Visibility.Visible) ShowSettings();
+            backupsAt = DateTime.MinValue;
+            backupTop.Children.Clear();
+            backupCards.Children.Clear();
+            if (backupsPage.Visibility == Visibility.Visible) LoadBackups();
         }
 
         /// <summary>Watch every server except the current one in the background.</summary>
