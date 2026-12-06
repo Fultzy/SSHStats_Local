@@ -1141,7 +1141,7 @@ def list_services():
 
 # ---------------------------------------------------------------- instance controls
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$")
-INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot")
+INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot", "restore-snapshot")
 
 
 def instance_action(action, name, source="incus", arg=None):
@@ -1175,20 +1175,24 @@ def instance_action(action, name, source="incus", arg=None):
             if not NAME_RE.match(snap) or "/" in snap:
                 return {"ok": False, "message": "bad snapshot name"}
             cmd = [exe, "snapshot", "create", inst, snap] + pa
-        else:  # delete-snapshot
+        else:  # delete-snapshot / restore-snapshot
             if not arg or not NAME_RE.match(arg) or "/" in arg:
                 return {"ok": False, "message": "bad snapshot name"}
-            cmd = [exe, "snapshot", "delete", inst, arg] + pa
-    out, err = run_json(cmd, timeout=150)
-    if err and action in ("snapshot", "delete-snapshot") and "unknown command" in err.lower():
-        # Older incus: "incus snapshot NAME SNAP" / "incus delete NAME/SNAP"
-        cmd = ([exe, "snapshot", inst, cmd[4]] if action == "snapshot" else [exe, "delete", "%s/%s" % (inst, arg)]) + pa
-        out, err = run_json(cmd, timeout=150)
+            cmd = [exe, "snapshot", "delete" if action == "delete-snapshot" else "restore", inst, arg] + pa
+    wait = 600 if action == "restore-snapshot" else 150
+    out, err = run_json(cmd, timeout=wait)
+    if err and action in ("snapshot", "delete-snapshot", "restore-snapshot") and "unknown command" in err.lower():
+        # Older incus: "incus snapshot NAME SNAP" / "incus delete NAME/SNAP" / "incus restore NAME SNAP"
+        cmd = ([exe, "snapshot", inst, cmd[4]] if action == "snapshot" else
+               [exe, "restore", inst, arg] if action == "restore-snapshot" else
+               [exe, "delete", "%s/%s" % (inst, arg)]) + pa
+        out, err = run_json(cmd, timeout=wait)
     if err:
         hint = " (try Force stop)" if action in ("stop", "restart") and "timeout" in err.lower() else ""
         return {"ok": False, "message": err + hint}
     done = {"start": "started", "stop": "stopped", "force-stop": "stopped", "restart": "restarted",
-            "snapshot": "snapshot %s taken" % (cmd[4] if len(cmd) > 4 else ""), "delete-snapshot": "snapshot deleted"}[action]
+            "snapshot": "snapshot %s taken" % (cmd[4] if len(cmd) > 4 else ""), "delete-snapshot": "snapshot %s deleted" % arg,
+            "restore-snapshot": "restored to snapshot %s" % arg}[action]
     return {"ok": True, "message": "%s %s" % (name, done)}
 
 

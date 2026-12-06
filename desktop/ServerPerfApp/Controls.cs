@@ -45,7 +45,17 @@ namespace ServerPerf
             {
                 add("Stop", "stop");
                 add("Restart", "restart");
-                if (source == "incus") add("Snapshot", "snapshot");
+            }
+            if (source == "incus")
+            {
+                int n = Json.Arr(i, "snapshots").Length;
+                var sn = SmallButton("Snapshots" + (n > 0 ? " (" + n + ")" : ""), "Take, restore or delete snapshots of " + name);
+                sn.IsEnabled = !busy;
+                sn.Click += (s, e) => ShowSnapshots(name);
+                row.Children.Add(sn);
+            }
+            if (running)
+            {
                 var sh = SmallButton("Shell", "Open a terminal inside " + name);
                 sh.Click += (s, e) => OpenInstanceShell(name, source);
                 row.Children.Add(sh);

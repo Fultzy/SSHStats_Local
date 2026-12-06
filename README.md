@@ -290,9 +290,12 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Instances** tab: each running Incus container or VM and Docker container,
   with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
   together, and per-instance CPU and memory history.
-  Buttons on each one start, stop, restart or snapshot it (stop and restart ask
+  Buttons on each one start, stop or restart it (stop and restart ask
   first; a stop that hangs offers a force stop) and **Shell** opens a terminal
-  inside it (Windows Terminal if installed). These run as your user through
+  inside it (Windows Terminal if installed). **Snapshots** (Incus) lists its
+  snapshots with Take snapshot now, Restore and Delete. Restore warns that
+  later changes are lost and offers to snapshot the current state first. On
+  ZFS storage Incus can only restore the newest snapshot. These run as your user through
   `serverstat.py --instance ACTION NAME`, which the incus-admin or docker group
   already allows.
 - **Services and updates** card on the Overview: failed services (hover for the
