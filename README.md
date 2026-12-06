@@ -290,6 +290,14 @@ root helper, which only starts timer-run units that look like backups) and
   of it, to a folder on the PC. Status and log: `pc-backup-NAME.status.json`
   and `.log` in `%USERPROFILE%\serverperf`.
 
+**Progress while a backup runs.** The running job's card shows a progress box,
+updated every 3 seconds while the Backups tab is open. PC backups show restic's
+own percent, files and data done, speed, time left and the current file.
+Server jobs show data read and written so far, speed and the current file
+(root helper `backup-progress UNIT`, from the job's cgroup and `/proc`); their
+percent and time left are an estimate from how long past successful runs took,
+since an arbitrary script can't say how much is left.
+
 Automatic snapshots: **Edit** per instance (how often, keep for, also while
 stopped) and **Add automatic snapshots...**.
 
