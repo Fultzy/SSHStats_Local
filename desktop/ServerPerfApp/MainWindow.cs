@@ -51,6 +51,7 @@ namespace ServerPerf
         public MainWindow(bool startMinimized)
         {
             Title = "ServerPerf";
+            try { Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/app.ico")); } catch { }
             Width = 1240; Height = 860;
             MinWidth = 460; MinHeight = 420;
             Background = Theme.Back;
@@ -1061,27 +1062,27 @@ namespace ServerPerf
             trayState = state;
             SetChromeState(state);
             var c = state == "crit" ? Theme.Red : state == "warn" ? Theme.Yellow : state == "ok" ? Theme.Green : Color.FromRgb(0x90, 0x90, 0x90);
+            // The app icon, with a small status dot in the corner.
             using (var bmp = new System.Drawing.Bitmap(32, 32))
             {
                 using (var g = System.Drawing.Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                     g.Clear(System.Drawing.Color.Transparent);
-                    using (var dark = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(0x25, 0x28, 0x2e)))
-                        g.FillRectangle(dark, 2, 2, 28, 28);
-                    // three little bars like a usage meter
+                    var res = Application.GetResourceStream(new Uri("pack://application:,,,/app.ico"));
+                    if (res != null)
+                        using (var s = res.Stream)
+                        using (var ico = new System.Drawing.Icon(s, 32, 32))
+                        using (var ib = ico.ToBitmap())
+                            g.DrawImage(ib, 0, 0, 32, 32);
+                    using (var ring = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(0x15, 0x18, 0x1d)))
+                        g.FillEllipse(ring, 17, 17, 15, 15);
                     using (var b = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(c.R, c.G, c.B)))
-                    {
-                        g.FillRectangle(b, 6, 16, 5, 11);
-                        g.FillRectangle(b, 13.5f, 9, 5, 18);
-                        g.FillRectangle(b, 21, 5, 5, 22);
-                    }
+                        g.FillEllipse(b, 19.5f, 19.5f, 10, 10);
                 }
                 var old = trayIcon;
                 trayIcon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
                 tray.Icon = trayIcon;
-                Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(trayIcon.Handle, Int32Rect.Empty,
-                    System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
                 if (old != null) { DestroyIcon(old.Handle); old.Dispose(); }
             }
         }

@@ -13,9 +13,13 @@
     <RootNamespace>ServerPerf</RootNamespace>
     <StartupObject>ServerPerf.Program</StartupObject>
     <Version>1.0.0</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <Nullable>disable</Nullable>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="app.ico" />
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="System.Security" />
     <Reference Include="System.Web" />
