@@ -9,6 +9,38 @@ Tracks CPU (total, per core, frequency, load), CPU and other sensor temperatures
 memory and swap, NVIDIA GPUs (through `nvidia-smi`) and AMD GPUs (through the
 `amdgpu` driver), each mounted disk's used and free space, disk I/O and network rates.
 
+## Screenshots
+
+All server details in these pictures are made up or blanked out (see `docs/demo`).
+
+**Desktop app** (Windows, sits in the tray): live overview, history, VMs and containers, backups, files and settings.
+
+![Desktop app, live overview](docs/screenshots/app-live.gif)
+
+| | |
+|---|---|
+| ![History tab](docs/screenshots/app-history.png) | ![Instances tab](docs/screenshots/app-instances.png) |
+| History: charts for 1h to 1y with min, average and max | Instances: Incus VMs and containers with start, stop, snapshots and shell |
+| ![Backups tab](docs/screenshots/app-backups.png) | ![Settings tab](docs/screenshots/app-settings.png) |
+| Backups: server jobs, PC backups and the backup order | Settings: alert limits, refresh rate, startup |
+
+More: [Overview](docs/screenshots/app-overview.png) · [Files](docs/screenshots/app-files.png)
+
+**Web dashboard** (any browser on your home network):
+
+![Web dashboard tour](docs/screenshots/web-tour.gif)
+
+| | |
+|---|---|
+| ![Web overview](docs/screenshots/web-overview.png) | ![Web history](docs/screenshots/web-history.png) |
+| ![Web instances](docs/screenshots/web-instances.png) | ![Web backups](docs/screenshots/web-backups.png) |
+
+**Console viewer** (`serverperf` in any Windows terminal):
+
+![Console live view](docs/screenshots/console-live.gif)
+
+![Console history view](docs/screenshots/console-history.png)
+
 ## Files
 
 - `server/serverstat.py` runs on Ubuntu. Python 3 standard library only.
