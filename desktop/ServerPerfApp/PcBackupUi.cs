@@ -466,7 +466,7 @@ namespace ServerPerf
             foreach (Match m in Regex.Matches(text.ToString(), "\\{[^{}]*?\"time\":\"([^\"]+)\"[^{}]*?\"hostname\":\"([^\"]*)\"[^{}]*?\"short_id\":\"([0-9a-f]+)\""))
             {
                 DateTime t;
-                string when = DateTime.TryParse(m.Groups[1].Value, out t) ? t.ToString("ddd d MMM yyyy  HH:mm") : m.Groups[1].Value;
+                string when = DateTime.TryParse(m.Groups[1].Value, out t) ? t.ToString(Fmt.Tf("ddd d MMM yyyy  HH:mm")) : m.Groups[1].Value;
                 ids.Add(m.Groups[3].Value);
                 list.Items.Add(when + "   " + m.Groups[2].Value + "   " + m.Groups[3].Value);
             }

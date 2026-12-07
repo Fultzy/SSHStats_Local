@@ -141,7 +141,7 @@ namespace ServerPerf
                 box.Text = string.Join(Environment.NewLine, l);
                 box.ScrollToEnd();
                 status.Foreground = Theme.Dim;
-                status.Text = l.Length + " lines, newest at the bottom (" + DateTime.Now.ToString("HH:mm:ss") + ")";
+                status.Text = l.Length + " lines, newest at the bottom (" + DateTime.Now.ToString(Fmt.Tf("HH:mm:ss")) + ")";
             };
             refresh.Click += async (s, e) => await load();
             more.Click += async (s, e) => { lines = 1000; await load(); };

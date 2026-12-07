@@ -435,8 +435,8 @@ namespace ServerPerf
             titleHost.Text = host + "  \u25BE";
             var up = TimeSpan.FromSeconds(Json.Num(d, "uptime_seconds") ?? 0);
             string upText = up.Days > 0 ? string.Format("{0}d {1}h", up.Days, up.Hours) : string.Format("{0}h {1:00}m", up.Hours, up.Minutes);
-            SetStatus(true, string.Format("Live  ·  {0}  ·  up {1}  ·  updated {2:HH:mm:ss}",
-                server, upText, Fmt.Local(Json.Num(d, "time") ?? 0)));
+            SetStatus(true, string.Format("Live  ·  {0}  ·  up {1}  ·  updated {2}",
+                server, upText, Fmt.Local(Json.Num(d, "time") ?? 0).ToString(Fmt.Tf("HH:mm:ss"))));
 
             UpdateAlerts(d, host);
             lastSample = d;
@@ -769,7 +769,7 @@ namespace ServerPerf
                 now[key] = a;
                 bool crit = Json.Str(a, "level") == "crit";
                 alertPanel.Children.Add(Pill(crit ? Theme.Red : Theme.Yellow, Json.Str(a, "message"),
-                    (crit ? "critical" : "warning") + " since " + Fmt.Local(Json.Num(a, "since") ?? 0).ToString("HH:mm")));
+                    (crit ? "critical" : "warning") + " since " + Fmt.Local(Json.Num(a, "since") ?? 0).ToString(Fmt.Tf("HH:mm"))));
 
                 Dictionary<string, object> old = null;
                 bool known = knownAlerts != null && knownAlerts.TryGetValue(key, out old);
@@ -882,7 +882,7 @@ namespace ServerPerf
             tf = spanSec <= 900 ? "HH:mm:ss" : spanSec <= 86400 ? "HH:mm" : spanSec <= 8 * 86400 ? "ddd HH:mm" : "MMM d";
             string status = "Last " + span + ", one point every " + Fmt.Span(Json.Num(h, "step") ?? 0);
             double? since = Json.Num(h, "recording_since");
-            if (first > 0 && since != null) status += "  \u00b7  recording started " + Fmt.Local(since.Value).ToString("ddd MMM d, HH:mm") + ", so the charts begin there";
+            if (first > 0 && since != null) status += "  \u00b7  recording started " + Fmt.Local(since.Value).ToString(Fmt.Tf("ddd MMM d, HH:mm")) + ", so the charts begin there";
             historyStatus.Text = status;
 
             Func<string, double[]> vals = k => Json.Arr(series, k).Skip(first).Select(x => Json.ToNum(x) ?? double.NaN).ToArray();
@@ -1023,7 +1023,7 @@ namespace ServerPerf
                     double st = Json.Num(o, "started") ?? 0;
                     double? en = Json.Num(o, "ended");
                     var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-                    var when = Text(Fmt.Local(st).ToString("ddd HH:mm") + (en == null ? "  ·  active" : "  ·  " + Fmt.Span(en.Value - st)), 12, Theme.Dim);
+                    var when = Text(Fmt.Local(st).ToString(Fmt.Tf("ddd HH:mm")) + (en == null ? "  ·  active" : "  ·  " + Fmt.Span(en.Value - st)), 12, Theme.Dim);
                     when.Width = 150;
                     DockPanel.SetDock(when, Dock.Left);
                     row.Children.Add(when);

@@ -22,6 +22,8 @@ namespace ServerPerf
         public string DownloadDir = "";                        // last folder picked for downloads from the Files tab
         public List<string> ToolsNoAsk = new List<string>();   // servers where "Don't ask again" was picked for missing tools
         public List<string> CollapsedBackups = new List<string>();   // Backups tab cards shown folded (BackupCardKey)
+        public string Units = "windows";   // sizes: windows (1024, KB/GB), binary (1024, KiB/GiB), decimal (1000, KB/GB); the console reads it too
+        public string Clock = "24";        // "24" (14:05) or "12" (2:05 PM); the console reads it too
 
         static string File_ { get { return Path.Combine(Config.Dir, "app-settings.json"); } }
 
@@ -39,6 +41,8 @@ namespace ServerPerf
                         if (s.ToolsNoAsk == null) s.ToolsNoAsk = new List<string>();
                         if (s.CollapsedBackups == null) s.CollapsedBackups = new List<string>();
                         if (s.Interval < 1 || s.Interval > 60) s.Interval = 2;
+                        if (Array.IndexOf(Fmt.UnitChoices, s.Units) < 0) s.Units = "windows";
+                        if (s.Clock != "12") s.Clock = "24";
                         return s;
                     }
                 }
@@ -89,6 +93,64 @@ namespace ServerPerf
             if (notifyCheck != null && notifyCheck.IsChecked != on) notifyCheck.IsChecked = on;
         }
 
+        readonly TextBlock displayStatus = Text("", 12, Theme.Dim);
+
+        /// <summary>Size units and 12/24-hour clock. Kept on this PC (the console reads the same file)
+        /// and copied to every server, so Discord alerts and the web page match.</summary>
+        Border BuildUnitsCard()
+        {
+            StackPanel body;
+            var card = TitledCard("Units and time", null, Theme.Green, out body, "Used everywhere: this app, the console, the web page and alerts");
+            Func<string, Tuple<string, string>[], Func<string>, Action<string>, WrapPanel> bar = (label, opts, get, set) =>
+            {
+                body.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Theme.Dim, Margin = new Thickness(0, 2, 0, 4) });
+                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+                Action mark = () => { foreach (Button x in wrap.Children) x.Tag = (string)x.DataContext == get() ? "on" : null; };
+                foreach (var o in opts)
+                {
+                    var b = new Button { Content = o.Item2, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 3, 10, 4), DataContext = o.Item1 };
+                    string v = o.Item1;
+                    b.Click += (s, e) => { set(v); settings.Save(); mark(); PushDisplay(false); };
+                    wrap.Children.Add(b);
+                }
+                mark();
+                body.Children.Add(wrap);
+                return wrap;
+            };
+            bar("Sizes", new[] {
+                    Tuple.Create("windows", "1.5 GB  (1024, like Windows)"),
+                    Tuple.Create("binary", "1.5 GiB  (1024, like Linux)"),
+                    Tuple.Create("decimal", "1.6 GB  (1000, like drive labels)") },
+                () => settings.Units, v => { settings.Units = v; Fmt.Units = v; });
+            bar("Clock", new[] { Tuple.Create("24", "24-hour  (14:05)"), Tuple.Create("12", "12-hour  (2:05 PM)") },
+                () => settings.Clock, v => { settings.Clock = v; Fmt.Clock = v; });
+            displayStatus.TextWrapping = TextWrapping.Wrap;
+            body.Children.Add(displayStatus);
+            return card;
+        }
+
+        /// <summary>Copy the units and clock to every server (Discord alerts, alert messages, the web page).</summary>
+        async void PushDisplay(bool quiet)
+        {
+            var servers = Config.Servers;
+            if (!quiet) displayStatus.Text = "Saved on this PC. Copying to " + (servers.Count == 1 ? "the server" : servers.Count + " servers") + "...";
+            string cmd = string.Format("{0} {1} --set-display {2} {3}", Config.Python, Config.RemoteScript, settings.Units, settings.Clock);
+            var failed = new List<string>();
+            foreach (var srv in servers)
+            {
+                try
+                {
+                    var r = Json.Parse(await Ssh.RunJson(srv, cmd));
+                    if (Json.Str(r, "units") == null) failed.Add(srv);
+                }
+                catch (Exception) { failed.Add(srv); }
+            }
+            if (quiet && failed.Count == 0) return;
+            displayStatus.Text = failed.Count == 0
+                ? "Saved on this PC and the server" + (servers.Count == 1 ? "" : "s") + " at " + DateTime.Now.ToString(Fmt.Tf("HH:mm")) + ". Live numbers change at the next reading; reload History to redraw its charts."
+                : "Saved on this PC. Could not save on " + string.Join(", ", failed) + " (offline, or update the server's files first).";
+        }
+
         int LiveSlots { get { return Math.Max(30, (int)Math.Round(600 / Config.Interval)); } }
 
         bool DiskHidden(string mount) { return settings.HiddenDisks.Contains(mount); }
@@ -130,6 +192,8 @@ namespace ServerPerf
         {
             settings = AppSettings.Load();
             Config.Interval = settings.Interval;
+            Fmt.Units = settings.Units;
+            Fmt.Clock = settings.Clock;
             notifications = settings.Notifications;
             // Keep the login entry pointing at this copy of the app.
             try { if (StartsWithWindows) StartsWithWindows = true; } catch (Exception) { }
@@ -147,6 +211,8 @@ namespace ServerPerf
             body.Children.Add(intervalBar);
             MarkInterval();
             settingsCards.Children.Add(refresh);
+            settingsCards.Children.Add(BuildUnitsCard());
+            PushDisplay(true);
 
             // Windows
             var win = TitledCard("Windows", null, Theme.Green, out body, "Saved on this PC");
@@ -423,7 +489,7 @@ namespace ServerPerf
                 return;
             }
             ShowAlertRules(cfg);
-            alertStatus.Text = (reset ? "Back to the defaults" : "Saved") + " at " + DateTime.Now.ToString("HH:mm") + ". The server uses them from its next reading.";
+            alertStatus.Text = (reset ? "Back to the defaults" : "Saved") + " at " + DateTime.Now.ToString(Fmt.Tf("HH:mm")) + ". The server uses them from its next reading.";
         }
 
         static bool ParseBox(TextBox b, out double? v)

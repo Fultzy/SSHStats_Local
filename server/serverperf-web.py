@@ -331,7 +331,7 @@ def make_handler(ss, live, guard, backups, page_path):
                 return self.send(404, {"error": "not found"})
             if u.path == "/api/me":
                 return self.send(200, {"authed": self.authed(c), "has_password": bool(c.get("password")),
-                                       "host": socket.gethostname()})
+                                       "host": socket.gethostname(), "display": ss.load_display()})
             if not self.authed(c):
                 return self.send(401, {"error": "login needed"})
             q = parse_qs(u.query)

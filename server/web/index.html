@@ -184,8 +184,13 @@ const STATUS = { good: "#0aac23", warn: "#fbb315", serious: "#f18a59", crit: "#d
 const ACCENT = "#4fc3f7";
 
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
-function bytes(n, d) { if (n == null) return "–"; const u = ["B","KB","MB","GB","TB","PB"]; let i = 0; n = +n;
-  while (Math.abs(n) >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(d == null ? (n < 10 ? 1 : 0) : d) : n.toFixed(0)) + " " + u[i]; }
+// How sizes and times are written: the server's display.json (set from the desktop app's Settings page).
+let DISPLAY = { units: "windows", clock: "24" };
+const UNITS = { windows: [1024, ["B","KB","MB","GB","TB","PB"]], binary: [1024, ["B","KiB","MiB","GiB","TiB","PiB"]], decimal: [1000, ["B","KB","MB","GB","TB","PB"]] };
+function unitStep() { return (UNITS[DISPLAY.units] || UNITS.windows)[0]; }
+function hm(d, extra) { return d.toLocaleTimeString([], Object.assign({ hour: "numeric", minute: "2-digit", hour12: DISPLAY.clock === "12" }, extra || {})); }
+function bytes(n, d) { if (n == null) return "–"; const [step, u] = UNITS[DISPLAY.units] || UNITS.windows; let i = 0; n = +n;
+  while (Math.abs(n) >= step && i < u.length - 1) { n /= step; i++; } return (i ? n.toFixed(d == null ? (n < 10 ? 1 : 0) : d) : n.toFixed(0)) + " " + u[i]; }
 function rate(n) { return n == null ? "–" : bytes(n) + "/s"; }
 function pct(n) { return n == null ? "–" : (+n).toFixed(n < 10 ? 1 : 0) + "%"; }
 function deg(n) { return n == null ? "–" : Math.round(n) + "°C"; }
@@ -193,7 +198,7 @@ function dur(s) { if (s == null) return "–"; s = Math.max(0, Math.round(s)); c
   return d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m ? m + "m" : s + "s"; }
 function ago(t) { if (!t) return "never"; const s = Date.now() / 1000 - t; return s < 0 ? "in " + dur(-s) : dur(s) + " ago"; }
 function when(t) { if (!t) return "–"; const d = new Date(t * 1000), now = new Date();
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const time = hm(d);
   if (d.toDateString() === now.toDateString()) return "today " + time;
   const y = new Date(now); y.setDate(y.getDate() - 1); if (d.toDateString() === y.toDateString()) return "yesterday " + time;
   const t2 = new Date(now); t2.setDate(t2.getDate() + 1); if (d.toDateString() === t2.toDateString()) return "tomorrow " + time;
@@ -494,7 +499,7 @@ function lineChart(card, c) {
   if (c.unit === "deg") { let lo = Infinity; list.forEach(s => S[s.key].forEach(v => { if (v != null && v < lo) lo = v; })); bottom = Math.max(0, Math.floor((lo - 5) / 10) * 10); }
   if (top !== 100 || !c.max) {
     // Byte rates step in whole KB / MB / GB so the axis reads 2 MB/s, 4 MB/s ...
-    const base = (c.unit === "rate" || c.unit === "bytes") ? Math.pow(1024, Math.max(0, Math.floor(Math.log(top || 1) / Math.log(1024)))) : 1;
+    const base = (c.unit === "rate" || c.unit === "bytes") ? Math.pow(unitStep(), Math.max(0, Math.floor(Math.log(top || 1) / Math.log(unitStep())))) : 1;
     top = bottom + 4 * niceMax((top - bottom) / 4 / base) * base;
   }
   let maxLab = 0; for (let k = 0; k <= 4; k++) maxLab = Math.max(maxLab, fmt(bottom + (top - bottom) * k / 4).length);
@@ -505,7 +510,7 @@ function lineChart(card, c) {
     svg += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#2a2e36" stroke-width="1"/><text class="axis" x="${L - 6}" y="${yy + 4}" text-anchor="end">${fmt(v)}</text>`; }
   const spanS = T[T.length - 1] - T[0], ticks = Math.max(2, Math.floor((W - L - R) / 110));
   for (let k = 0; k <= ticks; k++) { const i = Math.round((T.length - 1) * k / ticks), d = new Date(T[i] * 1000);
-    const lab = spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const lab = spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : hm(d);
     svg += `<text class="axis" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? "start" : k === ticks ? "end" : "middle"}">${lab}</text>`; }
   for (const s of list) {
     let d = "", pen = false; const vals = S[s.key];
@@ -524,7 +529,7 @@ function lineChart(card, c) {
     const xx = x(i); cross.setAttribute("x1", xx); cross.setAttribute("x2", xx); cross.setAttribute("visibility", "visible");
     marks.innerHTML = list.map(s => S[s.key][i] == null ? "" : `<circle cx="${xx}" cy="${y(S[s.key][i])}" r="4" fill="${s.color}" stroke="#1e2127" stroke-width="2"/>`).join("");
     const t0 = new Date(T[i] * 1000), t1 = new Date((T[i] + step) * 1000);
-    const tf = d => spanS > 2 * 86400 ? d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const tf = d => spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + hm(d) : hm(d);
     const rows = list.map(s => ({ s, v: S[s.key][i] })).sort((a, b) => (b.v || -1) - (a.v || -1));
     tip.innerHTML = `<div class="t">${tf(t0)} – ${tf(t1)}</div>` + rows.map(o => `<div><i style="background:${o.s.color}"></i>${esc(o.s.name)} <b class="num">${fmt(o.v)}</b></div>`).join("");
     tip.classList.remove("hidden");
@@ -567,6 +572,7 @@ async function loadBackups() {
 /* ---------- start ---------- */
 async function start() {
   let me; try { me = await api("/api/me"); } catch (e) { setTimeout(start, 3000); return; }
+  if (me.display) DISPLAY = me.display;
   if (me.host) { $("#loginHost").textContent = "Sign in to see " + me.host + "."; $("#host").textContent = me.host; }
   if (!me.authed) { showLogin(me.has_password ? "" : "No password set yet. On the server run: python3 ~/serverperf/serverperf-web.py --set-password"); return; }
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");

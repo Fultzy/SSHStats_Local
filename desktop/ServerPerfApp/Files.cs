@@ -437,7 +437,7 @@ namespace ServerPerf
         static string FileTime(double unix)
         {
             var t = Fmt.Local(unix);
-            return t.Date == DateTime.Today ? "today " + t.ToString("HH:mm") : t.Year == DateTime.Today.Year ? t.ToString("d MMM HH:mm") : t.ToString("d MMM yyyy");
+            return t.Date == DateTime.Today ? "today " + t.ToString(Fmt.Tf("HH:mm")) : t.Year == DateTime.Today.Year ? t.ToString(Fmt.Tf("d MMM HH:mm")) : t.ToString("d MMM yyyy");
         }
 
         List<object> SelectedEntries()

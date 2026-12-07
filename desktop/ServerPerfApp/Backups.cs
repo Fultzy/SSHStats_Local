@@ -58,7 +58,7 @@ namespace ServerPerf
             var local = Fmt.Local(t.Value);
             double ago = (DateTime.Now - local).TotalSeconds;
             string rel = ago >= 0 ? Fmt.Span(ago) + " ago" : "in " + Fmt.Span(-ago);
-            return rel + "  (" + local.ToString(local.Date == DateTime.Today ? "HH:mm" : "ddd d MMM HH:mm") + ")";
+            return rel + "  (" + local.ToString(Fmt.Tf(local.Date == DateTime.Today ? "HH:mm" : "ddd d MMM HH:mm")) + ")";
         }
 
         static Tuple<string, Color> BackupState(object j)
@@ -119,7 +119,7 @@ namespace ServerPerf
             Color headColor = all.Length == 0 ? Theme.Yellow : failed > 0 ? Theme.Red : running > 0 ? Theme.Accent : missed > 0 ? Theme.Yellow : Theme.Green;
             var sum = TitledCard("Backups", head, headColor, out body,
                 jobs.Count + " backup job" + (jobs.Count == 1 ? "" : "s") + "  ·  " + snaps.Count + " snapshot schedule" + (snaps.Count == 1 ? "" : "s")
-                + "  ·  checked " + DateTime.Now.ToString("HH:mm"));
+                + "  ·  checked " + DateTime.Now.ToString(Fmt.Tf("HH:mm")));
             body.Children.Add(BigStats(
                 S("Last backup", newest == null ? "never" : Ago(newest.Value)),
                 S("Next", next == null ? "-" : In(next.Value)),
@@ -236,8 +236,8 @@ namespace ServerPerf
         static string Clock(double unix)
         {
             var t = Fmt.Local(unix);
-            return t.Date == DateTime.Today ? "today " + t.ToString("HH:mm") : t.Date == DateTime.Today.AddDays(-1) ? "yesterday " + t.ToString("HH:mm")
-                : t.Date == DateTime.Today.AddDays(1) ? "tomorrow " + t.ToString("HH:mm") : t.ToString("ddd d MMM HH:mm");
+            return t.Date == DateTime.Today ? "today " + t.ToString(Fmt.Tf("HH:mm")) : t.Date == DateTime.Today.AddDays(-1) ? "yesterday " + t.ToString(Fmt.Tf("HH:mm"))
+                : t.Date == DateTime.Today.AddDays(1) ? "tomorrow " + t.ToString(Fmt.Tf("HH:mm")) : t.ToString(Fmt.Tf("ddd d MMM HH:mm"));
         }
 
         /// <summary>A label / value row for the detail columns.</summary>
@@ -474,7 +474,7 @@ namespace ServerPerf
                 {
                     Width = 14, Height = h, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Bottom,
                     Background = Theme.B(c),
-                    ToolTip = (st == null ? "?" : Fmt.Local(st.Value).ToString("ddd d MMM HH:mm")) + (dur > 0 ? "  ·  took " + Fmt.Span(dur) : "")
+                    ToolTip = (st == null ? "?" : Fmt.Local(st.Value).ToString(Fmt.Tf("ddd d MMM HH:mm"))) + (dur > 0 ? "  ·  took " + Fmt.Span(dur) : "")
                         + (okv is bool ? ((bool)okv ? "  ·  succeeded" : "  ·  FAILED") : ""),
                 };
                 strip.Children.Add(bar);

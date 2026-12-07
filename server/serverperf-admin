@@ -114,11 +114,24 @@ def free_root():
 
 
 def size(n):
+    # Same units as the user's display setting (~/serverperf/display.json, saved by the app).
+    step, labels = 1024.0, ("B", "KB", "MB", "GB", "TB")
+    user = os.environ.get("SUDO_USER") or ""
+    if re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user):
+        try:
+            with open(os.path.join(os.path.expanduser("~" + user), "serverperf", "display.json")) as f:
+                units = json.load(f).get("units")
+            if units == "binary":
+                labels = ("B", "KiB", "MiB", "GiB", "TiB")
+            elif units == "decimal":
+                step = 1000.0
+        except (OSError, ValueError, AttributeError):
+            pass
     n = max(0, n)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
+    for unit in labels:
+        if n < step or unit == labels[-1]:
             return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
-        n /= 1024.0
+        n /= step
 
 
 # ------------------------------------------------------------ install-tool

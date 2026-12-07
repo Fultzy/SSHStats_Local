@@ -115,7 +115,7 @@ namespace ServerPerf
                     var n = Text(snap, 13.5, Theme.Title, FontWeights.SemiBold);
                     n.VerticalAlignment = VerticalAlignment.Center;
                     n.TextTrimming = TextTrimming.CharacterEllipsis;
-                    var when = Text(x.Item2 == null ? "" : x.Item2.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "  (" +
+                    var when = Text(x.Item2 == null ? "" : x.Item2.Value.ToLocalTime().ToString(Fmt.Tf("yyyy-MM-dd HH:mm")) + "  (" +
                         Fmt.Span(Math.Max(0, (DateTime.UtcNow - x.Item2.Value).TotalSeconds)) + " ago)", 13, Theme.Dim);
                     when.VerticalAlignment = VerticalAlignment.Center;
                     Grid.SetColumn(when, 1);

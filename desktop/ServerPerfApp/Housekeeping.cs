@@ -130,7 +130,7 @@ namespace ServerPerf
                         DateTime created;
                         DateTime? when = DateTime.TryParse(Json.Str(sn, "created") ?? "", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out created)
                             ? created : (DateTime?)null;
-                        string age = when == null ? "" : "  -  " + when.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + ", "
+                        string age = when == null ? "" : "  -  " + when.Value.ToLocalTime().ToString(Fmt.Tf("yyyy-MM-dd HH:mm")) + ", "
                             + Fmt.Span(Math.Max(0, (DateTime.UtcNow - when.Value).TotalSeconds)) + " ago";
                         var cb = new CheckBox { Content = sname + age, Foreground = Theme.Text, Margin = new Thickness(16, 2, 0, 2) };
                         checks.Add(Tuple.Create(cb, name, sname, when));

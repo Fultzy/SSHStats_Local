@@ -134,7 +134,7 @@ namespace ServerPerf
                     {
                         int idx = (int)Math.Round((Times.Length - 1) * k / 4.0);
                         double x = r.Left + r.Width * k / 4;
-                        Label(dc, Fmt.Local(Times[idx]).ToString(TimeFormat), new Point(x, r.Bottom + 3), k == 0 ? 0 : k == 4 ? 1 : 0.5, 0, dpi);
+                        Label(dc, Fmt.Local(Times[idx]).ToString(Fmt.Tf(TimeFormat)), new Point(x, r.Bottom + 3), k == 0 ? 0 : k == 4 ? 1 : 0.5, 0, dpi);
                     }
                 }
             }
@@ -157,9 +157,9 @@ namespace ServerPerf
                 dc.DrawLine(cross, new Point(x, r.Top), new Point(x, r.Bottom));
                 var parts = new List<Tuple<string, Color>>();
                 if (Times != null && idx < Times.Length)
-                    parts.Add(Tuple.Create(Fmt.Local(Times[idx]).ToString(TimeFormat.Length > 5 ? "ddd HH:mm" : TimeFormat == "HH:mm:ss" ? "HH:mm:ss" : "HH:mm"), Colors.Gray));
+                    parts.Add(Tuple.Create(Fmt.Local(Times[idx]).ToString(Fmt.Tf(TimeFormat.Length > 5 ? "ddd HH:mm" : TimeFormat == "HH:mm:ss" ? "HH:mm:ss" : "HH:mm")), Colors.Gray));
                 else if (Times == null && LiveStep > 0)
-                    parts.Add(Tuple.Create(DateTime.Now.AddSeconds(-(n - 1 - idx) * LiveStep).ToString("HH:mm:ss"), Colors.Gray));
+                    parts.Add(Tuple.Create(DateTime.Now.AddSeconds(-(n - 1 - idx) * LiveStep).ToString(Fmt.Tf("HH:mm:ss")), Colors.Gray));
                 foreach (var s in Series)
                 {
                     int vi = idx - (n - s.Values.Length);

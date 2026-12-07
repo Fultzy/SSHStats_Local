@@ -71,7 +71,29 @@ serverperf you@server
 serverperf you@server -Interval 1
 serverperf you@server -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
 serverperf -HideMounts /boot/efi,/mnt/scratch   # disks to leave out (default: EFI partitions)
+serverperf -Units binary -Clock 12               # 1.5 GiB and 2:05 PM for this run
 ```
+
+### Units and time
+
+Sizes and clock times follow one setting, chosen in the desktop app under
+**Settings** > **Units and time**:
+
+| Sizes     | Steps of | Labels          | Like             |
+|-----------|----------|-----------------|------------------|
+| `windows` (default) | 1024 | KB, MB, GB, TB | Windows Explorer |
+| `binary`  | 1024     | KiB, MiB, GiB, TiB | Linux tools   |
+| `decimal` | 1000     | KB, MB, GB, TB  | drive labels, macOS |
+
+Clock: `24` (14:05, default) or `12` (2:05 PM).
+
+The app saves it in `%USERPROFILE%\serverperf\app-settings.json`, which the
+console reads too (`-Units` and `-Clock` override it for one run), and copies it
+to each server's `~/serverperf/display.json`, which Discord alerts, alert
+messages and the web page use. Without the app, set it on the server with
+`python3 ~/serverperf/serverstat.py --set-display binary 12` (use `-` to keep
+one of the two as it is). Times inside Discord messages use Discord's own
+clock style, which follows your Discord language setting.
 
 Bars stretch to the window width, and the per-core CPU view is a grid sized to fit.
 If the window is tall enough, a HISTORY block shows sparklines of CPU, memory,
@@ -445,7 +467,8 @@ part of Windows 10 and 11. It uses the same server as the console view
   console's default). The others are watched in the background: their alerts
   pop up, show under the title (click one to switch) and colour the tray icon.
 - **Settings** tab: alert limits (saved on the server in `alerts.json`, so the
-  console and recorder use them too), the refresh rate, and which disks and
+  console and recorder use them too), the refresh rate, size units and
+  12/24-hour clock (see Units and time above), and which disks and
   temperature sensors the app shows (saved on this PC in `app-settings.json`).
 - **Instances** tab: each running Incus container or VM and Docker container,
   with its CPU (live chart), memory, network, disk and IP, the stopped ones listed
