@@ -153,6 +153,42 @@ seconds, and optionally `exclude` (a list of patterns), `hysteresis`, and
 The first rule that matches a value wins. Changes apply within a reading, with
 no restart. Remove a rule to turn that alert off.
 
+A failed backup (a failed systemd unit whose name or description mentions
+backup, restic, borg, rsnapshot, rclone and the like) raises its own "Backup
+failed" alert straight away; other failed services wait a minute.
+
+### Alerts on your phone (Discord)
+
+The recorder service can post alerts to a Discord channel through a webhook, so
+they reach your phone even when the Windows PC is off.
+
+1. In Discord, make a server for yourself (the **+** at the bottom of the server
+   list > Create My Own) or use one you own, and pick a channel.
+2. Channel settings (gear) > **Integrations** > **Webhooks** > **New Webhook** >
+   **Copy Webhook URL**.
+3. In the desktop app: **Settings** > **Discord alerts**, paste the address, tick
+   what to send, and click **Save and send a test**.
+
+Without the app: `python3 ~/serverperf/serverstat.py --discord-config` shows the
+settings; they live in `~/serverperf/discord.json` (only your user can read it,
+since anyone with the address can post to the channel), and
+`python3 ~/serverperf/serverstat.py --discord-test` sends a test message.
+
+What can be sent: disk full, high temperatures, failed backup, RAID or drive
+problems, server offline, and everything else (CPU, memory, failed services,
+updates, iDRAC sensors; off by default). Each message says when an alert starts,
+turns critical, and (optionally) clears; "@everyone" on critical alerts is an
+option. Alerts that were already open before the recorder restarted (after an
+update) aren't sent twice.
+
+"Server offline" comes from three places: the server says when it shuts down or
+restarts, and when it's back up after a boot; and the desktop app, while it runs,
+says when it can't reach the server for 5 minutes, and when it can again. A
+server that dies with the PC off only shows up once it boots again.
+
+If messages arrive in Discord but your phone stays quiet, set that channel's
+notifications to **All Messages** (long-press the channel > Notifications).
+
 ## VMs and containers
 
 When `incus` or `docker` is on the server, each reading also lists their

@@ -106,6 +106,7 @@ namespace ServerPerf
             knownAlerts = null;
             lastSample = null;
             alertsLoaded = false;
+            discordLoaded = false;
             instHistory.Children.Clear();
             historyCards.Children.Clear();
             Connect();
@@ -152,6 +153,7 @@ namespace ServerPerf
             try { d = Json.Parse(line); } catch (Exception) { return; }
             if (d == null) return;
             w.Host = Json.Str(d, "host") ?? w.Server;
+            ServerSeen(w.Server, w.Host);
             var now = new Dictionary<string, Dictionary<string, object>>();
             foreach (var a in Json.Arr(d, "alerts").OfType<Dictionary<string, object>>())
             {

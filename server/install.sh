@@ -68,8 +68,10 @@ if [ "$RECORDER" = 1 ]; then
     echo "Installing the history recorder service (needs sudo)"
     sudo tee "$UNIT" >/dev/null <<UNITEOF
 [Unit]
-Description=ServerPerf history recorder
-After=local-fs.target
+Description=ServerPerf history recorder and alerts
+# After the network, so at shutdown it stops (and can tell Discord) before the network goes.
+After=local-fs.target network-online.target
+Wants=network-online.target
 
 [Service]
 User=$USER
