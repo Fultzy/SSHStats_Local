@@ -27,7 +27,7 @@ namespace ServerPerf
 
         const double BarHeight = 44;
 
-        UIElement WrapInChrome(UIElement content, UIElement nav)
+        UIElement WrapInChrome(UIElement content, TabStrip nav)
         {
             WindowChrome.SetWindowChrome(this, new WindowChrome
             {
@@ -44,15 +44,12 @@ namespace ServerPerf
             DockPanel.SetDock(stripe, Dock.Top);
             dock.Children.Add(stripe);
 
-            var bar = new Grid { Height = BarHeight, Background = new LinearGradientBrush(
+            var bar = new HeaderBar { Height = BarHeight, Tabs = nav, Background = new LinearGradientBrush(
                 Color.FromRgb(0x11, 0x13, 0x17), Color.FromRgb(0x14, 0x16, 0x1a), 90) };
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            // Left: logo, app name, server
-            var left = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            var logo = new Canvas { Width = 16, Height = 14, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            // Left: logo, app name, server. HeaderBar drops the name and trims
+            // the server when the window gets narrow.
+            var logo = new Canvas { Width = 16, Height = 14, Margin = new Thickness(16, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
             double[] hs = { 6, 10, 14 };
             for (int i = 0; i < 3; i++)
             {
@@ -61,14 +58,13 @@ namespace ServerPerf
                 Canvas.SetTop(logoBars[i], 14 - hs[i]);
                 logo.Children.Add(logoBars[i]);
             }
-            left.Children.Add(logo);
-            left.Children.Add(new TextBlock
+            var brand = new TextBlock
             {
                 Text = "SERVERPERF", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Theme.Title,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 0, 0),
-            });
-            TextOptions.SetTextFormattingMode(left, TextFormattingMode.Display);
-            left.Children.Add(BuildServerButton());
+            };
+            TextOptions.SetTextFormattingMode(brand, TextFormattingMode.Display);
+            var left = new DockPanel { VerticalAlignment = VerticalAlignment.Center, LastChildFill = true };
             var term = new Button
             {
                 Content = new TextBlock { Text = ">_", FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold, Foreground = Theme.Title },
@@ -77,31 +73,36 @@ namespace ServerPerf
             };
             WindowChrome.SetIsHitTestVisibleInChrome(term, true);
             term.Click += (s, e) => OpenServerTerminal();
+            // terminal button docks right so the server name is what gets trimmed
+            DockPanel.SetDock(term, Dock.Right);
             left.Children.Add(term);
             titleHost.Margin = new Thickness(0, 1, 0, 0);
-            bar.Children.Add(left);
+            titleHost.TextTrimming = TextTrimming.CharacterEllipsis;
+            var serverBtn = BuildServerButton();
+            serverBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            left.Children.Add(serverBtn);
+            TextOptions.SetTextFormattingMode(left, TextFormattingMode.Display);
 
-            // Middle: Overview / History as a segmented switch
+            // Middle: page tabs as a segmented switch (folds into a menu when narrow)
             var seg = new Border
             {
                 Background = Theme.B(Color.FromRgb(0x1b, 0x1e, 0x24)), BorderBrush = Theme.CardEdge, BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10), Padding = new Thickness(3), VerticalAlignment = VerticalAlignment.Center, Child = nav,
             };
             WindowChrome.SetIsHitTestVisibleInChrome(seg, true);
-            Grid.SetColumn(seg, 1);
-            bar.Children.Add(seg);
 
             // Right: window buttons
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
-            var min = CaptionButton("", "Minimize", () => WindowState = WindowState.Minimized);
-            maxButton = CaptionButton("", "Maximize", ToggleMaximize);
-            var close = CaptionButton("", "Close to tray", Close);
+            var min = CaptionButton("\uE921", "Minimize", () => WindowState = WindowState.Minimized);
+            maxButton = CaptionButton("\uE922", "Maximize", ToggleMaximize);
+            var close = CaptionButton("\uE8BB", "Close to tray", Close);
             close.Tag = "close";
             buttons.Children.Add(min);
             buttons.Children.Add(maxButton);
             buttons.Children.Add(close);
-            Grid.SetColumn(buttons, 2);
-            bar.Children.Add(buttons);
+
+            bar.Logo = logo; bar.Brand = brand; bar.Server = left; bar.Nav = seg; bar.Buttons = buttons;
+            bar.Init();
 
             DockPanel.SetDock(bar, Dock.Top);
             dock.Children.Add(bar);
