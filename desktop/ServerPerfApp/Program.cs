@@ -31,6 +31,22 @@ namespace ServerPerf
                     return;
                 }
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                // A bug in one card shouldn't take the whole app down: write it to crash.log and carry on.
+                bool told = false;
+                app.DispatcherUnhandledException += (s, e) =>
+                {
+                    LogCrash(e.Exception);
+                    e.Handled = true;
+                    if (told) return;
+                    told = true;
+                    try
+                    {
+                        DarkWindow.Tell(null, "Something went wrong, but ServerPerf kept running:\n\n" + e.Exception.Message
+                            + "\n\nDetails are in " + System.IO.Path.Combine(Config.Dir, "crash.log") + ".", "ServerPerf - Error");
+                    }
+                    catch (Exception) { }
+                };
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => LogCrash(e.ExceptionObject as Exception);
                 try
                 {
                     // Dark styles for buttons, scrollbars and tooltips.
@@ -45,6 +61,17 @@ namespace ServerPerf
                 app.Run();
                 GC.KeepAlive(mutex);
             }
+        }
+
+        static void LogCrash(Exception e)
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(Config.Dir);
+                System.IO.File.AppendAllText(System.IO.Path.Combine(Config.Dir, "crash.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + (e == null ? "unknown error" : e.ToString()) + "\r\n\r\n");
+            }
+            catch (Exception) { }
         }
     }
 }
