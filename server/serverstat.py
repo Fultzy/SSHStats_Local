@@ -1449,6 +1449,8 @@ SERVERPERF_PW_END
 echo "Installing xrdp (the Remote Desktop server) ..."
 apt-get update
 apt-get install -y -o DPkg::Lock::Timeout=300 xrdp
+# spice-vdagent: copy and paste (and screen resizing) in the server's VGA console viewer too
+apt-get install -y -o DPkg::Lock::Timeout=300 spice-vdagent || echo "(spice-vdagent didn't install; the VGA console just won't share the clipboard)"
 adduser xrdp ssl-cert >/dev/null 2>&1 || true
 H=$(getent passwd "$U" | cut -d: -f6)
 printf '%s\n' 'export GNOME_SHELL_SESSION_MODE=ubuntu' 'export XDG_CURRENT_DESKTOP=ubuntu:GNOME' \

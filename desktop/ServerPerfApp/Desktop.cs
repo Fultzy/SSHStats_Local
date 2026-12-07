@@ -116,7 +116,8 @@ namespace ServerPerf
             sb.AppendLine("session bpp:i:32");
             sb.AppendLine("authentication level:i:0");   // xrdp's and Windows' certificates are self-signed; the SSH tunnel is what protects the link
             sb.AppendLine("prompt for credentials:i:1");
-            sb.AppendLine("redirectclipboard:i:1");
+            sb.AppendLine("redirectclipboard:i:1");      // copy and paste both ways
+            sb.AppendLine("keyboardhook:i:1");           // Windows key, Alt+Tab and other combos go to the VM, also in a window
             sb.AppendLine("audiomode:i:2");
             try { File.WriteAllText(rdp, sb.ToString()); }
             catch (Exception e) { Tell("Could not write " + rdp + ": " + e.Message, "Open desktop"); return; }

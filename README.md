@@ -574,6 +574,18 @@ part of Windows 10 and 11. It uses the same server as the console view
 - **Remote desktop size** in Settings: full screen at your monitor's
   resolution (default), a window that fills the screen, or 1920 × 1080 /
   2560 × 1440. Ctrl+Alt+Break switches full screen on and off in Remote Desktop.
+- **Copy, paste and the Windows key** in Remote Desktop: the Desktop button's
+  connection shares the clipboard both ways and sends the Windows key, Alt+Tab
+  and other combos to the VM whenever its window is active (not only in full
+  screen). Click outside the window, or press Ctrl+Alt+Home in full screen, to
+  get your PC's keys back.
+- **VGA console viewer** (virt-viewer, `incus console --type=vga`): copy and
+  paste there needs the SPICE agent inside the VM. Linux VMs set up by the app
+  get `spice-vdagent`; on others run `sudo apt install spice-vdagent` and log
+  in again. In a Windows VM, run
+  [`server/vm-tools/win-clipboard.ps1`](server/vm-tools/win-clipboard.ps1) in
+  an Admin PowerShell. Remote Desktop is the better way in for day-to-day use;
+  the console is for setup and when the network inside the VM is down.
 - Buttons have a visible fill and border; the main action is blue and
   destructive ones (delete, force off) are red. Menus, drop-down lists, check
   boxes and radio buttons are dark too. The cards don't redraw while a menu is

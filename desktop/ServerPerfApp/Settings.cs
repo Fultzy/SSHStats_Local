@@ -246,7 +246,8 @@ namespace ServerPerf
             markRdp = () => { foreach (Button x in rdpBar.Children) x.Tag = (string)x.DataContext == settings.RdpSize ? "on" : null; };
             body.Children.Add(rdpBar);
             var rdpHint = Text("Full screen uses your monitor's resolution; press Ctrl+Alt+Break to switch between full screen and a window. "
-                + "The size is set when you connect, so reconnect after changing it.", 12, Theme.Dim);
+                + "The size is set when you connect, so reconnect after changing it. Copy and paste work both ways, and the Windows key, "
+                + "Alt+Tab and other key combos go to the VM while its window is active.", 12, Theme.Dim);
             rdpHint.TextWrapping = TextWrapping.Wrap;
             rdpHint.Margin = new Thickness(0, 4, 0, 0);
             body.Children.Add(rdpHint);
