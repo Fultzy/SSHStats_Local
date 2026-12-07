@@ -15,6 +15,11 @@ namespace ServerPerf
             return Ser.DeserializeObject(s) as Dictionary<string, object>;
         }
 
+        public static string Serialize(object o)
+        {
+            return Ser.Serialize(o);
+        }
+
         public static object Get(object o, string key)
         {
             var d = o as Dictionary<string, object>;

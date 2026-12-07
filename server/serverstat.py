@@ -3178,6 +3178,196 @@ def as_text(r):
     return "\n".join(lines)
 
 
+
+# ---- file browser (for the desktop app's Files tab). Everything runs as the logged-in user,
+# so folders only root can read show as root-only, and writes only work where you may write.
+# Requests come as one JSON line on stdin, so odd file names never pass through a shell.
+
+def _entry(path, name):
+    full = os.path.join(path, name)
+    try:
+        st = os.lstat(full)
+    except OSError:
+        return None
+    import stat as _s
+    link = _s.S_ISLNK(st.st_mode)
+    target, is_dir = None, _s.S_ISDIR(st.st_mode)
+    if link:
+        try:
+            target = os.readlink(full)
+            is_dir = os.path.isdir(full)
+        except OSError:
+            pass
+    try:
+        import pwd
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except (KeyError, ImportError):
+        owner = str(st.st_uid)
+    return {"name": name, "dir": is_dir, "link": target, "size": None if is_dir else st.st_size,
+            "mtime": int(st.st_mtime), "mode": _s.filemode(st.st_mode), "owner": owner,
+            "hidden": name.startswith("."), "writable": os.access(full, os.W_OK, follow_symlinks=False) if not link else os.access(path, os.W_OK)}
+
+
+def _whoami():
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, ImportError):
+        return ""
+
+
+def _fs_path(p):
+    if not isinstance(p, str) or not p.startswith("/") or "\0" in p:
+        raise ValueError("bad path")
+    return os.path.normpath(p)
+
+
+def _fs_guard(p):
+    """Paths the app will never delete or rename, whatever the permissions say."""
+    home = os.path.expanduser("~")
+    keep = {"/", home, "/home", "/root", "/etc", "/usr", "/var", "/boot", "/bin", "/sbin", "/lib", "/lib64",
+            "/opt", "/srv", "/mnt", "/media", "/proc", "/sys", "/dev", "/run", "/tmp", "/snap"}
+    if p in keep or p.count("/") < 2 and p not in ("/data", "/storage"):
+        raise ValueError("%s is protected: the app won't delete or rename it" % p)
+    for k in (os.path.join(home, ".ssh"), os.path.join(home, "serverperf")):
+        if p == k:
+            raise ValueError("%s is protected: the app won't delete or rename it" % p)
+
+
+def _disk(path):
+    try:
+        v = os.statvfs(path)
+        return {"total": v.f_blocks * v.f_frsize, "free": v.f_bavail * v.f_frsize}
+    except OSError:
+        return None
+
+
+def files_op(req):
+    op = req.get("op")
+    try:
+        if op == "ls":
+            path = _fs_path(req.get("path") or os.path.expanduser("~"))
+            res = {"ok": True, "path": path, "home": os.path.expanduser("~"), "user": _whoami(),
+                   "readable": True, "writable": os.access(path, os.W_OK), "disk": _disk(path), "entries": []}
+            if not os.path.isdir(path):
+                return {"ok": False, "message": "%s isn't a folder (or doesn't exist)" % path, "path": path}
+            try:
+                names = os.listdir(path)
+            except PermissionError:
+                res["readable"] = False
+                res["message"] = "Only root can look inside %s." % path
+                return res
+            res["total"] = len(names)
+            for n in sorted(names, key=lambda x: x.lower())[:5000]:
+                e = _entry(path, n)
+                if e:
+                    res["entries"].append(e)
+            return res
+        if op == "mkdir":
+            path = _fs_path(req.get("path"))
+            os.mkdir(path, 0o755)
+            return {"ok": True, "message": "Made " + path}
+        if op == "rename":
+            src, dst = _fs_path(req.get("path")), _fs_path(req.get("to"))
+            _fs_guard(src)
+            if os.path.lexists(dst):
+                return {"ok": False, "message": "%s already exists" % dst}
+            os.rename(src, dst)
+            return {"ok": True, "message": "Renamed to " + os.path.basename(dst)}
+        if op == "delete":
+            done, errors = 0, []
+            for p in req.get("paths") or []:
+                p = _fs_path(p)
+                _fs_guard(p)
+                try:
+                    if os.path.isdir(p) and not os.path.islink(p):
+                        shutil.rmtree(p, onerror=lambda f, x, ei: errors.append("%s: %s" % (x, ei[1].strerror if hasattr(ei[1], "strerror") else ei[1])))
+                    else:
+                        os.remove(p)
+                    done += 1
+                except OSError as e:
+                    errors.append("%s: %s" % (p, e.strerror))
+            return {"ok": not errors, "message": ("Deleted %d" % done) if not errors else "Some items couldn't be deleted:\n" + "\n".join(errors[:12]),
+                    "deleted": done}
+        if op == "size":
+            # Total bytes and file count of some items, for transfer progress and delete confirms.
+            total, files, partial = 0, 0, False
+            for p in req.get("paths") or []:
+                p = _fs_path(p)
+                if os.path.isdir(p) and not os.path.islink(p):
+                    for root, dirs, fs in os.walk(p, onerror=lambda e: None):
+                        for f in fs:
+                            try:
+                                total += os.lstat(os.path.join(root, f)).st_size
+                                files += 1
+                            except OSError:
+                                partial = True
+                else:
+                    try:
+                        total += os.lstat(p).st_size
+                        files += 1
+                    except OSError:
+                        partial = True
+            return {"ok": True, "bytes": total, "files": files, "partial": partial}
+        if op == "du":
+            path = _fs_path(req.get("path"))
+            out, err = run_json(["du", "-x", "-d", "1", "-B1", path], timeout=600, any_exit=True)
+            rows, total = [], None
+            for line in (out or "").splitlines():
+                size, _, p = line.partition("\t")
+                if size.isdigit() and p:
+                    if p == path:
+                        total = int(size)
+                    else:
+                        rows.append({"path": p, "bytes": int(size)})
+            rows.sort(key=lambda r: -r["bytes"])
+            return {"ok": bool(rows) or total is not None, "message": err or "", "path": path, "total": total, "rows": rows[:40],
+                    "partial": bool(err)}
+    except (ValueError, OSError) as e:
+        return {"ok": False, "message": getattr(e, "strerror", None) or str(e)}
+    return {"ok": False, "message": "unknown file action"}
+
+
+def files_transfer(direction):
+    """--recv: a header line {"dest": DIR} then a tar stream, unpacked into DIR.
+    --send: a header line {"dir": DIR, "names": [...]}; writes a tar of those items to stdout."""
+    inp = sys.stdin.buffer
+    try:
+        req = json.loads(inp.readline().decode("utf-8"))
+    except ValueError:
+        sys.stderr.write("bad request\n")
+        return 2
+    if direction == "recv":
+        dest = _fs_path(req.get("dest"))
+        if not os.path.isdir(dest):
+            sys.stderr.write("%s isn't a folder\n" % dest)
+            return 2
+        p = subprocess.Popen(["tar", "-x", "-f", "-", "--no-same-owner", "-C", dest], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        err = []
+        t = threading.Thread(target=lambda: err.append(p.stderr.read()))
+        t.start()
+        try:
+            while True:
+                b = inp.read(1 << 20)
+                if not b:
+                    break
+                p.stdin.write(b)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = p.wait()
+        t.join()
+        msg = (b"".join(err)).decode("utf-8", "replace").strip()
+        print(json.dumps({"ok": code == 0, "message": msg[-1500:] or ("done" if code == 0 else "tar exit code %d" % code)}))
+        return 0
+    src = _fs_path(req.get("dir"))
+    names = [n for n in (req.get("names") or []) if isinstance(n, str) and n and "/" not in n and n not in (".", "..")]
+    if not names:
+        sys.stderr.write("nothing to send\n")
+        return 2
+    return subprocess.call(["tar", "-c", "-f", "-", "-C", src, "--"] + names)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Report machine health as JSON.")
     ap.add_argument("--stream", action="store_true", help="emit one JSON line per interval until stopped")
@@ -3212,6 +3402,9 @@ def main():
     ap.add_argument("--incus-options", action="store_true", help="storage pools, profiles and image presets as JSON (for the desktop app)")
     ap.add_argument("--desktop-setup", metavar="NAME", help="install remote desktop in a VM; user and password as JSON on stdin (for the desktop app)")
     ap.add_argument("--launch", action="store_true", help="create an instance from a JSON spec on stdin (for the desktop app)")
+    ap.add_argument("--files", action="store_true", help="file browser action, as one JSON line on stdin (for the desktop app)")
+    ap.add_argument("--recv", action="store_true", help="unpack a tar stream into a folder (header JSON line first; for the desktop app)")
+    ap.add_argument("--send", action="store_true", help="write a tar of some items to stdout (header JSON line first; for the desktop app)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -3275,6 +3468,15 @@ def main():
     if args.tools:
         print(json.dumps(tools_report(), separators=(",", ":")))
         return
+    if args.files:
+        try:
+            req = json.loads(sys.stdin.readline() or "{}")
+        except ValueError:
+            req = {}
+        print(json.dumps(files_op(req), separators=(",", ":")))
+        return
+    if args.recv or args.send:
+        sys.exit(files_transfer("recv" if args.recv else "send"))
     if args.backups:
         print(json.dumps(backups_report(), separators=(",", ":")))
         return
