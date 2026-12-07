@@ -68,12 +68,12 @@ namespace ServerPerf
             var titles = new StackPanel();
             var line = new StackPanel { Orientation = Orientation.Horizontal };
             line.Children.Add(new System.Windows.Shapes.Ellipse { Width = 10, Height = 10, Fill = Theme.B(color), Margin = new Thickness(0, 1, 9, 0), VerticalAlignment = VerticalAlignment.Center });
-            line.Children.Add(Text("This PC (" + Environment.MachineName + ") to the server", 17, Theme.Text, FontWeights.SemiBold));
+            line.Children.Add(Text(j.Name, 17, Theme.Text, FontWeights.SemiBold));
             titles.Children.Add(line);
             var sub = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(19, 5, 0, 0) };
             sub.Children.Add(Badge("restic", Theme.Teal));
             sub.Children.Add(Badge("Windows Task Scheduler", Theme.Accent));
-            sub.Children.Add(Text("job " + j.Name + "  ·  versioned, encrypted, only changes are sent", 12, Theme.Dim));
+            sub.Children.Add(Text("this PC (" + Environment.MachineName + ") to the server  ·  versioned, encrypted, only changes are sent", 12, Theme.Dim));
             titles.Children.Add(sub);
             head.Children.Add(titles);
             body.Children.Add(head);
@@ -200,6 +200,10 @@ namespace ServerPerf
             };
             buttons.Children.Add(rm);
             body.Children.Add(buttons);
+            string folded = last == null ? "Not run yet" : "Last run " + Clock(last.Start) + (last.Ok ? "" : " (failed)");
+            if (inOrder != null) folded += "  ·  " + OrderPlace(inOrder);
+            if (task != null && task.Item2 != null && !paused) folded += "  ·  next " + (inOrder != null ? "order starts " : "") + Clock(new DateTimeOffset(task.Item2.Value).ToUnixTimeSeconds());
+            MakeFoldable(body, head, titles, PcCardKey(j), folded);
             return Card(body, new Thickness(20, 16, 20, 16));
         }
 
@@ -495,5 +499,7 @@ namespace ServerPerf
                 if (rc == 0) try { System.Diagnostics.Process.Start("explorer.exe", PcBackup.Quote(dir)); } catch (Exception) { }
             };
         }
+
+        static string PcCardKey(PcJob j) { return "pc|" + j.Server + "|" + j.Name; }
     }
 }

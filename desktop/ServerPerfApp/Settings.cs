@@ -21,6 +21,7 @@ namespace ServerPerf
         public List<string> HiddenSensors = new List<string>();
         public string DownloadDir = "";                        // last folder picked for downloads from the Files tab
         public List<string> ToolsNoAsk = new List<string>();   // servers where "Don't ask again" was picked for missing tools
+        public List<string> CollapsedBackups = new List<string>();   // Backups tab cards shown folded (BackupCardKey)
 
         static string File_ { get { return Path.Combine(Config.Dir, "app-settings.json"); } }
 
@@ -36,6 +37,7 @@ namespace ServerPerf
                         if (s.HiddenDisks == null) s.HiddenDisks = new List<string>();
                         if (s.HiddenSensors == null) s.HiddenSensors = new List<string>();
                         if (s.ToolsNoAsk == null) s.ToolsNoAsk = new List<string>();
+                        if (s.CollapsedBackups == null) s.CollapsedBackups = new List<string>();
                         if (s.Interval < 1 || s.Interval > 60) s.Interval = 2;
                         return s;
                     }
