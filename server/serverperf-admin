@@ -300,10 +300,19 @@ def unit_props(unit, props):
     return dict(l.partition("=")[::2] for l in text.splitlines())
 
 
+def paused_timer(unit):
+    """A same-named .timer exists but is stopped (paused, e.g. because the app's backup order starts the job):
+    systemd then forgets the TriggeredBy link, but it is still a timer job."""
+    if not unit.endswith(".service"):
+        return False
+    t = unit_props(unit[:-8] + ".timer", ["LoadState", "Unit"])
+    return t.get("LoadState") == "loaded" and t.get("Unit", "").strip() == unit
+
+
 def backup_service(unit):
     """True when a .service looks like a backup job and is run by a timer."""
     p = unit_props(unit, ["ExecStart", "Description", "TriggeredBy"])
-    if not p.get("TriggeredBy", "").strip():
+    if not p.get("TriggeredBy", "").strip() and not paused_timer(unit):
         return False
     return bool(unit.startswith("serverperf-backup-") or BACKUP_RE.search(unit) or
                 BACKUP_RE.search(p.get("ExecStart", "")) or BACKUP_RE.search(p.get("Description", "")))
@@ -546,7 +555,7 @@ def main(argv):
             return out(False, "bad unit name")
         _, text = run(["systemctl", "show", args[0], "-p", "ExecStart,Description,TriggeredBy,ActiveState", "--no-pager"], timeout=20)
         props = dict(l.partition("=")[::2] for l in text.splitlines())
-        if not props.get("TriggeredBy", "").strip():
+        if not props.get("TriggeredBy", "").strip() and not paused_timer(args[0]):
             return out(False, "%s isn't run by a timer" % args[0])
         if not (BACKUP_RE.search(args[0]) or BACKUP_RE.search(props.get("ExecStart", "")) or BACKUP_RE.search(props.get("Description", ""))):
             return out(False, "%s doesn't look like a backup job" % args[0])

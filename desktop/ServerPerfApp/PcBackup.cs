@@ -24,6 +24,8 @@ namespace ServerPerf
         public string Schedule = "daily 03:00";      // SchedulePicker words
         public int KeepDaily = 7, KeepWeekly = 4, KeepMonthly = 12;
         public string PasswordEnc = "";              // restic repository password, DPAPI (this Windows user only)
+        /// <summary>True when the job runs on its own Schedule instead of in the backup order (BackupOrder.cs).</summary>
+        public bool OwnSchedule;
     }
 
     class PcRun
@@ -326,7 +328,12 @@ namespace ServerPerf
         /// <summary>Task Scheduler XML for SchedulePicker words. Runs while you're logged in; catches up after sleep.</summary>
         public static string TaskXml(PcJob j, string exe)
         {
-            var w = j.Schedule.ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return TaskXml(j.Schedule, "ServerPerf: back up this PC to " + j.Server + ":" + j.RepoPath, exe, "--pc-backup " + j.Name);
+        }
+
+        public static string TaskXml(string schedule, string description, string exe, string arguments)
+        {
+            var w = (schedule ?? "").ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             string hm = w.Length > 0 && Regex.IsMatch(w[w.Length - 1], @"^\d{1,2}:\d\d$") ? w[w.Length - 1] : "03:00";
             var parts = hm.Split(':');
             string start = string.Format("2026-01-01T{0:00}:{1}:00", int.Parse(parts[0]), parts[1]);
@@ -359,13 +366,13 @@ namespace ServerPerf
             }
             Func<string, string> x = v => System.Security.SecurityElement.Escape(v);
             return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
-                + "<RegistrationInfo><Description>" + x("ServerPerf: back up this PC to " + j.Server + ":" + j.RepoPath) + "</Description></RegistrationInfo>"
+                + "<RegistrationInfo><Description>" + x(description) + "</Description></RegistrationInfo>"
                 + "<Triggers>" + trigger + "</Triggers>"
                 + "<Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>"
                 + "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
                 + "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>"
                 + "<ExecutionTimeLimit>PT12H</ExecutionTimeLimit><Priority>7</Priority><Enabled>true</Enabled></Settings>"
-                + "<Actions Context=\"Author\"><Exec><Command>" + x(exe) + "</Command><Arguments>" + x("--pc-backup " + j.Name) + "</Arguments></Exec></Actions></Task>";
+                + "<Actions Context=\"Author\"><Exec><Command>" + x(exe) + "</Command><Arguments>" + x(arguments) + "</Arguments></Exec></Actions></Task>";
         }
 
         public static string Schtasks(string args)
@@ -385,19 +392,34 @@ namespace ServerPerf
 
         public static void InstallTask(PcJob j)
         {
-            string exe = Process.GetCurrentProcess().MainModule.FileName;
+            InstallTask(TaskName(j.Name), TaskXml(j, Process.GetCurrentProcess().MainModule.FileName));
+        }
+
+        public static void InstallTask(string taskName, string xml)
+        {
             string tmp = Path.Combine(Path.GetTempPath(), "serverperf-task.xml");
-            File.WriteAllText(tmp, TaskXml(j, exe), Encoding.Unicode);
-            try { Schtasks("/Create /TN " + Quote(TaskName(j.Name)) + " /XML " + Quote(tmp) + " /F"); }
+            File.WriteAllText(tmp, xml, Encoding.Unicode);
+            try { Schtasks("/Create /TN " + Quote(taskName) + " /XML " + Quote(tmp) + " /F"); }
             finally { try { File.Delete(tmp); } catch (Exception) { } }
+        }
+
+        /// <summary>Delete a job's own Task Scheduler task (it's in the backup order now). Quiet if it's gone already.</summary>
+        public static void RemoveTask(string name)
+        {
+            try { Schtasks("/Delete /TN " + Quote(TaskName(name)) + " /F"); } catch (Exception) { }
         }
 
         /// <summary>Enabled, and the next run time, from Task Scheduler (null if the task is missing).</summary>
         public static Tuple<bool, DateTime?> TaskState(string name)
         {
+            return TaskStateOf(TaskName(name));
+        }
+
+        public static Tuple<bool, DateTime?> TaskStateOf(string taskName)
+        {
             try
             {
-                string csv = Schtasks("/Query /TN " + Quote(TaskName(name)) + " /FO CSV /V");
+                string csv = Schtasks("/Query /TN " + Quote(taskName) + " /FO CSV /V");
                 var lines = csv.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                 if (lines.Length < 2) return null;
                 Func<string, List<string>> split = l => Regex.Matches(l, "\"([^\"]*)\"").Cast<Match>().Select(m => m.Groups[1].Value).ToList();

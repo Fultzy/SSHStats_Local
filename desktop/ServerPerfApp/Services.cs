@@ -15,7 +15,7 @@ namespace ServerPerf
     /// sudo rule for that one file; nothing else runs as root.</summary>
     partial class MainWindow
     {
-        const string AdminCmd = "sudo -n /usr/local/lib/serverperf/serverperf-admin ";
+        internal const string AdminCmd = "sudo -n /usr/local/lib/serverperf/serverperf-admin ";
         static readonly Regex UnitName = new Regex(@"^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,199}\.(service|timer|socket|mount|path|target)$");
         static readonly HashSet<string> NoStop = new HashSet<string> { "ssh.service", "sshd.service", "ssh.socket", "systemd-journald.service", "dbus.service" };
 

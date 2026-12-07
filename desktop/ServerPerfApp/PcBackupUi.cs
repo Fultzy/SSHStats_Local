@@ -41,9 +41,10 @@ namespace ServerPerf
         Border PcJobCard(PcJob j)
         {
             var st = PcBackup.Status(j.Name);
-            var task = PcBackup.TaskState(j.Name);
+            var inOrder = Orders.ItemFor(currentOrder, "pc", j.Name);
+            var task = inOrder != null ? PcBackup.TaskStateOf(Orders.TaskName(j.Server)) : PcBackup.TaskState(j.Name);
             var last = st.Runs.LastOrDefault();
-            bool paused = task != null && !task.Item1;
+            bool paused = task != null && !task.Item1 || inOrder != null && inOrder.Skip;
             string state; Color color;
             if (st.Running && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - st.RunningSince < 12 * 3600) { state = "Running"; color = Theme.Accent; }
             else if (task == null) { state = "No schedule"; color = Theme.Yellow; }
@@ -89,11 +90,13 @@ namespace ServerPerf
             cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var whenCol = new StackPanel();
             whenCol.Children.Add(SectionLabel("When"));
-            DetailRow(whenCol, "Schedule", WordsText(j.Schedule) + (paused ? " (paused)" : ""));
+            if (inOrder != null) DetailRow(whenCol, "Schedule", OrderPlace(inOrder) + (paused ? " (paused)" : ""), Theme.B(Theme.Accent));
+            else DetailRow(whenCol, "Schedule", WordsText(j.Schedule) + (paused ? " (paused)" : ""));
             DetailRow(whenCol, "Last run", last == null ? "not yet" : Clock(last.Start));
             if (last != null && last.End >= last.Start) DetailRow(whenCol, "Took", Fmt.Span(last.End - last.Start));
             if (task != null && task.Item2 != null && !paused)
-                DetailRow(whenCol, "Next run", Clock(new DateTimeOffset(task.Item2.Value).ToUnixTimeSeconds()) + "  (if the PC is on; otherwise as soon as it is)");
+                DetailRow(whenCol, "Next run", (inOrder != null ? "order starts " : "") + Clock(new DateTimeOffset(task.Item2.Value).ToUnixTimeSeconds())
+                    + "  (if the PC is on; otherwise as soon as it is)");
             if (last != null && !last.Ok) DetailRow(whenCol, "Error", last.Message, Theme.B(Theme.Red));
             whenCol.Children.Add(SectionLabel("Runs", new Thickness(0, 16, 0, 6)));
             if (st.Runs.Count == 0) whenCol.Children.Add(Text("No runs yet.", 12.5, Theme.Dim));
@@ -147,9 +150,19 @@ namespace ServerPerf
             };
             buttons.Children.Add(run);
             var pause = SmallButton(paused ? "Resume schedule" : "Pause schedule");
-            pause.IsEnabled = task != null;
+            if (inOrder != null) pause = SmallButton(inOrder.Skip ? "Include in the order" : "Skip in the order",
+                inOrder.Skip ? "Run it in its turn again" : "Leave it in its place in the order, but don't run it until you include it again");
+            pause.IsEnabled = task != null || inOrder != null;
             pause.Click += (s, e) =>
             {
+                if (inOrder != null)
+                {
+                    var o = Orders.For(j.Server);
+                    var it = Orders.ItemFor(o, "pc", j.Name);
+                    if (it != null) { it.Skip = !it.Skip; currentOrder = o; SaveOrder(o); }
+                    LoadBackups();
+                    return;
+                }
                 try { PcBackup.Schtasks("/Change /TN " + PcBackup.Quote(PcBackup.TaskName(j.Name)) + (paused ? " /ENABLE" : " /DISABLE")); }
                 catch (Exception ex) { Tell(ex.Message, "PC backup"); }
                 LoadBackups();
@@ -177,6 +190,12 @@ namespace ServerPerf
                 var all = PcBackup.Load();
                 all.RemoveAll(x => x.Name == j.Name && x.Server == j.Server);
                 PcBackup.Save(all);
+                var ord = Orders.For(j.Server);
+                if (ord != null && ord.Items.RemoveAll(x => x.Kind == "pc" && x.Name == j.Name) > 0)
+                {
+                    if (ord.Items.Count > 0) ord.Items[0].WaitMin = 0;
+                    try { Orders.Save(ord); } catch (Exception) { }
+                }
                 LoadBackups();
             };
             buttons.Children.Add(rm);
@@ -239,6 +258,20 @@ namespace ServerPerf
             fpanel.Children.Add(fbtns);
             var excludes = new TextBox { Text = string.Join("; ", job.Excludes.Count > 0 || !isNew ? job.Excludes : new List<string> { "*.tmp", "node_modules", "$RECYCLE.BIN" }) };
             var picker = new SchedulePicker(false, job.Schedule);
+            var order = Orders.For(server);
+            bool wasIn = !isNew && Orders.ItemFor(order, "pc", job.Name) != null;
+            var inOrderBox = new CheckBox
+            {
+                Content = "In the backup order: runs in its turn, after the others are done", IsChecked = isNew || wasIn,
+                Foreground = Theme.Text, Margin = new Thickness(0, 0, 0, 8),
+            };
+            var runsPanel = new StackPanel();
+            runsPanel.Children.Add(inOrderBox);
+            runsPanel.Children.Add(picker.Panel);
+            Action syncRuns = () => picker.Panel.IsEnabled = inOrderBox.IsChecked != true;
+            inOrderBox.Checked += (s, e) => syncRuns();
+            inOrderBox.Unchecked += (s, e) => syncRuns();
+            syncRuns();
             var keepRow = new StackPanel { Orientation = Orientation.Horizontal };
             Func<int, TextBox> num = v => new TextBox { Text = v.ToString(), Width = 44, Margin = new Thickness(0, 0, 6, 0) };
             var kd = num(job.KeepDaily); var kw = num(job.KeepWeekly); var km = num(job.KeepMonthly);
@@ -260,7 +293,8 @@ namespace ServerPerf
             box.Children.Add(FormRow("Folders", fpanel));
             box.Children.Add(FormRow("Skip", excludes, "Patterns to leave out, separated by ;  (a folder with a .nobackup file is skipped too)"));
             box.Children.Add(FormRow("Server folder", dest, isNew ? "Made for you if needed, owned by " + (server ?? "").Split('@')[0] + ". Another disk than the PC's data is best." : null));
-            box.Children.Add(FormRow("Runs", picker.Panel, "This PC's clock"));
+            box.Children.Add(FormRow("Runs", runsPanel, "Backups in the order never run at the same time (they share the server). "
+                + "Untick to give it its own time instead (this PC's clock)."));
             box.Children.Add(FormRow("Keep", keepRow, "The last 3 runs are always kept, plus this many daily, weekly and monthly versions."));
             int d0 = 0, w0 = 0, m0 = 0;
             string words = null;
@@ -284,6 +318,8 @@ namespace ServerPerf
             job.Excludes = excludes.Text.Split(';').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
             job.Schedule = words;
             job.KeepDaily = d0; job.KeepWeekly = w0; job.KeepMonthly = m0;
+            bool wantIn = inOrderBox.IsChecked == true;
+            job.OwnSchedule = !wantIn;
             if (isNew) SetUpPcBackup(job);
             else
             {
@@ -291,7 +327,17 @@ namespace ServerPerf
                 int i = all.FindIndex(x => x.Name == job.Name && x.Server == job.Server);
                 if (i >= 0) all[i] = job; else all.Add(job);
                 PcBackup.Save(all);
-                try { PcBackup.InstallTask(job); } catch (Exception e) { Tell("Couldn't update the schedule: " + e.Message, "PC backup"); }
+                if (!wantIn)
+                {
+                    try { PcBackup.InstallTask(job); } catch (Exception e) { Tell("Couldn't update the schedule: " + e.Message, "PC backup"); }
+                    if (wasIn && order != null)
+                    {
+                        order.Items.RemoveAll(x => x.Kind == "pc" && x.Name == job.Name);
+                        if (order.Items.Count > 0) order.Items[0].WaitMin = 0;
+                        try { Orders.Save(order); } catch (Exception) { }
+                    }
+                }
+                // Joining the order happens in Orders.Ensure when the tab redraws (it also removes the job's own task).
                 LoadBackups();
             }
         }
@@ -344,8 +390,22 @@ namespace ServerPerf
                 all.RemoveAll(x => x.Name == job.Name);
                 all.Add(job);
                 PcBackup.Save(all);
-                say("Scheduling it in Windows Task Scheduler ...");
-                PcBackup.InstallTask(job);
+                bool scheduled = false;
+                if (!job.OwnSchedule)
+                {
+                    say("Adding it to the backup order ...");
+                    bool migrated; string err;
+                    var o = Orders.Ensure(srv, out migrated, out err);
+                    scheduled = o != null && Orders.ItemFor(o, "pc", job.Name) != null && err == null;
+                    if (scheduled) say("It runs in turn #" + (o.Items.FindIndex(x => x.Kind == "pc" && x.Name == job.Name) + 1) + " of the order, which starts "
+                        + WordsText(o.Schedule).ToLowerInvariant() + ".");
+                    else if (err != null) say(err);
+                }
+                if (!scheduled)
+                {
+                    say("Scheduling it in Windows Task Scheduler ...");
+                    PcBackup.InstallTask(job);
+                }
                 say("Done.");
             }
             catch (Exception e)
