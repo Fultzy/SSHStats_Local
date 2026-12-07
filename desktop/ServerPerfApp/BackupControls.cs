@@ -216,7 +216,7 @@ namespace ServerPerf
                 };
                 buttons.Children.Add(stop);
             }
-            if (!string.IsNullOrEmpty(timer))
+            if (!string.IsNullOrEmpty(timer) && Orders.ItemFor(currentOrder, "server", unit) == null)
             {
                 var pause = SmallButton(paused ? "Resume schedule" : "Pause schedule",
                     paused ? "Turn the schedule back on" : "Stop it running on schedule until you resume it");

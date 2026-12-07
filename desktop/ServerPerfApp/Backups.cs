@@ -160,6 +160,8 @@ namespace ServerPerf
             }
             FlowPanel.SetWide(sum, true);
             backupTop.Children.Add(sum);
+            var orderCard = OrderCardHolder();
+            if (orderCard != null) backupTop.Children.Add(orderCard);
 
             foreach (var job in jobs.OrderBy(q => Json.Str(q, "result") == "failed" ? 0 : Json.Str(q, "result") == "running" ? 1 : 2).ThenBy(q => Json.Str(q, "name")))
             {
@@ -263,6 +265,8 @@ namespace ServerPerf
         {
             string kind = Json.Str(j, "kind"), unit = Json.Str(j, "unit"), name = Json.Str(j, "name") ?? "?";
             var state = BackupState(j);
+            var inOrder = kind == "timer" ? Orders.ItemFor(currentOrder, "server", unit) : null;
+            if (inOrder != null && state.Item1 == "Paused") state = Tuple.Create(inOrder.Skip ? "Skipped in the order" : "In the order", inOrder.Skip ? Color.FromRgb(0x8b, 0x93, 0x9e) : Theme.Accent);
             var body = new StackPanel();
 
             // ---- head: name, tool, where it is scheduled, state
@@ -309,7 +313,10 @@ namespace ServerPerf
             var whenCol = new StackPanel();
             whenCol.Children.Add(SectionLabel("When"));
             string words = Json.Str(j, "schedule_text"), raw = Json.Str(j, "schedule");
-            DetailRow(whenCol, "Schedule", string.IsNullOrEmpty(words) ? raw : words, null, raw);
+            if (inOrder != null)
+                DetailRow(whenCol, "Schedule", OrderPlace(inOrder) + "  ·  started by this PC", Theme.B(Theme.Accent),
+                    "Its own timer on the server is paused while it's in the backup order.");
+            else DetailRow(whenCol, "Schedule", string.IsNullOrEmpty(words) ? raw : words, null, raw);
             DetailRow(whenCol, "Last run", ls == null ? "not seen yet" : Clock(ls.Value));
             double? le = Json.Num(j, "last_end");
             if (ls != null && le != null && le >= ls) DetailRow(whenCol, "Took", Fmt.Span(le.Value - ls.Value));

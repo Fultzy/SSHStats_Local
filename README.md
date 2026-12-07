@@ -326,6 +326,22 @@ root helper, which only starts timer-run units that look like backups) and
   of it, to a folder on the PC. Status and log: `pc-backup-NAME.status.json`
   and `.log` in `%USERPROFILE%\serverperf`.
 
+**Backup order.** PC backups run one after another instead of each at its
+own time, so jobs that share a restic repository (or a disk) never fight over
+its lock. The Backups tab shows them as a row of tiles that run left to right:
+drag a tile to move it, click the arrow between two tiles to wait N minutes
+between them, and use a tile's **⋯** menu to run just that one, skip it for
+now, or take it out of the order (back to its own schedule). One Task
+Scheduler task, `ServerPerf\Backup order - SERVER`, runs
+`ServerPerfApp.exe --backup-order SERVER` at the order's start time; a failed
+step doesn't stop the ones after it. Existing PC jobs are moved into the order
+the first time the tab opens (earliest start time wins; their own tasks are
+removed). Server timer jobs can be added with **+ Add**: their own timer is
+paused and the PC starts them in turn (root helper `backup-run`) and waits for
+them to finish, so they then only run when the PC is on. Taking one out turns
+its timer back on. Order and status: `backup-order.json` and
+`backup-order-SERVER.status.json` / `.log` in `%USERPROFILE%\serverperf`.
+
 **Progress while a backup runs.** The running job's card shows a progress box,
 updated every 3 seconds while the Backups tab is open. PC backups show restic's
 own percent, files and data done, speed, time left and the current file.

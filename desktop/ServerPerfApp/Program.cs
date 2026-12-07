@@ -15,6 +15,12 @@ namespace ServerPerf
                 Environment.ExitCode = PcBackup.RunHeadless(args[1]);
                 return;
             }
+            // "--backup-order SERVER": run that server's backups one after another (BackupOrder.cs).
+            if (args.Length >= 2 && args[0].Equals("--backup-order", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = Orders.RunHeadless(args[1]);
+                return;
+            }
             bool created;
             using (var mutex = new Mutex(true, "ServerPerfApp-single-instance", out created))
             {
