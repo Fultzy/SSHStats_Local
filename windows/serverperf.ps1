@@ -27,7 +27,14 @@ param(
     # Needs the recorder service on the server (see README).
     [string]$History,
     # Don't show Windows notifications for alerts (the banner still shows).
-    [switch]$NoPopups
+    [switch]$NoPopups,
+    # Size units: windows (1024, KB/MB/GB), binary (1024, KiB/MiB/GiB) or decimal (1000, KB/MB/GB).
+    # Default: what the desktop app's Settings page saved, else windows.
+    [ValidateSet('', 'windows', 'binary', 'decimal')]
+    [string]$Units = '',
+    # Clock: 12 (2:05 PM) or 24 (14:05). Default: the desktop app's setting, else 24.
+    [ValidateSet('', '12', '24')]
+    [string]$Clock = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,15 +51,31 @@ if (-not $Server) {
 $Full  = [string][char]0x2588   # solid block
 $Light = [string][char]0x2591   # light shade
 
+# Units and clock: the -Units / -Clock switches, else the desktop app's app-settings.json, else defaults.
+$appSettings = $null
+try {
+    $sf = Join-Path $PSScriptRoot 'app-settings.json'
+    if (-not (Test-Path $sf)) { $sf = Join-Path $HOME 'serverperf\app-settings.json' }
+    if (Test-Path $sf) { $appSettings = Get-Content $sf -Raw | ConvertFrom-Json }
+} catch { }
+if (-not $Units) { $Units = $(if ($appSettings -and @('windows', 'binary', 'decimal') -contains $appSettings.Units) { $appSettings.Units } else { 'windows' }) }
+if (-not $Clock) { $Clock = $(if ($appSettings -and @('12', '24') -contains [string]$appSettings.Clock) { [string]$appSettings.Clock } else { '24' }) }
+$UnitStep   = $(if ($Units -eq 'decimal') { 1000.0 } else { 1024.0 })
+$UnitLabels = $(if ($Units -eq 'binary') { 'B', 'KiB', 'MiB', 'GiB', 'TiB' } else { 'B', 'KB', 'MB', 'GB', 'TB' })
+$BW = $(if ($Units -eq 'binary') { 10 } else { 9 })   # widest size, e.g. "1023.9 MiB"
+$RW = $BW + 2                                          # widest rate, e.g. "1023.9 MiB/s"
+$TimeF  = $(if ($Clock -eq '12') { 'h:mm tt' } else { 'HH:mm' })
+$TimeFS = $(if ($Clock -eq '12') { 'h:mm:ss tt' } else { 'HH:mm:ss' })
+
 function Fmt-Bytes([object]$n) {
     if ($null -eq $n) { return '?' }
     $n = [double]$n
-    foreach ($u in 'B', 'K', 'M', 'G', 'T') {
-        if ([math]::Abs($n) -lt 1024 -or $u -eq 'T') {
-            if ($u -eq 'B') { return ('{0:0}B' -f $n) }
-            return ('{0:0.0}{1}' -f $n, $u)
+    foreach ($u in $UnitLabels) {
+        if ([math]::Abs($n) -lt $UnitStep -or $u -eq $UnitLabels[-1]) {
+            if ($u -eq 'B') { return ('{0:0} B' -f $n) }
+            return ('{0:0.0} {1}' -f $n, $u)
         }
-        $n = $n / 1024
+        $n = $n / $UnitStep
     }
 }
 
@@ -151,7 +174,7 @@ function Hist-Row([string]$label, [string]$key, [int]$w, [bool]$isRate) {
     if ($isRate) {
         $scale = $(if ([double]::IsNaN($pk)) { 0 } else { $pk })
         Sparkline $vals $scale 'DarkCyan'
-        W ('  now {0,9}  peak {1,9}' -f (Fmt-Rate $(if ([double]::IsNaN($now)) { $null } else { $now })), (Fmt-Rate $(if ([double]::IsNaN($pk)) { $null } else { $pk }))) 'Gray'
+        W (("  now {0,$RW}  peak {1,$RW}") -f (Fmt-Rate $(if ([double]::IsNaN($now)) { $null } else { $now })), (Fmt-Rate $(if ([double]::IsNaN($pk)) { $null } else { $pk }))) 'Gray'
     } else {
         $c = $(if ([double]::IsNaN($now)) { 'DarkGray' } else { Pct-Color $now })
         Sparkline $vals 100 $c
@@ -179,12 +202,12 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
     #   | label (7) | bar ............................ | right text (RightW) |
     $avail  = $width - 1
     $label  = 7
-    $rightW = 46
+    $rightW = 3 * $BW + 25
     $barW   = [math]::Max(10, [math]::Min(120, $avail - $label - $rightW))
     $pctCol = $label + $barW          # column where the percentage starts
 
     $up = [timespan]::FromSeconds([double]$d.uptime_seconds)
-    $ts = [DateTimeOffset]::FromUnixTimeSeconds([long]$d.time).ToLocalTime().ToString('HH:mm:ss')
+    $ts = [DateTimeOffset]::FromUnixTimeSeconds([long]$d.time).ToLocalTime().ToString($TimeFS)
     NL; W " $($d.host)" 'Cyan'
     W ("  up {0}d {1:00}h{2:00}m   updated {3}   Ctrl+C to quit" -f $up.Days, $up.Hours, $up.Minutes, $ts) 'DarkGray'
 
@@ -196,7 +219,7 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
     for ($i = 0; $i -lt $alerts.Count; $i++) {
         $a = $alerts[$i]
         if ($i -gt 0) { NL; W '       ' }
-        $since = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.since).ToLocalTime().ToString('HH:mm')
+        $since = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.since).ToLocalTime().ToString($TimeF)
         if ($a.level -eq 'crit') { W '  CRITICAL ' 'Red' } else { W '  WARNING  ' 'Yellow' }
         W $a.message $(if ($a.level -eq 'crit') { 'Red' } else { 'Yellow' })
         W "  since $since" 'DarkGray'
@@ -238,12 +261,12 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
     $m = $d.memory
     NL; NL; W ' MEM   ' 'Cyan'; Bar $m.used_percent $barW
     W (' {0,5:0.0}%' -f $m.used_percent) (Pct-Color $m.used_percent)
-    W ('  {0,7} / {1,-7}  cache {2}' -f (Fmt-Bytes $m.used_bytes), (Fmt-Bytes $m.total_bytes), (Fmt-Bytes $m.cached_bytes)) 'Gray'
+    W (("  {0,$BW} / {1,-$BW}  cache {2}") -f (Fmt-Bytes $m.used_bytes), (Fmt-Bytes $m.total_bytes), (Fmt-Bytes $m.cached_bytes)) 'Gray'
     NL; W ' SWAP  ' 'Cyan'
     if ($m.swap_total_bytes -gt 0) {
         Bar $m.swap_used_percent $barW
         W (' {0,5:0.0}%' -f $m.swap_used_percent) (Pct-Color $m.swap_used_percent)
-        W ('  {0,7} / {1,-7}' -f (Fmt-Bytes $m.swap_used_bytes), (Fmt-Bytes $m.swap_total_bytes)) 'Gray'
+        W (("  {0,$BW} / {1,-$BW}") -f (Fmt-Bytes $m.swap_used_bytes), (Fmt-Bytes $m.swap_total_bytes)) 'Gray'
     } else { W 'none' 'DarkGray' }
 
     $histAt = $script:frame.Count   # history goes here, sized to the room left
@@ -261,7 +284,7 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
             $vp = 100.0 * $g.mem_used_bytes / $g.mem_total_bytes
             NL; W ' VRAM  ' 'Cyan'; Bar $vp $barW
             W (' {0,5:0.0}%' -f $vp) (Pct-Color $vp)
-            W ('  {0,7} / {1,-7}' -f (Fmt-Bytes $g.mem_used_bytes), (Fmt-Bytes $g.mem_total_bytes)) 'Gray'
+            W (("  {0,$BW} / {1,-$BW}") -f (Fmt-Bytes $g.mem_used_bytes), (Fmt-Bytes $g.mem_total_bytes)) 'Gray'
         }
     }
     if (@($d.gpus).Count -eq 0) { NL; NL; W ' GPU   ' 'Cyan'; W 'none detected' 'DarkGray' }
@@ -277,21 +300,21 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         foreach ($k in $disks) {
             NL; W ('  {0} ' -f (Fit ([string]$k.mount) $mw).PadRight($mw)) 'Gray'; Bar $k.used_percent $db
             W (' {0,5:0.0}%' -f $k.used_percent) (Pct-Color $k.used_percent)
-            W ('  {0,7} / {1,-7} {2,7} free  {3}' -f (Fmt-Bytes $k.used_bytes), (Fmt-Bytes $k.total_bytes), (Fmt-Bytes $k.free_bytes), $k.fs) 'Gray'
+            W (("  {0,$BW} / {1,-$BW} {2,$BW} free  {3}") -f (Fmt-Bytes $k.used_bytes), (Fmt-Bytes $k.total_bytes), (Fmt-Bytes $k.free_bytes), $k.fs) 'Gray'
         }
     }
     # Every physical disk is always listed, idle or not, so rows below never jump.
     $io = @($d.disk_io | Where-Object { $_ })
     if ($io.Count -gt 0) {
         $nmW  = ($io | ForEach-Object { ([string]$_.name).Length } | Measure-Object -Maximum).Maximum
-        $cellW = $nmW + 29
+        $cellW = $nmW + 2 * $RW + 11
         $perRow = [math]::Max(1, [int][math]::Floor(($avail - 7) / $cellW))
         for ($j = 0; $j -lt $io.Count; $j++) {
             $x = $io[$j]
             if ($j % $perRow -eq 0) { NL; W $(if ($j -eq 0) { '  I/O  ' } else { '       ' }) 'DarkGray' }
             W (([string]$x.name).PadRight($nmW)) 'Gray'
-            W ('  r {0,9}' -f (Fmt-Rate $x.read_bps)) 'Green'
-            W ('  w {0,9}   ' -f (Fmt-Rate $x.write_bps)) 'Yellow'
+            W (("  r {0,$RW}") -f (Fmt-Rate $x.read_bps)) 'Green'
+            W (("  w {0,$RW}   ") -f (Fmt-Rate $x.write_bps)) 'Yellow'
         }
     }
 
@@ -358,7 +381,7 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
     $net = @($d.network | Where-Object { $_ })
     if ($net.Count -gt 0) {
         NL; NL; W ' NET   ' 'Cyan'
-        foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W ('down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'; W ('  up {0,9}    ' -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
+        foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W (("down {0,$RW}") -f (Fmt-Rate $x.rx_bps)) 'Green'; W (("  up {0,$RW}    ") -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
     }
 
     # VMs and containers (only when the server reports them).
@@ -383,9 +406,9 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
                 W (' {0,5:0.0}%' -f [double]$x.cpu_percent) (Pct-Color $x.cpu_percent)
                 $mem = Fmt-Bytes $x.mem_used_bytes
                 if ($x.mem_limit_bytes) { $mem = '{0}/{1}' -f $mem, (Fmt-Bytes $x.mem_limit_bytes) }
-                W ('  mem {0,-17}' -f $mem) 'Gray'
-                W (' down {0,9}' -f (Fmt-Rate $x.rx_bps)) 'Green'
-                W ('  up {0,9}' -f (Fmt-Rate $x.tx_bps)) 'Yellow'
+                W (("  mem {0,-$(2 * $BW + 1)}") -f $mem) 'Gray'
+                W ((" down {0,$RW}") -f (Fmt-Rate $x.rx_bps)) 'Green'
+                W (("  up {0,$RW}") -f (Fmt-Rate $x.tx_bps)) 'Yellow'
                 if ($x.ipv4) { W ('  ' + $x.ipv4) 'DarkGray' }
             }
         }
@@ -479,7 +502,8 @@ function Hist-Spark([object[]]$vals, [double]$lo, [double]$hi, [string]$kind) {
 function Show-History([string]$span) {
     $width = [Console]::WindowWidth
     $labelW = 18
-    $rightW = 32
+    $CW = $RW + 1                     # one min / avg / max column
+    $rightW = 3 * $CW + 2
     $points = [math]::Max(20, [math]::Min(500, $width - 1 - $labelW - $rightW))
     Write-Host "Fetching $span of history from $Server ..." -ForegroundColor Cyan
     $cmd = "$Python $RemoteScript --history $span --points $points"
@@ -523,13 +547,13 @@ function Show-History([string]$span) {
     $script:frame.Clear()
     $from = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.from).ToLocalTime()
     $to   = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.to).ToLocalTime()
-    $fmt  = $(if ($h.to - $h.from -gt 86400) { 'ddd MMM d HH:mm' } else { 'HH:mm' })
+    $fmt  = $(if ($h.to - $h.from -gt 86400) { "ddd MMM d $TimeF" } else { $TimeF })
     NL; W " $($h.host)" 'Cyan'; W ("  history, last $span   one column = {0}" -f (Fmt-Span $h.step)) 'DarkGray'
     if ($h.recording_since) {
         $since = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.recording_since).ToLocalTime()
-        if ($h.recording_since -gt $h.from) { W ('   recording since {0}' -f $since.ToString('ddd MMM d HH:mm')) 'Yellow' }
+        if ($h.recording_since -gt $h.from) { W ('   recording since {0}' -f $since.ToString("ddd MMM d $TimeF")) 'Yellow' }
     }
-    NL; W (' ' * ($labelW + $points)); W ('{0,10}{1,10}{2,10}' -f 'min', 'avg', 'max') 'DarkGray'
+    NL; W (' ' * ($labelW + $points)); W (("{0,$CW}{1,$CW}{2,$CW}") -f 'min', 'avg', 'max') 'DarkGray'
     foreach ($r in $rows) {
         $label, $key, $kind, $lo, $hi = $r
         $vals = $series[$key]; $st = $stats[$key]
@@ -541,7 +565,7 @@ function Show-History([string]$span) {
             'temp' { { param($v) ('{0:0}' -f $v) + [char]0xB0 + 'C' } }
             default { if ($key -eq 'load') { { param($v) '{0:0.00}' -f $v } } else { { param($v) Fmt-Rate $v } } }
         }
-        W ('{0,10}{1,10}{2,10}' -f (& $f $st.min), (& $f $st.avg), (& $f $st.max)) 'Gray'
+        W (("{0,$CW}{1,$CW}{2,$CW}") -f (& $f $st.min), (& $f $st.avg), (& $f $st.max)) 'Gray'
     }
     # Time axis under the charts.
     $a = $from.ToString($fmt); $b = $to.ToString($fmt)
@@ -554,12 +578,12 @@ function Show-History([string]$span) {
     if ($null -eq $h.alerts) { W '  (update serverstat.py on the server to log alerts)' 'DarkGray' }
     elseif ($al.Count -eq 0) { W "  none in the last $span" 'DarkGray' }
     else { W ("  {0} in the last {1}" -f $al.Count, $span) 'DarkGray' }
-    $tf = 'ddd MMM d HH:mm'
+    $tf = "ddd MMM d $TimeF"
     foreach ($a in ($al | Select-Object -Last 30)) {
         $st = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.started).ToLocalTime()
         $end = $(if ($null -eq $a.ended) { 'still active' } else {
             $e = [DateTimeOffset]::FromUnixTimeSeconds([long]$a.ended).ToLocalTime()
-            'to ' + $e.ToString('HH:mm') + ' (' + (Fmt-Span ([double]$a.ended - [double]$a.started)) + ')' })
+            'to ' + $e.ToString($TimeF) + ' (' + (Fmt-Span ([double]$a.ended - [double]$a.started)) + ')' })
         NL; W ('  ' + $st.ToString($tf) + '  ') 'Gray'
         if ($a.level -eq 'crit') { W 'CRITICAL ' 'Red' } else { W 'WARNING  ' 'Yellow' }
         W ([string]$a.message) $(if ($a.level -eq 'crit') { 'Red' } else { 'Yellow' })

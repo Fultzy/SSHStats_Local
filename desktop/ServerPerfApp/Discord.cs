@@ -133,7 +133,7 @@ namespace ServerPerf
             }
             RememberDiscord(srv, cfg);
             if (srv == server) ShowDiscord(cfg);
-            string saved = "Saved at " + DateTime.Now.ToString("HH:mm") + ".";
+            string saved = "Saved at " + DateTime.Now.ToString(Fmt.Tf("HH:mm")) + ".";
             if (!test) { discordStatus.Text = saved; return; }
             discordStatus.Text = saved + " Sending a test ...";
             Dictionary<string, object> r;

@@ -888,8 +888,8 @@ def remember_drives(h):
         if slot not in seen and (norm_serial(info.get("serial")) in serials or slot.startswith("bus/")):
             del known[slot]   # same drive, now seen under another name
         elif slot not in seen:
-            h["drives"].append(dict(info, slot=slot, state="Missing", ok=2, problems=["not seen since %s" % time.strftime(
-                "%Y-%m-%d %H:%M", time.localtime(info.get("last_seen", 0)))]))
+            h["drives"].append(dict(info, slot=slot, state="Missing", ok=2, problems=["not seen since %s" % clock(
+                info.get("last_seen", 0), date=True)]))
     for d in h["drives"]:
         if d["state"] != "Missing":
             known[d["slot"]] = {"model": d.get("model"), "serial": d.get("serial"), "size": d.get("size"),
@@ -3107,13 +3107,80 @@ class DiscordNotifier:
             self.host, "restarting" if reboot else "shutting down", int(time.time())), timeout=5)
 
 
+# How sizes and clock times are written (Discord alerts, alert messages, --text, the web page).
+# The desktop app's Settings page saves this on every server; edit by hand with --set-display.
+DISPLAY_FILE = os.path.expanduser("~/serverperf/display.json")
+UNIT_SYSTEMS = {
+    # name: (step, labels)
+    "windows": (1024.0, ("B", "KB", "MB", "GB", "TB", "PB")),     # 1024 steps, KB/MB/GB labels, like Windows Explorer
+    "binary": (1024.0, ("B", "KiB", "MiB", "GiB", "TiB", "PiB")),  # 1024 steps, IEC labels, like Linux tools
+    "decimal": (1000.0, ("B", "KB", "MB", "GB", "TB", "PB")),      # 1000 steps, like drive makers and macOS
+}
+DISPLAY_DEFAULTS = {"units": "windows", "clock": "24"}
+_display_cache = [None, dict(DISPLAY_DEFAULTS)]
+
+
+def load_display(path=None):
+    """{"units": windows|binary|decimal, "clock": "12"|"24"}; re-read only when the file changes."""
+    path = path or DISPLAY_FILE
+    try:
+        mt = os.stat(path).st_mtime
+    except OSError:
+        mt = None
+    if mt != _display_cache[0]:
+        d = dict(DISPLAY_DEFAULTS)
+        if mt is not None:
+            try:
+                with open(path) as f:
+                    got = json.load(f)
+                if isinstance(got, dict):
+                    if got.get("units") in UNIT_SYSTEMS:
+                        d["units"] = got["units"]
+                    if str(got.get("clock")) in ("12", "24"):
+                        d["clock"] = str(got["clock"])
+            except (OSError, ValueError):
+                pass
+        _display_cache[0], _display_cache[1] = mt, d
+    return dict(_display_cache[1])
+
+
+def set_display(units=None, clock=None, path=None):
+    path = path or DISPLAY_FILE
+    d = load_display(path)
+    if units is not None:
+        if units not in UNIT_SYSTEMS:
+            raise ValueError("units must be one of %s" % ", ".join(sorted(UNIT_SYSTEMS)))
+        d["units"] = units
+    if clock is not None:
+        if str(clock) not in ("12", "24"):
+            raise ValueError("clock must be 12 or 24")
+        d["clock"] = str(clock)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, path)
+    return load_display(path)
+
+
 def human(n):
     if n is None:
         return "?"
-    for unit in ("B", "K", "M", "G", "T", "P"):
-        if abs(n) < 1024 or unit == "P":
-            return ("%.1f%s" % (n, unit)) if unit != "B" else "%d%s" % (n, unit)
-        n /= 1024.0
+    step, labels = UNIT_SYSTEMS[load_display()["units"]]
+    for unit in labels:
+        if abs(n) < step or unit == labels[-1]:
+            return ("%.1f %s" % (n, unit)) if unit != "B" else "%d %s" % (n, unit)
+        n /= step
+
+
+def clock(t=None, seconds=False, date=False):
+    """Local clock time in the chosen 12/24-hour style, e.g. 14:05 or 2:05 PM."""
+    lt = time.localtime(time.time() if t is None else t)
+    if load_display()["clock"] == "12":
+        s = time.strftime("%I:%M" + (":%S" if seconds else "") + " %p", lt).lstrip("0")
+    else:
+        s = time.strftime("%H:%M" + (":%S" if seconds else ""), lt)
+    return (time.strftime("%Y-%m-%d ", lt) + s) if date else s
 
 
 def as_text(r):
@@ -3382,6 +3449,9 @@ def main():
     ap.add_argument("--alert-rules", action="store_true", help="print the alert rules in use, as JSON you can save to the alerts file")
     ap.add_argument("--alert-config", action="store_true", help="print the alert rules, defaults and overrides as one JSON line (for the desktop app)")
     ap.add_argument("--set-alert-config", metavar="B64", help="save alert overrides (base64 JSON) from the desktop app's settings page")
+    ap.add_argument("--display-config", action="store_true", help="print the size-unit and clock settings as one JSON line")
+    ap.add_argument("--set-display", nargs=2, metavar=("UNITS", "CLOCK"),
+                    help="save how sizes and times are written: UNITS windows|binary|decimal (or -), CLOCK 12|24 (or -)")
     ap.add_argument("--discord-config", action="store_true", help="print the Discord alert settings as one JSON line (for the desktop app)")
     ap.add_argument("--set-discord-config", metavar="B64", help="save Discord alert settings (base64 JSON) from the desktop app")
     ap.add_argument("--discord-test", action="store_true", help="send a test message to the Discord webhook now")
@@ -3430,6 +3500,14 @@ def main():
             out = set_alert_config(args.alerts_file, args.set_alert_config) if args.set_alert_config else alert_config(args.alerts_file)
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
+        print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.display_config or args.set_display:
+        try:
+            out = set_display(*[None if a == "-" else a for a in args.set_display]) if args.set_display else load_display()
+            out["choices"] = sorted(UNIT_SYSTEMS)
+        except (ValueError, OSError) as e:
+            out = {"error": "could not save display settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
         return
     if args.discord_config or args.set_discord_config:
