@@ -303,10 +303,14 @@ namespace ServerPerf
             body.Children.Add(Stats(cells.ToArray()));
 
             string ip = Json.Str(i, "ipv4");
-            if (!string.IsNullOrEmpty(ip))
+            bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
+            if (!string.IsNullOrEmpty(ip) || noAgent)
             {
-                var t = Text(ip, 12, Theme.Dim);
+                var t = Text((ip ?? "") + (noAgent ? (string.IsNullOrEmpty(ip) ? "" : "  ·  ") + "no agent inside: CPU and memory as the server sees them" : ""), 12, Theme.Dim);
+                t.TextWrapping = TextWrapping.Wrap;
                 t.Margin = new Thickness(0, 8, 0, 0);
+                if (noAgent) t.ToolTip = "The incus agent isn't running inside this VM, so it can't report its own numbers. CPU is the time the VM's "
+                    + "QEMU process uses on the server, and memory is how much of the server's RAM the VM holds (Windows often touches all of it).";
                 body.Children.Add(t);
             }
             body.Children.Add(InstanceButtons(i));

@@ -436,7 +436,8 @@ function renderInstances(r) {
     <dl class="kv">${i.disk_used_bytes ? `<dt>Disk</dt><dd class="num">${bytes(i.disk_used_bytes)}</dd>` : ""}
       ${i.status === "running" && i.rx_bps != null ? `<dt>Network</dt><dd class="num">↓ ${rate(i.rx_bps)} · ↑ ${rate(i.tx_bps)}</dd>` : ""}
       ${i.processes != null ? `<dt>Processes</dt><dd class="num">${i.processes}</dd>` : ""}
-      ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}</dl></div>`;
+      ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}</dl>
+    ${i.agent === false ? `<div class="meta faint" title="The incus agent isn't running inside this VM. CPU is its QEMU process's time on the server; memory is the server RAM it holds.">No agent inside: CPU and memory as the server sees them</div>` : ""}</div>`;
   $("#instBody").innerHTML = (errs.length ? `<div class="alerts">${errs.map(e => `<div class="alert warn"><b>NOTE</b><span>${esc(e)}</span></div>`).join("")}</div>` : "")
     + (run.length ? `<h2 class="section" style="margin-top:0">Running (${run.length})</h2><div class="grid">${run.map(tile).join("")}</div>` : "")
     + (stop.length ? `<h2 class="section">Stopped (${stop.length})</h2><div class="grid">${stop.map(tile).join("")}</div>` : "")
