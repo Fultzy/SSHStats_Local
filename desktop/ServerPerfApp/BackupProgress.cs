@@ -71,6 +71,7 @@ namespace ServerPerf
             {
                 Child = box, Background = Theme.ChartBack, BorderBrush = Theme.B(Theme.Accent), BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 14),
+                Tag = "live",   // stays visible when the card is folded
             };
         }
 

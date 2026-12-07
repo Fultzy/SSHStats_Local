@@ -132,6 +132,21 @@ namespace ServerPerf
             var foot = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
             DockPanel.SetDock(refresh, Dock.Right);
             foot.Children.Add(refresh);
+            var keys = jobs.Select(BackupCardKey).Concat(PcBackup.Load().Where(x => x.Server == server).Select(x => PcCardKey(x))).ToList();
+            if (keys.Count > 0)
+            {
+                bool anyOpen = keys.Any(k => !settings.CollapsedBackups.Contains(k));
+                var fold = SmallButton(anyOpen ? "Collapse all" : "Expand all", anyOpen ? "Show each backup as one line" : "Show every backup's details");
+                fold.Click += (s, e) =>
+                {
+                    settings.CollapsedBackups.RemoveAll(k => keys.Contains(k));
+                    if (anyOpen) settings.CollapsedBackups.AddRange(keys);
+                    settings.Save();
+                    RenderBackups(lastBackups, null);
+                };
+                DockPanel.SetDock(fold, Dock.Right);
+                foot.Children.Add(fold);
+            }
             var newJob = SmallButton("New backup job...", "Back up folders on the server or on this PC, on a schedule");
             newJob.Tag = "on";
             var known = targets.Select(x => Json.Str(x, "path")).Where(x => x != null).ToList();
@@ -425,6 +440,9 @@ namespace ServerPerf
                 buttons.Children.Add(t);
             }
             body.Children.Add(buttons);
+            string folded = inOrder != null ? OrderPlace(inOrder) : nx != null ? "Next run " + Clock(nx.Value) + " (" + In(nx.Value) + ")" : null;
+            if (ls != null) folded = "Last run " + Clock(ls.Value) + (folded != null ? "  ·  " + folded : "");
+            MakeFoldable(body, head, titles, BackupCardKey(j), folded ?? "Not run yet");
             return Card(body, new Thickness(20, 16, 20, 16));
         }
 
@@ -591,6 +609,54 @@ namespace ServerPerf
             }
             await Task.Delay(3000);
             if (srv == server) LoadBackups();
+        }
+
+        string BackupCardKey(object j)
+        {
+            return "srv|" + server + "|" + (Json.Str(j, "unit") ?? Json.Str(j, "id") ?? Json.Str(j, "name"));
+        }
+
+        /// <summary>Fold a job card down to its title row plus one line (last run, next run). Click the title row
+        /// to fold or unfold; remembered per card in app-settings.json. A running backup's progress box stays visible.</summary>
+        void MakeFoldable(StackPanel body, DockPanel head, StackPanel titles, string key, string foldedLine)
+        {
+            var details = new StackPanel();
+            foreach (var c in body.Children.Cast<UIElement>().ToList())
+            {
+                if (c == head || (c is Border && ((Border)c).Tag as string == "live")) continue;
+                body.Children.Remove(c);
+                details.Children.Add(c);
+            }
+            body.Children.Add(details);
+            var line = Text(foldedLine, 12.5, Theme.Title);
+            line.Margin = new Thickness(19, 6, 0, 0);
+            line.ToolTip = foldedLine;
+            titles.Children.Add(line);
+            var chevron = Text("", 13, Theme.Dim);
+            chevron.Width = 18;
+            chevron.VerticalAlignment = VerticalAlignment.Top;
+            chevron.Margin = new Thickness(0, 4, 4, 0);
+            DockPanel.SetDock(chevron, Dock.Left);
+            head.Children.Insert(0, chevron);
+            head.Background = Brushes.Transparent;   // so the whole row takes clicks
+            head.Cursor = System.Windows.Input.Cursors.Hand;
+            double bottom = head.Margin.Bottom;
+            Action apply = () =>
+            {
+                bool f = settings.CollapsedBackups.Contains(key);
+                details.Visibility = f ? Visibility.Collapsed : Visibility.Visible;
+                line.Visibility = f ? Visibility.Visible : Visibility.Collapsed;
+                chevron.Text = f ? "▶" : "▼";
+                head.ToolTip = f ? "Click to show the details" : "Click to fold this backup to one line";
+                head.Margin = new Thickness(head.Margin.Left, head.Margin.Top, head.Margin.Right, f ? 0 : bottom);
+            };
+            head.MouseLeftButtonUp += (s, e) =>
+            {
+                if (!settings.CollapsedBackups.Remove(key)) settings.CollapsedBackups.Add(key);
+                settings.Save();
+                apply();
+            };
+            apply();
         }
     }
 }
