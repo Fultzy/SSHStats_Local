@@ -104,6 +104,7 @@ serverperf you@server -Interval 1
 serverperf you@server -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
 serverperf -HideMounts /boot/efi,/mnt/scratch   # disks to leave out (default: EFI partitions)
 serverperf -Units binary -Clock 12               # 1.5 GiB and 2:05 PM for this run
+serverperf -Network                              # who the server is talking to (see Network below)
 ```
 
 ### Units and time
@@ -440,6 +441,36 @@ Browse the server's folders in the desktop app and copy files both ways.
   (`serverperf-admin ls PATH`); nothing in them can be changed or copied.
 - **What's using space** shows the biggest folders in the current folder with
   bars (helper `du`, as root; falls back to counting as you).
+
+## Network
+
+The **Network** tab (desktop app and web dashboard; `serverperf -Network` in
+the console) shows who the server is talking to, live every 3 seconds:
+
+- **Interfaces**: every card, bridge and VM tap with its address, link speed
+  and current speed.
+- **By program**: which programs (and VMs/containers) are using the network.
+- **Listening**: the ports open for incoming connections, and which program
+  owns each.
+- **Connections**: every open connection, incoming or outgoing, with the other
+  end's address and name (reverse DNS, or the instance name for a VM), port,
+  program and speed. SSH sessions, and the app's own connection, are marked.
+- **VMs and containers**: connections that VMs and containers make *through*
+  the server (read from the kernel's connection tracking).
+
+It only runs while the tab is open (`serverstat.py --network --stream`). With
+server controls set up it reads through the admin helper (`serverperf-admin
+net-watch`, read-only), which is what lets it name programs run by other users
+and see VM traffic. VM connections need the `conntrack` tool (the tab offers to
+install it), and their speeds need the kernel's per-connection byte counting
+(`net.netfilter.nf_conntrack_acct`), which the desktop app can turn on.
+
+**The Network total** on the Overview and in History counts only the physical
+network cards. A VM's traffic crosses its tap, the bridge (`incusbr0`) *and*
+the physical card, so adding them all up counted the same bytes two or three
+times, and a VM's upload even showed up as download on the bridge. Bridges and
+taps are still listed, just left out of the total. (Older history keeps the
+old totals.)
 
 ## Fans and power (IPMI)
 

@@ -31,7 +31,7 @@ namespace ServerPerf
         readonly Ellipse statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 1, 8, 0), Fill = Theme.Dim };
         readonly TextBlock statusText = Text("", 13, Theme.Dim);
         readonly WrapPanel alertPanel = new WrapPanel { Margin = new Thickness(14, 0, 14, 4) };
-        Button navLive, navHistory, navInst, navBackups, navFiles, navSettings;
+        Button navLive, navHistory, navInst, navBackups, navFiles, navSettings, navNet;
 
         // pages
         readonly FlowPanel tiles = new FlowPanel { MinColumn = 250, MaxColumns = 4 };
@@ -215,8 +215,9 @@ namespace ServerPerf
             navInst = new Button { Content = "Instances", Margin = new Thickness(0, 0, 2, 0) };
             navBackups = new Button { Content = "Backups", Margin = new Thickness(0, 0, 2, 0) };
             navFiles = new Button { Content = "Files", Margin = new Thickness(0, 0, 2, 0) };
+            navNet = new Button { Content = "Network", Margin = new Thickness(0, 0, 2, 0) };
             navSettings = new Button { Content = "Settings" };
-            foreach (var nb in new[] { navLive, navHistory, navInst, navBackups, navFiles, navSettings })
+            foreach (var nb in new[] { navLive, navHistory, navInst, navNet, navBackups, navFiles, navSettings })
             {
                 nb.Padding = new Thickness(16, 4, 16, 5);
                 nb.FontSize = 13;
@@ -230,9 +231,11 @@ namespace ServerPerf
             navSettings.Click += (s, e) => ShowPage(3);
             navBackups.Click += (s, e) => ShowPage(4);
             navFiles.Click += (s, e) => ShowPage(5);
+            navNet.Click += (s, e) => ShowPage(6);
             nav.Children.Add(navLive);
             nav.Children.Add(navHistory);
             nav.Children.Add(navInst);
+            nav.Children.Add(navNet);
             nav.Children.Add(navBackups);
             nav.Children.Add(navFiles);
             nav.Children.Add(navSettings);
@@ -283,6 +286,7 @@ namespace ServerPerf
             pages.Children.Add(BuildSettingsPage());
             pages.Children.Add(BuildBackupsPage());
             pages.Children.Add(BuildFilesPage());
+            pages.Children.Add(BuildNetworkPage());
             root.Children.Add(pages);
             return WrapInChrome(root, nav);
         }
@@ -304,6 +308,9 @@ namespace ServerPerf
             filesPage.Visibility = page == 5 ? Visibility.Visible : Visibility.Collapsed;
             navFiles.Tag = page == 5 ? "on" : null;
             if (page == 5) ShowFiles();
+            netPage.Visibility = page == 6 ? Visibility.Visible : Visibility.Collapsed;
+            navNet.Tag = page == 6 ? "on" : null;
+            if (page == 6) StartNetwork(); else StopNetwork();
             if (page == 1 && !historyLoaded) LoadHistory(historySpan);
             if (page == 2)
             {
@@ -415,8 +422,8 @@ namespace ServerPerf
             Push("mem", Json.Num(mem, "used_percent"));
             Push("swap", Json.Num(mem, "swap_used_percent"));
             Push("cpu_temp", Json.Num(temps, "cpu_celsius"));
-            Push("rx", Json.Arr(d, "network").Sum(x => Json.Num(x, "rx_bps") ?? 0));
-            Push("tx", Json.Arr(d, "network").Sum(x => Json.Num(x, "tx_bps") ?? 0));
+            Push("rx", Json.Arr(d, "network").Where(Counted).Sum(x => Json.Num(x, "rx_bps") ?? 0));
+            Push("tx", Json.Arr(d, "network").Where(Counted).Sum(x => Json.Num(x, "tx_bps") ?? 0));
             Push("rd", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "read_bps") ?? 0));
             Push("wr", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "write_bps") ?? 0));
             var ipm = Json.Obj(d, "ipmi");
@@ -583,8 +590,10 @@ namespace ServerPerf
             }
 
             // Network and disk activity
+            var netLeft = Json.Arr(d, "network").Where(x => !Counted(x)).Select(x => Json.Str(x, "name")).ToList();
             cards.Children.Add(RateCard("Network", "rx", "Download", Theme.Green, "tx", "Upload", Theme.Orange,
-                string.Join(", ", Json.Arr(d, "network").Select(x => Json.Str(x, "name")))));
+                string.Join(", ", Json.Arr(d, "network").Where(Counted).Select(x => Json.Str(x, "name")))
+                + (netLeft.Count > 0 ? "   (left out of the total: " + string.Join(", ", netLeft) + ")" : "")));
             cards.Children.Add(RateCard("Disk activity", "rd", "Read", Theme.Accent, "wr", "Write", Theme.Purple,
                 string.Join(", ", Json.Arr(d, "disk_io").Select(x => Json.Str(x, "name")))));
 

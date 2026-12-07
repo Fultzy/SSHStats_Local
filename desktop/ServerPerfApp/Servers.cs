@@ -118,6 +118,7 @@ namespace ServerPerf
             backupTop.Children.Clear();
             backupCards.Children.Clear();
             if (backupsPage.Visibility == Visibility.Visible) LoadBackups();
+            if (netPage.Visibility == Visibility.Visible) { StopNetwork(); StartNetwork(); }
         }
 
         /// <summary>Watch every server except the current one in the background.</summary>

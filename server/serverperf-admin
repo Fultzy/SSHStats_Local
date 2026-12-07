@@ -30,7 +30,12 @@ can't be used for anything else:
   user-dir PATH               make a folder owned by you (for PC backups over SFTP), under
                               /mnt /media /srv /data /backup* /storage or your home
   install-tool ID             install one tool the app can use (output streams live):
-                              incus lxd docker podman smartmontools perccli nvidia ipmitool
+                              incus lxd docker podman smartmontools perccli nvidia ipmitool conntrack
+  net-watch SECONDS           read-only: every SECONDS (1-30) print the socket list with programs
+                              (ss -tunapie) and the kernel's connection-tracking table (VM and
+                              container traffic), one JSON line each, until the app stops reading
+  conntrack-acct on|off       count bytes per tracked connection (lets the Network tab show
+                              VM/container connection speeds); kept in /etc/sysctl.d
 """
 import hashlib
 import json
@@ -140,7 +145,7 @@ def size(n):
 PERCCLI_URL = "https://dl.dell.com/FOLDER09770976M/1/PERCCLI_7.2313.0_A14_Linux.tar.gz"
 PERCCLI_SHA512 = ("640a31c774f67250a4001e427ed6934d8d9b87be97aa20ab9ecb2e19211e4adb"
                   "1c09a0266af6f2894fcbe03c2b68b965e9d288c10cab7606c3f4ac766386f0c5")
-TOOLS = ("incus", "lxd", "docker", "podman", "smartmontools", "perccli", "nvidia", "ipmitool")
+TOOLS = ("incus", "lxd", "docker", "podman", "smartmontools", "perccli", "nvidia", "ipmitool", "conntrack")
 
 
 def line(text):
@@ -286,6 +291,10 @@ def install_tool(tid, user):
             run(["modprobe", mod], timeout=30)
         return out(code == 0, "ipmitool installed. Run the server update once to start the fan and power reader."
                    if code == 0 else "apt-get install ipmitool failed (code %d)" % code)
+    if tid == "conntrack":
+        code = apt_install("conntrack")
+        return out(code == 0, "conntrack installed. Open the Network tab again to see VM and container connections."
+                   if code == 0 else "apt-get install conntrack failed (code %d)" % code)
     if tid == "nvidia":
         if not shutil.which("ubuntu-drivers", path=ENV["PATH"]):
             if apt_install("ubuntu-drivers-common") != 0:
@@ -450,6 +459,46 @@ def job_paths_ok(src, dest):
     if dest == src or dest.startswith(src.rstrip("/") + "/") or src.startswith(dest.rstrip("/") + "/"):
         return "source and destination can't be inside each other"
     return None
+
+
+CT_SYSCTL = "/etc/sysctl.d/90-serverperf-conntrack.conf"
+
+
+def net_watch(every):
+    """Read-only feed for the Network tab. Only root sees which program owns
+    every socket, and only root can read the connection-tracking table, which
+    is where VM and container traffic shows up. Stops when the reader goes
+    away, and after 12 hours at most."""
+    import time
+    ss = shutil.which("ss", path=ENV["PATH"])
+    ct = shutil.which("conntrack", path=ENV["PATH"])
+    if not ss:
+        return out(False, "ss (iproute2) is not installed")
+    end = time.time() + 12 * 3600
+    while time.time() < end and not _gone:
+        start = time.time()
+        _, sock = run([ss, "-tunapieH"], timeout=20)
+        table, how = None, None
+        if ct:
+            code, text = run([ct, "-L", "-o", "extended"], timeout=20)
+            if code == 0 or "flow entries" in text:
+                table, how = text, "conntrack"
+        if table is None and os.path.exists("/proc/net/nf_conntrack"):
+            try:
+                with open("/proc/net/nf_conntrack") as f:
+                    table, how = f.read(), "proc"
+            except OSError:
+                pass
+        acct = None
+        try:
+            with open("/proc/sys/net/netfilter/nf_conntrack_acct") as f:
+                acct = f.read().strip() == "1"
+        except OSError:
+            pass
+        say(json.dumps({"t": start, "ss": sock, "ct": table, "ct_how": how, "ct_tool": bool(ct), "ct_acct": acct},
+                       separators=(",", ":")))
+        time.sleep(max(0.2, every - (time.time() - start)))
+    return 0
 
 
 def main(argv):
@@ -681,6 +730,28 @@ def main(argv):
         if user == "root" or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user):
             user = ""
         return install_tool(args[0], user)
+
+    if act == "net-watch":
+        if len(args) != 1 or not args[0].isdigit() or not 1 <= int(args[0]) <= 30:
+            return out(False, "interval must be 1-30 seconds")
+        return net_watch(int(args[0]))
+
+    if act == "conntrack-acct":
+        if len(args) != 1 or args[0] not in ("on", "off"):
+            return out(False, "say on or off")
+        v = "1" if args[0] == "on" else "0"
+        run(["modprobe", "nf_conntrack"], timeout=30)
+        try:
+            with open("/proc/sys/net/netfilter/nf_conntrack_acct", "w") as f:
+                f.write(v)
+            if v == "1":
+                with open(CT_SYSCTL, "w") as f:
+                    f.write("# ServerPerf: count bytes per tracked connection (Network tab)\nnet.netfilter.nf_conntrack_acct = 1\n")
+            elif os.path.exists(CT_SYSCTL):
+                os.remove(CT_SYSCTL)
+        except OSError as e:
+            return out(False, "could not change nf_conntrack_acct: %s" % e)
+        return out(True, "connection byte counting is %s (it applies to connections that start from now on)" % args[0])
 
     return out(False, "unknown action %r" % act)
 

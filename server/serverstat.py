@@ -13,6 +13,9 @@ and calls nvidia-smi if it is installed.
 import argparse
 import fnmatch
 import calendar
+import csv
+import io as _io
+import ipaddress
 import glob
 import json
 import os
@@ -340,6 +343,49 @@ def net_counters():
         if len(p) >= 9:
             out[name] = (int(p[0]), int(p[8]))
     return out
+
+
+def iface_kind(name):
+    """What sort of network interface this is, from /sys/class/net."""
+    base = "/sys/class/net/" + name
+    if os.path.isdir(base + "/bridge"):
+        return "bridge"
+    if os.path.isdir(base + "/bonding"):
+        return "bond"
+    if os.path.exists(base + "/tun_flags"):
+        return "tap"
+    if os.path.exists("/proc/net/vlan/" + name):
+        return "vlan"
+    if name.startswith(("veth", "vnet")):
+        return "veth"
+    if os.path.exists(base + "/device"):
+        return "physical"
+    return "virtual"
+
+
+def mark_counted(entries):
+    """Decide which interfaces make up the server's total traffic.
+
+    Traffic of a VM or container crosses its tap/veth, then the bridge, then the
+    physical card, so adding them all up counts the same bytes two or three times
+    (and a VM's upload even shows up as the host's download on the bridge). The
+    total is the physical cards only; bridges and taps stay listed on their own.
+    If there are no physical cards (the server is itself a VM), bonds, VLANs and
+    other virtual cards count instead."""
+    for e in entries:
+        e["kind"] = iface_kind(e["name"])
+    phys = [e for e in entries if e["kind"] == "physical"]
+    pick = phys or [e for e in entries if e["kind"] in ("bond", "virtual")] or \
+        [e for e in entries if e["kind"] == "vlan"] or entries
+    ids = set(id(e) for e in pick)
+    for e in entries:
+        e["counted"] = id(e) in ids
+    return entries
+
+
+def net_total(entries, key):
+    """Sum of a rate over the counted interfaces (all of them for old samples)."""
+    return sum(x.get(key) or 0 for x in entries if x.get("counted", True))
 
 
 def rates(prev, cur, dt, keys):
@@ -1521,6 +1567,12 @@ def tools_report():
                  find_exe("ipmitool"), fits=bmc, why="" if bmc else "No IPMI interface found",
                  note="After it installs, run the server update command once so the fan and power reader service gets set up."),
          ]},
+        {"id": "network", "title": "Network connections", "pick": "one",
+         "desc": "The Network tab lists the server's own connections without anything extra. VM and container connections come from the kernel's connection tracking.",
+         "options": [
+             opt("conntrack", "conntrack", "Lists the connections VMs and containers make through this server, for the Network tab.",
+                 find_exe("conntrack")),
+         ]},
     ]
     return {"apt": apt, "snap": snap,
             "helper": os.path.exists("/usr/local/lib/serverperf/serverperf-admin"),
@@ -2296,7 +2348,7 @@ class Sampler:
             "gpus": gpu_section(),
             "disks": disks_section(),
             "disk_io": rates(self.io, io, dt, ("read_bps", "write_bps")),
-            "network": rates(self.net, net, dt, ("rx_bps", "tx_bps")),
+            "network": mark_counted(rates(self.net, net, dt, ("rx_bps", "tx_bps"))),
         }
         if self.instances is not None and self.instances.enabled:
             # Only present when Incus or Docker is installed (older viewers ignore it).
@@ -2313,6 +2365,416 @@ class Sampler:
             report["disk_health"] = health   # only once the root health timer is set up
         self.t, self.cpu, self.io, self.net = now, cpu, io, net
         return report
+
+
+# ---------------------------------------------------------------- network connections
+# The Network tab: who the server is talking to. Sockets come from ss (iproute2),
+# speeds from ss's per-connection byte counters. Run as a normal user, ss only
+# names the programs that user owns, so when the root helper is set up the feed
+# comes from "serverperf-admin net-watch", which also reads the kernel's
+# connection-tracking table: that is where VM and container traffic shows up,
+# since it is forwarded through the server rather than made by it.
+ADMIN_HELPER = "/usr/local/lib/serverperf/serverperf-admin"
+NET_MAX_CONNS = 400
+
+
+def _split_hostport(s):
+    """'10.0.0.1:22', '[::ffff:10.0.0.1]:22', '*:*', '10.0.0.1%eno1:53' -> (host, port)."""
+    host, _, port = s.rpartition(":")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    host = host.split("%", 1)[0]
+    if host.lower().startswith("::ffff:") and "." in host:
+        host = host[7:]
+    if host in ("*", "0.0.0.0", "::"):
+        host = "*"
+    try:
+        p = int(port)
+    except ValueError:
+        p = None
+    return host, p
+
+
+_PROC_RE = re.compile(r'\("([^"]*)",pid=(\d+)')
+_UID_RE = re.compile(r"\buid:(\d+)")
+_KV_RE = re.compile(r"\b(bytes_sent|bytes_acked|bytes_received|rtt):([\d.]+)")
+
+
+def parse_ss(text):
+    """Parse 'ss -tunapieH' (info lines start with whitespace and belong to the socket above)."""
+    socks = []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        if line[0] in " \t":
+            if socks:
+                for k, v in _KV_RE.findall(line):
+                    socks[-1][k] = float(v) if k == "rtt" else int(v)
+            continue
+        f = line.split()
+        if len(f) < 6 or f[0] not in ("tcp", "udp"):
+            continue
+        rest = " ".join(f[6:])
+        lh, lp = _split_hostport(f[4])
+        rh, rp = _split_hostport(f[5])
+        d = {"proto": f[0], "state": f[1], "local": lh, "lport": lp, "remote": rh, "rport": rp}
+        procs = _PROC_RE.findall(rest)
+        if procs:
+            d["process"] = procs[0][0]
+            d["pid"] = int(procs[0][1])
+        m = _UID_RE.search(rest)
+        if m:
+            d["uid"] = int(m.group(1))
+        m = _KV_RE.findall(rest)          # older ss prints the info on the same line
+        for k, v in m:
+            d[k] = float(v) if k == "rtt" else int(v)
+        socks.append(d)
+    return socks
+
+
+_CT_KV = re.compile(r"\b(src|dst|sport|dport|bytes|packets)=(\S+)")
+
+
+def parse_conntrack(text):
+    """Parse 'conntrack -L -o extended' or /proc/net/nf_conntrack lines."""
+    flows = []
+    for line in (text or "").splitlines():
+        f = line.split()
+        proto = next((x for x in f[:4] if x in ("tcp", "udp", "icmp", "icmpv6", "sctp", "udplite", "dccp", "gre")), None)
+        if not proto:
+            continue
+        state = next((x for x in f[3:6] if x.isupper() and "=" not in x and not x.startswith("[")), "")
+        pairs = _CT_KV.findall(line)
+        orig, reply = {}, {}
+        for k, v in pairs:
+            tgt = orig if k not in orig else reply
+            tgt[k] = v
+        if "src" not in orig or "src" not in reply:
+            continue
+        flows.append({"proto": proto, "state": state, "orig": orig, "reply": reply})
+    return flows
+
+
+def _ip_kind(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return "other"
+    if a.is_loopback:
+        return "loopback"
+    if a.is_link_local:
+        return "link"
+    if a.is_private or a in ipaddress.ip_network("100.64.0.0/10"):
+        return "lan"
+    if a.is_multicast:
+        return "multicast"
+    return "internet"
+
+
+def host_addresses():
+    """{interface: [addresses]} for this server, from 'ip -o addr'."""
+    out = {}
+    exe = find_exe("ip")
+    if not exe:
+        return out
+    txt, _ = run_json([exe, "-o", "addr", "show"], timeout=10)
+    for line in (txt or "").splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[2] in ("inet", "inet6"):
+            out.setdefault(f[1].split("@")[0], []).append(f[3].split("/")[0])
+    return out
+
+
+def instance_addresses():
+    """{ip: instance name} for Incus / LXD instances, so their traffic gets a name."""
+    out = {}
+    for exe in (find_exe("incus"), lxd_cli()):
+        if not exe:
+            continue
+        txt, _ = run_json([exe, "list", "--format", "csv", "-c", "n46"], timeout=20)
+        for row in csv.reader(_io.StringIO(txt or "")):
+            if not row:
+                continue
+            for cell in row[1:]:
+                for part in cell.splitlines():
+                    ip = part.split(" ")[0].strip()
+                    if ip:
+                        out[ip] = row[0]
+    return out
+
+
+class _Resolver:
+    """Reverse DNS names for remote addresses, looked up in the background so a
+    slow DNS server never holds up the list."""
+
+    def __init__(self):
+        self.names = {}
+        self.queue = []
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def name(self, ip):
+        with self.lock:
+            if ip in self.names:
+                return self.names[ip]
+            if len(self.names) > 5000:
+                self.names.clear()
+            self.names[ip] = None
+            self.queue.append(ip)
+        self.wake.set()
+        return None
+
+    def _run(self):
+        socket.setdefaulttimeout(3)
+        while True:
+            self.wake.wait()
+            with self.lock:
+                batch, self.queue = self.queue[:], []
+                self.wake.clear()
+            for ip in batch:
+                try:
+                    n = socket.gethostbyaddr(ip)[0]
+                except (OSError, UnicodeError):
+                    n = ""
+                with self.lock:
+                    self.names[ip] = n
+
+
+class NetWatcher:
+    """Builds the Network tab's report from successive ss / conntrack readings."""
+
+    def __init__(self):
+        self.prev_conn = {}
+        self.prev_flow = {}
+        self.prev_if = {}
+        self.prev_t = None
+        self.addrs = {}
+        self.insts = {}
+        self.maps_at = 0
+        self.resolver = _Resolver()
+        self.you = (os.environ.get("SSH_CLIENT") or "").split(" ")
+        self.users = {}
+
+    def _user(self, uid):
+        if uid not in self.users:
+            try:
+                import pwd
+                self.users[uid] = pwd.getpwuid(uid).pw_name
+            except (KeyError, ImportError):
+                self.users[uid] = str(uid)
+        return self.users[uid]
+
+    def _rate(self, prev, key, now, cur):
+        p = prev.get(key)
+        if p is None or cur is None or p[1] is None or now <= p[0] or cur < p[1]:
+            return None
+        return int((cur - p[1]) / (now - p[0]))
+
+    def build(self, now, ss_text, ct=None, root=False, notes=None):
+        if now - self.maps_at > 30:
+            self.addrs = host_addresses()
+            self.insts = instance_addresses()
+            self.maps_at = now
+        mine = set(a for v in self.addrs.values() for a in v)
+        notes = list(notes or [])
+
+        # Interfaces
+        cur_if = net_counters()
+        ifs = []
+        for name in sorted(cur_if):
+            c = cur_if[name]
+            p = self.prev_if.get(name)
+            dt = now - self.prev_t if self.prev_t else 0
+            e = {"name": name, "rx_total": c[0], "tx_total": c[1],
+                 "rx_bps": max(0, int((c[0] - p[0]) / dt)) if p and dt > 0 else None,
+                 "tx_bps": max(0, int((c[1] - p[1]) / dt)) if p and dt > 0 else None,
+                 "state": read("/sys/class/net/%s/operstate" % name),
+                 "speed_mbps": read_int("/sys/class/net/%s/speed" % name),
+                 "master": os.path.basename(os.path.realpath("/sys/class/net/%s/master" % name))
+                 if os.path.exists("/sys/class/net/%s/master" % name) else None,
+                 "addresses": [a for a in self.addrs.get(name, []) if not a.startswith("fe80")]}
+            if e["speed_mbps"] is not None and e["speed_mbps"] <= 0:
+                e["speed_mbps"] = None
+            ifs.append(e)
+        mark_counted(ifs)
+        self.prev_if = cur_if
+
+        # Sockets
+        socks = parse_ss(ss_text)
+        listening, conns, cur_conn = [], [], {}
+        listen_ports = set()
+        time_wait = loopback = 0
+        for s in socks:
+            if s["state"] in ("LISTEN", "UNCONN") and (s["rport"] is None or s["remote"] == "*"):
+                listen_ports.add((s["proto"], s["lport"]))
+                if _ip_kind(s["local"]) == "loopback":
+                    continue
+                listening.append({"proto": s["proto"], "address": s["local"], "port": s["lport"],
+                                  "process": s.get("process"), "pid": s.get("pid"),
+                                  "user": self._user(s["uid"]) if "uid" in s else None})
+        for s in socks:
+            if s["state"] in ("LISTEN", "UNCONN") and (s["rport"] is None or s["remote"] == "*"):
+                continue
+            if s["state"] == "TIME-WAIT":
+                time_wait += 1
+                continue
+            if _ip_kind(s["remote"]) == "loopback" or s["remote"] == s["local"]:
+                loopback += 1
+                continue
+            key = (s["proto"], s["local"], s["lport"], s["remote"], s["rport"])
+            sent = s.get("bytes_acked", s.get("bytes_sent"))
+            recv = s.get("bytes_received")
+            cur_conn[key] = (now, sent, recv)
+            p = self.prev_conn.get(key)
+            tx = self._rate({key: (p[0], p[1])} if p else {}, key, now, sent)
+            rx = self._rate({key: (p[0], p[2])} if p else {}, key, now, recv)
+            inbound = (s["proto"], s["lport"]) in listen_ports
+            d = {"proto": s["proto"], "state": s["state"], "direction": "in" if inbound else "out",
+                 "local": s["local"], "lport": s["lport"], "remote": s["remote"], "rport": s["rport"],
+                 "where": "instance" if s["remote"] in self.insts else
+                          "server" if s["remote"] in mine else _ip_kind(s["remote"]),
+                 "instance": self.insts.get(s["remote"]),
+                 "name": self.resolver.name(s["remote"]) if s["remote"] not in self.insts else None,
+                 "process": s.get("process"), "pid": s.get("pid"),
+                 "user": self._user(s["uid"]) if "uid" in s else None,
+                 "rx_bps": rx, "tx_bps": tx, "rx_bytes": recv, "tx_bytes": sent,
+                 "rtt_ms": s.get("rtt")}
+            if len(self.you) >= 3 and s["remote"] == self.you[0] and str(s["rport"]) == self.you[1]:
+                d["note"] = "this window's own connection"
+            elif s.get("process") in ("sshd", "sshd-session") or (inbound and s["lport"] == 22):
+                d["note"] = "SSH session"
+            conns.append(d)
+        self.prev_conn = cur_conn
+
+        # Forwarded traffic (VMs and containers), from connection tracking
+        flows, cur_flow = [], {}
+        ct_note = None
+        if ct is not None:
+            acct = ct.get("acct")
+            for fl in parse_conntrack(ct.get("text")):
+                o, r = fl["orig"], fl["reply"]
+                osrc, odst, rsrc = o.get("src"), o.get("dst"), r.get("src")
+                if _ip_kind(osrc) == "loopback":
+                    continue
+                if rsrc != odst and rsrc not in mine:
+                    inside, outside, oport, out_dir = rsrc, osrc, o.get("dport"), False   # port forward into an instance
+                elif odst in mine or osrc in mine or _ip_kind(odst) in ("multicast", "link"):
+                    continue    # to or from the server itself: already listed from ss
+                else:
+                    inside, outside, oport, out_dir = osrc, odst, o.get("dport"), True
+                key = (fl["proto"], osrc, o.get("sport"), odst, o.get("dport"))
+                ob = int(o["bytes"]) if "bytes" in o else None
+                rb = int(r["bytes"]) if "bytes" in r else None
+                sent, recv = (ob, rb) if out_dir else (rb, ob)       # from the instance's side
+                cur_flow[key] = (now, sent, recv)
+                p = self.prev_flow.get(key)
+                flows.append({
+                    "proto": fl["proto"], "state": fl["state"], "direction": "out" if out_dir else "in",
+                    "inside": inside, "instance": self.insts.get(inside),
+                    "remote": outside, "rport": int(oport) if oport and oport.isdigit() else None,
+                    "where": "server" if outside in mine else "instance" if outside in self.insts else _ip_kind(outside),
+                    "name": self.resolver.name(outside) if outside not in mine and outside not in self.insts else None,
+                    "tx_bps": self._rate({key: (p[0], p[1])} if p else {}, key, now, sent),
+                    "rx_bps": self._rate({key: (p[0], p[2])} if p else {}, key, now, recv),
+                    "tx_bytes": sent, "rx_bytes": recv})
+            self.prev_flow = cur_flow
+            if not acct:
+                ct_note = "acct_off"
+        elif root:
+            ct_note = "no_conntrack"
+
+        def total(x):
+            return (x.get("rx_bps") or 0) + (x.get("tx_bps") or 0)
+
+        conns.sort(key=lambda x: (-total(x), x["state"] != "ESTAB", x["remote"]))
+        flows.sort(key=lambda x: (-total(x), x["instance"] or x["inside"]))
+
+        programs = {}
+        for c in conns:
+            k = c["process"] or ("?" if not root else "kernel")
+            g = programs.setdefault(k, {"process": k, "connections": 0, "rx_bps": 0, "tx_bps": 0})
+            g["connections"] += 1
+            g["rx_bps"] += c["rx_bps"] or 0
+            g["tx_bps"] += c["tx_bps"] or 0
+        for f in flows:
+            k = "VM/container: " + (f["instance"] or f["inside"])
+            g = programs.setdefault(k, {"process": k, "connections": 0, "rx_bps": 0, "tx_bps": 0, "instance": True})
+            g["connections"] += 1
+            g["rx_bps"] += f["rx_bps"] or 0
+            g["tx_bps"] += f["tx_bps"] or 0
+
+        self.prev_t = now
+        return {
+            "version": VERSION, "host": socket.gethostname(), "time": int(now),
+            "root": root, "you": self.you[0] if self.you and self.you[0] else None,
+            "interfaces": ifs,
+            "connections": conns[:NET_MAX_CONNS], "connections_total": len(conns),
+            "forwarded": flows[:NET_MAX_CONNS], "forwarded_total": len(flows),
+            "conntrack": ct_note,
+            "listening": sorted(listening, key=lambda x: (x["port"] or 0, x["proto"])),
+            "programs": sorted(programs.values(), key=lambda g: (-(g["rx_bps"] + g["tx_bps"]), -g["connections"])),
+            "time_wait": time_wait, "loopback": loopback,
+            "notes": notes,
+        }
+
+    def feed(self, interval):
+        """Yield one report per interval, forever. Uses the root helper when it is
+        set up (programs of every user, plus VM/container traffic), else ss as this user."""
+        interval = max(1, min(30, int(round(interval))))
+        notes = []
+        helper = None
+        if os.path.exists(ADMIN_HELPER) and find_exe("sudo"):
+            try:
+                helper = subprocess.Popen([find_exe("sudo"), "-n", ADMIN_HELPER, "net-watch", str(interval)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                          universal_newlines=True)
+            except OSError:
+                helper = None
+        if helper is not None:
+            notes = ["helper_denied"]       # sudo refused (no rule yet): run the server update
+            try:
+                for line in helper.stdout:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if "ss" not in d:
+                        notes = ["helper_old"]          # helper predates net-watch: run the server update
+                        break
+                    notes = []
+                    ct = {"text": d.get("ct"), "acct": d.get("ct_acct")} if d.get("ct") is not None else None
+                    yield self.build(d.get("t") or time.time(), d.get("ss"), ct, root=True, notes=[] if d.get("ct_tool") or ct else ["no_conntrack_tool"])
+            finally:
+                try:
+                    helper.kill()
+                except OSError:
+                    pass
+        else:
+            notes = ["no_helper"]
+        ss = find_exe("ss")
+        if not ss:
+            yield self.build(time.time(), "", notes=notes + ["no_ss"])
+            return
+        while True:
+            start = time.time()
+            txt, _ = run_json([ss, "-tunapieH"], timeout=20, any_exit=True)
+            yield self.build(start, txt, notes=notes)
+            time.sleep(max(0.2, interval - (time.time() - start)))
+
+
+def network_main(interval, stream):
+    w = NetWatcher()
+    first = True
+    for r in w.feed(interval if stream else 1):
+        if not stream:
+            if first:          # the first reading has no speeds yet
+                first = False
+                continue
+            print(json.dumps(r, indent=2))
+            return
+        sys.stdout.write(json.dumps(r, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
 
 
 # ---------------------------------------------------------------- history
@@ -2379,8 +2841,8 @@ def summarize(r):
         summarize_ipmi(ip, put)
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
-    put("net_rx", sum(x["rx_bps"] for x in r["network"]))
-    put("net_tx", sum(x["tx_bps"] for x in r["network"]))
+    put("net_rx", net_total(r["network"], "rx_bps"))
+    put("net_tx", net_total(r["network"], "tx_bps"))
     return out
 
 
@@ -3475,6 +3937,7 @@ def main():
     ap.add_argument("--files", action="store_true", help="file browser action, as one JSON line on stdin (for the desktop app)")
     ap.add_argument("--recv", action="store_true", help="unpack a tar stream into a folder (header JSON line first; for the desktop app)")
     ap.add_argument("--send", action="store_true", help="write a tar of some items to stdout (header JSON line first; for the desktop app)")
+    ap.add_argument("--network", action="store_true", help="network interfaces, connections and listening ports as JSON (with --stream: one line per interval; for the Network tab)")
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -3555,6 +4018,12 @@ def main():
         return
     if args.recv or args.send:
         sys.exit(files_transfer("recv" if args.recv else "send"))
+    if args.network:
+        try:
+            network_main(args.interval or 2, args.stream)
+        except (KeyboardInterrupt, BrokenPipeError):
+            pass
+        return
     if args.backups:
         print(json.dumps(backups_report(), separators=(",", ":")))
         return

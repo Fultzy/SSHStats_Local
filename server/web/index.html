@@ -105,6 +105,11 @@ main { padding: 16px 18px 40px; max-width: 1500px; margin: 0 auto; }
 .kv dt { color: var(--dim); } .kv dd { margin: 0; text-align: right; }
 h2.section { font-size: 13px; color: var(--dim); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; margin: 22px 0 10px; }
 .empty { color: var(--dim); padding: 30px 0; text-align: center; }
+table.net { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.net th { text-align: left; font-weight: 500; color: var(--dim); font-size: 12px; padding: 3px 8px 5px 0; border-bottom: 1px solid var(--edge); }
+table.net td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--edge); vertical-align: top; overflow-wrap: anywhere; }
+table.net .r { text-align: right; white-space: nowrap; }
+@media (max-width: 700px) { table.net th:nth-child(n+7), table.net td:nth-child(n+7) { display: none; } }
 .runs { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 4px; }
 .runs i { width: 10px; height: 14px; border-radius: 2px; background: var(--track); }
 .runs i.ok { background: var(--good); } .runs i.bad { background: var(--crit); }
@@ -153,6 +158,7 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
       <button data-tab="overview" class="on">Overview</button>
       <button data-tab="history">History</button>
       <button data-tab="instances" id="instTab">Instances</button>
+      <button data-tab="network">Network</button>
       <button data-tab="backups">Backups</button>
       <button id="logout" title="Sign out">Sign out</button>
     </nav>
@@ -172,6 +178,7 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
       <div class="grid" id="histCharts"></div>
     </section>
     <section id="instances" class="hidden"><div id="instBody"></div></section>
+    <section id="network" class="hidden"><div id="netBody"><div class="empty">Loading connections…</div></div></section>
     <section id="backups" class="hidden"><div id="backBody"><div class="empty">Loading backups…</div></div></section>
   </main>
 </div>
@@ -233,8 +240,9 @@ $("#tabs").addEventListener("click", e => {
   const b = e.target.closest("button[data-tab]"); if (!b) return;
   tab = b.dataset.tab; location.hash = tab === "overview" ? "" : tab;
   document.querySelectorAll("#tabs button[data-tab]").forEach(x => x.classList.toggle("on", x === b));
-  ["overview","history","instances","backups"].forEach(id => $("#" + id).classList.toggle("hidden", id !== tab));
+  ["overview","history","instances","network","backups"].forEach(id => $("#" + id).classList.toggle("hidden", id !== tab));
   if (tab === "history") loadHistory();
+  if (tab === "network") loadNetwork();
   if (tab === "backups") loadBackups();
   if (tab === "overview" || tab === "instances") render();
 });
@@ -275,7 +283,7 @@ function startLive() {
     if (r.error && !r.cpu) { setStatus("warn", r.error); return; }
     last = r; lastAt = Date.now();
     recent.push({ t: r.time, cpu: r.cpu.usage_percent, mem: r.memory.used_percent,
-      rx: sum(r.network, "rx_bps"), tx: sum(r.network, "tx_bps"), rd: sum(r.disk_io, "read_bps"), wr: sum(r.disk_io, "write_bps"),
+      rx: netSum(r.network, "rx_bps"), tx: netSum(r.network, "tx_bps"), rd: sum(r.disk_io, "read_bps"), wr: sum(r.disk_io, "write_bps"),
       gpus: (r.gpus || []).map(g => g.usage_percent) });
     if (recent.length > RECENT) recent.shift();
     render();
@@ -287,6 +295,8 @@ function startLive() {
   staleTimer = setInterval(() => { if (lastAt && Date.now() - lastAt > 12000) setStatus("crit", "No readings for " + dur((Date.now() - lastAt) / 1000)); }, 3000);
 }
 function sum(a, k) { return (a || []).reduce((s, x) => s + (x[k] || 0), 0); }
+// Server total = physical cards only: VM traffic also crosses the bridge and tap, so adding those counts it twice or more.
+function netSum(a, k) { return sum((a || []).filter(x => x.counted !== false), k); }
 function setStatus(lv, text) { $("#dot").className = "dot " + (lv || ""); $("#statusText").textContent = text; }
 
 function render() {
@@ -354,9 +364,9 @@ function renderOverview(r) {
       ${bar(d.used_percent, lvColor(lv))}</div>`; }).join("") || '<div class="dim">No disks found</div>'}</div>`);
 
   const rx = recent.map(x => x.rx), tx = recent.map(x => x.tx), rd = recent.map(x => x.rd), wr = recent.map(x => x.wr);
-  cards.push(`<div class="card"><h3>Network</h3>
-    <div class="legend"><span><i style="background:${PALETTE[0]}"></i>Down <b class="num" style="color:var(--text)">${rate(sum(r.network, "rx_bps"))}</b></span>
-      <span><i style="background:${PALETTE[1]}"></i>Up <b class="num" style="color:var(--text)">${rate(sum(r.network, "tx_bps"))}</b></span></div>
+  cards.push(`<div class="card"><h3>Network <span title="Bridges and VM taps are left out of the total: their traffic also crosses the physical cards">${esc((r.network || []).filter(x => x.counted !== false).map(x => x.name).join(", "))}</span></h3>
+    <div class="legend"><span><i style="background:${PALETTE[0]}"></i>Down <b class="num" style="color:var(--text)">${rate(netSum(r.network, "rx_bps"))}</b></span>
+      <span><i style="background:${PALETTE[1]}"></i>Up <b class="num" style="color:var(--text)">${rate(netSum(r.network, "tx_bps"))}</b></span></div>
     ${sparkSvg([{ values: rx, color: PALETTE[0] }, { values: tx, color: PALETTE[1] }])}
     <h3 style="margin-top:14px">Disk activity</h3>
     <div class="legend"><span><i style="background:${PALETTE[2]}"></i>Read <b class="num" style="color:var(--text)">${rate(sum(r.disk_io, "read_bps"))}</b></span>
@@ -567,6 +577,83 @@ async function loadBackups() {
   };
   $("#backBody").innerHTML = (jobs.length ? `<div class="grid">${jobs.map(card).join("")}</div>` : '<div class="empty">No backup jobs found on this server.</div>')
     + ((b.errors || []).length ? `<p class="dim" style="font-size:12px">${b.errors.map(esc).join("<br>")}</p>` : "");
+}
+
+/* ---------- network ---------- */
+let netTimer = null, netFilter = "", netShow = "all";
+async function loadNetwork() {
+  clearTimeout(netTimer);
+  if (tab !== "network") return;
+  if (!document.hidden) {
+    let n; try { n = await api("/api/network"); } catch (e) { if (e.message !== "login") $("#netBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    if (n && !n.waiting) drawNetwork(n);
+  }
+  netTimer = setTimeout(loadNetwork, 3000);
+}
+const KIND = { physical: "network card", bridge: "bridge", tap: "VM tap", veth: "container link", bond: "bond", vlan: "VLAN", virtual: "virtual" };
+const NOTE = {
+  no_helper: "Program names are only shown for your own programs, and VM/container traffic isn't shown, until server controls are set up (run the server update).",
+  helper_denied: "The ServerPerf helper isn't allowed yet, so only your own programs are named. Run the server update.",
+  helper_old: "The server's ServerPerf helper is older than this page. Run the server update to see every program and VM/container traffic.",
+  no_conntrack_tool: "VM and container connections need the conntrack tool (sudo apt install conntrack).",
+};
+function peer(x) {
+  const who = x.instance ? `<b>${esc(x.instance)}</b> <span class="faint">${esc(x.remote)}</span>` : x.name ? `${esc(x.name)} <span class="faint">${esc(x.remote)}</span>` : esc(x.remote);
+  const tag = x.where === "internet" ? '<span class="pill info">internet</span>' : x.where === "lan" ? '<span class="pill">home network</span>'
+    : x.where === "instance" ? '<span class="pill good">VM/container</span>' : x.where === "server" ? '<span class="pill">this server</span>' : "";
+  return `${who} ${tag}`;
+}
+function drawNetwork(n) {
+  if (n.error) { $("#netBody").innerHTML = `<div class="empty">${esc(n.error)}</div>`; return; }
+  const keepFocus = document.activeElement && document.activeElement.id === "netFilter";
+  const f = netFilter.toLowerCase();
+  const match = x => !f || [x.remote, x.name, x.instance, x.inside, x.process, x.rport, x.lport, x.note].some(v => v != null && String(v).toLowerCase().includes(f));
+  const ifs = (n.interfaces || []).map(i => `<tr${i.counted ? "" : ' class="dim"'}><td><b>${esc(i.name)}</b>${i.master ? ` <span class="faint">in ${esc(i.master)}</span>` : ""}</td>
+      <td>${esc(KIND[i.kind] || i.kind)}${i.counted ? ' <span class="pill good" title="Part of the server total">total</span>' : ""}</td>
+      <td class="num">${esc((i.addresses || []).join(", "))}</td>
+      <td>${i.state === "up" ? "up" : `<span class="faint">${esc(i.state || "?")}</span>`}${i.speed_mbps ? ` <span class="faint">${i.speed_mbps >= 1000 ? i.speed_mbps / 1000 + " Gb/s" : i.speed_mbps + " Mb/s"}</span>` : ""}</td>
+      <td class="num r">${rate(i.rx_bps)}</td><td class="num r">${rate(i.tx_bps)}</td></tr>`).join("");
+  const progs = (n.programs || []).slice(0, 12).map(g => `<div class="row"><span>${esc(g.process === "?" ? "unknown (another user)" : g.process)} <span class="faint">· ${g.connections}</span></span>
+      <span class="num">↓ ${rate(g.rx_bps)} · ↑ ${rate(g.tx_bps)}</span></div>`).join("");
+  let conns = (n.connections || []).filter(match);
+  if (netShow === "in") conns = conns.filter(x => x.direction === "in");
+  if (netShow === "out") conns = conns.filter(x => x.direction === "out");
+  if (netShow === "internet") conns = conns.filter(x => x.where === "internet");
+  const crow = x => `<tr><td>${x.direction === "in" ? '<span title="Incoming: something connected to this server">⇠ in</span>' : '<span title="Outgoing: this server connected out">⇢ out</span>'}</td>
+      <td>${peer(x)}${x.note ? ` <span class="pill warn">${esc(x.note)}</span>` : ""}</td>
+      <td class="num">${x.direction === "in" ? x.lport : x.rport} <span class="faint">${esc(x.proto)}</span></td>
+      <td>${esc(x.process || (n.root ? "kernel" : "–"))}${x.user ? ` <span class="faint">${esc(x.user)}</span>` : ""}</td>
+      <td class="num r">${rate(x.rx_bps)}</td><td class="num r">${rate(x.tx_bps)}</td>
+      <td class="num r faint">${x.rx_bytes != null ? bytes(x.rx_bytes) + " / " + bytes(x.tx_bytes) : ""}</td></tr>`;
+  const fw = (n.forwarded || []).filter(match);
+  const frow = x => `<tr><td>${x.direction === "in" ? "⇠ in" : "⇢ out"}</td><td><b>${esc(x.instance || x.inside)}</b></td><td>${peer(x)}</td>
+      <td class="num">${x.rport != null ? x.rport : ""} <span class="faint">${esc(x.proto)}</span></td>
+      <td class="num r">${rate(x.rx_bps)}</td><td class="num r">${rate(x.tx_bps)}</td></tr>`;
+  const listen = (n.listening || []).map(l => `<span class="pill" title="${esc(l.address)}">${l.port}/${esc(l.proto)} ${esc(l.process || "")}</span>`).join(" ");
+  const notes = (n.notes || []).map(k => NOTE[k]).filter(Boolean);
+  if (n.conntrack === "acct_off") notes.push("VM/container connections are listed, but their speeds need byte counting turned on (Network tab in the desktop app, or: sudo sysctl net.netfilter.nf_conntrack_acct=1).");
+  if (n.conntrack === "no_conntrack") notes.push(NOTE.no_conntrack_tool);
+  $("#netBody").innerHTML = `
+    ${notes.length ? `<p class="dim" style="font-size:13px;margin-top:0">${notes.map(esc).join("<br>")}</p>` : ""}
+    <div class="grid">
+      <div class="card wide"><h3>Interfaces <span>the total on the Overview counts only the ones marked total</span></h3>
+        <table class="net"><tr><th>Name</th><th>Kind</th><th>Address</th><th>Link</th><th class="r">Down</th><th class="r">Up</th></tr>${ifs}</table></div>
+      <div class="card"><h3>By program</h3>${progs || '<div class="dim">Nothing connected</div>'}</div>
+      <div class="card"><h3>Listening for connections <span>${(n.listening || []).length}</span></h3><div style="display:flex;flex-wrap:wrap;gap:5px">${listen || '<span class="dim">Nothing</span>'}</div></div>
+      <div class="card wide"><h3>Connections <span>${n.connections_total} open${n.time_wait ? ` · ${n.time_wait} closing` : ""}${n.loopback ? ` · ${n.loopback} inside the server not shown` : ""}</span></h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <input id="netFilter" placeholder="Filter by address, name, program or port" value="${esc(netFilter)}" style="flex:1;min-width:200px;padding:6px 9px;font:inherit;color:var(--text);background:#15181d;border:1px solid var(--btn-edge);border-radius:6px">
+          ${["all", "in", "out", "internet"].map(k => `<button data-netshow="${k}" class="${netShow === k ? "on" : ""}">${{ all: "All", in: "Incoming", out: "Outgoing", internet: "Internet only" }[k]}</button>`).join("")}</div>
+        <table class="net"><tr><th></th><th>Other end</th><th>Port</th><th>Program</th><th class="r">Down</th><th class="r">Up</th><th class="r">Total down / up</th></tr>
+        ${conns.map(crow).join("") || '<tr><td colspan="7" class="dim">None</td></tr>'}</table></div>
+      ${n.forwarded != null && (fw.length || n.forwarded_total || n.root) ? `<div class="card wide"><h3>VMs and containers <span>${n.forwarded_total || 0} connections through this server</span></h3>
+        <table class="net"><tr><th></th><th>Instance</th><th>Other end</th><th>Port</th><th class="r">Down</th><th class="r">Up</th></tr>
+        ${fw.map(frow).join("") || '<tr><td colspan="6" class="dim">None</td></tr>'}</table></div>` : ""}
+    </div>`;
+  const inp = $("#netFilter");
+  inp.oninput = () => { netFilter = inp.value; drawNetwork(n); };
+  if (keepFocus) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  document.querySelectorAll("[data-netshow]").forEach(b => b.onclick = () => { netShow = b.dataset.netshow; drawNetwork(n); });
 }
 
 /* ---------- start ---------- */
