@@ -39,6 +39,10 @@ namespace ServerPerf
             if (currentOrder == null && err == null) return null;
             RenderOrderCard();
             StartOrderTimer();
+            // orderHost is reused on every redraw: take it out of the previous holder first,
+            // or WPF throws "already the child of another element" (that crashed the app).
+            var old = orderHost.Parent as Border;
+            if (old != null) old.Child = null;
             var holder = new Border { Child = orderHost };
             FlowPanel.SetWide(holder, true);
             return holder;
