@@ -105,7 +105,7 @@ function W([string]$text, [string]$color = 'Gray') { [void]$script:line.Add(@($t
 
 function Bar([object]$pct, [int]$width) {
     if ($null -eq $pct) { W ('-' * $width) 'DarkGray'; return }
-    $p = [math]::Max(0, [math]::Min(100, [double]$pct))
+    $p = [math]::Max(0.0, [math]::Min(100.0, [double]$pct))
     $fill = [int][math]::Round($p / 100 * $width)
     W ($Full * $fill) (Pct-Color $p)
     W ($Light * ($width - $fill)) 'DarkGray'
@@ -147,7 +147,7 @@ function Sparkline([double[]]$vals, [double]$scale, [string]$color) {
     foreach ($v in $vals) {
         if ([double]::IsNaN($v)) { [void]$sb.Append(' '); continue }
         if ($scale -le 0) { [void]$sb.Append($Spark[0]); continue }
-        $lvl = [int][math]::Ceiling([math]::Min(1, [math]::Max(0, $v / $scale)) * 8) - 1
+        $lvl = [int][math]::Ceiling([math]::Min(1.0, [math]::Max(0.0, $v / $scale)) * 8) - 1
         [void]$sb.Append($Spark[[math]::Max(0, $lvl)])
     }
     W $sb.ToString() $color
@@ -493,7 +493,7 @@ function Hist-Spark([object[]]$vals, [double]$lo, [double]$hi, [string]$kind) {
     foreach ($v in $vals) {
         if ($null -eq $v) { W ' '; continue }
         $f = $(if ($hi -gt $lo) { ([double]$v - $lo) / ($hi - $lo) } else { 0 })
-        $lvl = [math]::Max(0, [int][math]::Ceiling([math]::Min(1, [math]::Max(0, $f)) * 8) - 1)
+        $lvl = [math]::Max(0, [int][math]::Ceiling([math]::Min(1.0, [math]::Max(0.0, $f)) * 8) - 1)
         $col = switch ($kind) { 'pct' { Pct-Color $v } 'temp' { Temp-Color $v $null } default { 'DarkCyan' } }
         W $Spark[$lvl] $col
     }
