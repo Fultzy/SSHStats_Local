@@ -563,6 +563,10 @@ part of Windows 10 and 11. It uses the same server as the console view
   the Windows user (or Microsoft account e-mail) to sign in as; the password is
   asked by Remote Desktop. A VM without the agent reports no address to Incus,
   so the app finds it in the bridge's DHCP leases instead.
+  Without the agent a VM also reports no CPU, memory or process numbers (the
+  Windows incus agent doesn't report them either), so for such VMs the server
+  shows its QEMU process's CPU time and resident memory instead, marked
+  "no agent inside" on the card.
 - **More** on each instance: Force stop, Rename (stopped Incus instances),
   CPU, memory and disk (disk can only grow; a running VM picks up memory and
   disk after a restart), and Delete (stopped only; you type the name to confirm,

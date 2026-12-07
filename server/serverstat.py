@@ -500,6 +500,33 @@ def lease_ipv4(exe, inst, cfg):
     return None
 
 
+def qemu_host_usage(pid):
+    """(CPU time in ns, resident memory in bytes) of a VM's QEMU process as the server sees it.
+    /proc/PID/stat and status are readable by any user."""
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return None, None
+    if pid <= 0:
+        return None, None
+    cpu = rss = None
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        cpu = (int(fields[11]) + int(fields[12])) * 1e9 / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1]) * 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    return cpu, rss
+
+
 def instance_os(cfg):
     """"windows" when the instance is marked or reported as Windows, else None."""
     for k in ("user.serverperf.os", "image.os", "image.description"):
@@ -569,6 +596,19 @@ def incus_like_instances(exe, source, group):
         status = (inst.get("status") or st.get("status") or "unknown").lower()
         project = inst.get("project")
         name = inst.get("name") or "?"
+        mem_used = mem.get("usage") if status == "running" else None
+        procs = st.get("processes") if status == "running" else None
+        cpu_ns = (st.get("cpu") or {}).get("usage")
+        # A VM whose agent isn't running (Windows, say) reports processes -1 and no CPU or memory use.
+        # Fall back to what the server sees of its QEMU process: CPU time and resident memory.
+        agentless = status == "running" and inst.get("type") == "virtual-machine" and (procs is None or procs < 0)
+        if agentless:
+            procs = None
+            hc, hm = qemu_host_usage(st.get("pid"))
+            if hc is not None:
+                cpu_ns = hc
+            if hm:
+                mem_used = hm
         res.append({
             "source": source,
             "name": name if not project or project == "default" else "%s/%s" % (project, name),
@@ -576,10 +616,11 @@ def incus_like_instances(exe, source, group):
             "status": status,
             "image": (cfg.get("image.os") or "") + (" " + cfg.get("image.release") if cfg.get("image.release") else ""),
             "cpu_limit": cores or ncpu,
-            "mem_used_bytes": mem.get("usage") if status == "running" else None,
+            "mem_used_bytes": mem_used,
             "mem_limit_bytes": int(limit) if limit else None,
             "disk_used_bytes": disk or None,
-            "processes": st.get("processes") if status == "running" else None,
+            "processes": procs,
+            "agent": False if agentless else None,
             "ipv4": ipv4,
             "rdp_user": cfg.get("user.serverperf.rdp_user") or None,
             "os": instance_os(cfg),
@@ -587,7 +628,7 @@ def incus_like_instances(exe, source, group):
                        "disk": ((inst.get("expanded_devices") or {}).get("root") or {}).get("size") or ""},
             "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
                           for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)],
-            "_cpu_ns": (st.get("cpu") or {}).get("usage"),
+            "_cpu_ns": cpu_ns,
             "_rx": rx, "_tx": tx,
         })
     return res, None
