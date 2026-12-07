@@ -465,6 +465,49 @@ def lxd_instances():
     return incus_like_instances(lxd_cli(), "lxd", "lxd")
 
 
+_lease_cache = {}   # (exe, project, network) -> (time, {mac: ipv4})
+
+
+def lease_ipv4(exe, inst, cfg):
+    """IPv4 of a VM from its managed network's DHCP leases, matched by MAC. For VMs whose
+    agent isn't running (Windows without the incus agent), where Incus reports no addresses."""
+    project = inst.get("project") or "default"
+    for dev_name, dev in ((inst.get("expanded_devices") or {}).items()):
+        if not isinstance(dev, dict) or dev.get("type") != "nic":
+            continue
+        mac = (cfg.get("volatile.%s.hwaddr" % dev_name) or dev.get("hwaddr") or "").lower()
+        net = dev.get("network")
+        if not mac or not net:
+            continue
+        key = (exe, project, net)
+        hit = _lease_cache.get(key)
+        if not hit or time.time() - hit[0] > 30:
+            args = [exe, "network", "list-leases", net, "--format", "json"]
+            if project != "default":
+                args[1:1] = ["--project", project]
+            out, err = run_json(args, timeout=10)
+            leases = {}
+            try:
+                for l in json.loads(out or "[]") if not err else []:
+                    a = l.get("address") or ""
+                    if l.get("hwaddr") and re.match(r"^\d{1,3}(\.\d{1,3}){3}$", a):
+                        leases[l["hwaddr"].lower()] = a
+            except (ValueError, AttributeError):
+                pass
+            hit = _lease_cache[key] = (time.time(), leases)
+        if mac in hit[1]:
+            return hit[1][mac]
+    return None
+
+
+def instance_os(cfg):
+    """"windows" when the instance is marked or reported as Windows, else None."""
+    for k in ("user.serverperf.os", "image.os", "image.description"):
+        if "windows" in (cfg.get(k) or "").lower():
+            return "windows"
+    return None
+
+
 def incus_like_instances(exe, source, group):
     """Incus and LXD share one command line and JSON format."""
     if not exe:
@@ -500,6 +543,10 @@ def incus_like_instances(exe, source, group):
             for a in nic.get("addresses") or []:
                 if ipv4 is None and a.get("family") == "inet" and a.get("scope") == "global":
                     ipv4 = a.get("address")
+        status0 = (inst.get("status") or st.get("status") or "").lower()
+        if ipv4 is None and status0 == "running" and inst.get("type") == "virtual-machine":
+            # No agent inside (a fresh Windows VM, say): look the address up in the bridge's DHCP leases.
+            ipv4 = lease_ipv4(exe, inst, cfg)
         disk = 0
         for d in (st.get("disk") or {}).values():
             if isinstance(d, dict):
@@ -535,6 +582,7 @@ def incus_like_instances(exe, source, group):
             "processes": st.get("processes") if status == "running" else None,
             "ipv4": ipv4,
             "rdp_user": cfg.get("user.serverperf.rdp_user") or None,
+            "os": instance_os(cfg),
             "limits": {"cpu": cfg.get("limits.cpu") or "", "memory": cfg.get("limits.memory") or "",
                        "disk": ((inst.get("expanded_devices") or {}).get("root") or {}).get("size") or ""},
             "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
@@ -1456,6 +1504,8 @@ def desktop_setup(name, desktop):
         return {"ok": False, "message": "incus is not installed"}
     if not INST_NAME_RE.match(name or ""):
         return {"ok": False, "message": "bad instance name"}
+    if (desktop or {}).get("windows"):
+        return desktop_setup_windows(exe, name, str((desktop or {}).get("user") or ""))
     u, pw = str((desktop or {}).get("user") or ""), str((desktop or {}).get("password") or "")
     if not USER_RE.match(u) or u in ("root", "ubuntu", "xrdp"):
         return {"ok": False, "message": "pick a lower-case user name for the desktop (not root or ubuntu)"}
@@ -1483,6 +1533,45 @@ def desktop_setup(name, desktop):
                 "Set up desktop on %s tries again." % (name, name)}
     run_json([exe, "config", "set", name, "user.serverperf.rdp_user=" + u])
     return {"ok": True, "message": "%s is ready. Open desktop signs in as %s" % (name, u), "rdp_user": u}
+
+
+WIN_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@\\-]{0,63}$")
+# PowerShell, sent base64-encoded so no quoting survives the trip through incus exec and cmd.
+WIN_RDP_PS = ("Set-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' -Name fDenyTSConnections -Value 0; "
+              "Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'; "
+              "Write-Output 'Remote Desktop is on'")
+
+
+def desktop_setup_windows(exe, name, u):
+    """Remote desktop for a Windows VM: Windows has its own Remote Desktop server, so nothing is installed.
+    Turns it on through the incus agent when that runs; otherwise the user turns it on inside Windows.
+    Either way the sign-in name is saved so the Desktop button appears."""
+    if not WIN_USER_RE.match(u):
+        return {"ok": False, "message": "type the Windows user name you sign in with (or your Microsoft account e-mail)"}
+    emit({"line": "Checking for the incus agent inside %s ..." % name, "step": "Checking %s" % name})
+    try:
+        p = subprocess.run([exe, "exec", name, "--", "cmd", "/c", "ver"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=30)
+        agent = p.returncode == 0 and "windows" in (p.stdout or "").lower()
+    except (OSError, subprocess.SubprocessError):
+        p, agent = None, False
+    turned_on = False
+    if agent:
+        emit({"line": (p.stdout or "").strip()})
+        emit({"line": "Turning on Remote Desktop and its firewall rule ...", "step": "Turning on Remote Desktop"})
+        import base64
+        enc = base64.b64encode(WIN_RDP_PS.encode("utf-16-le")).decode()
+        code = stream_cmd([exe, "exec", name, "--", "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc])
+        turned_on = code == 0
+        if not turned_on:
+            emit({"line": "That didn't work (exit code %d); turn it on by hand as below." % code})
+    else:
+        emit({"line": "No incus agent answers inside %s, so Remote Desktop can't be turned on from here." % name})
+    run_json([exe, "config", "set", name, "user.serverperf.rdp_user=" + u, "user.serverperf.os=windows"])
+    if turned_on:
+        return {"ok": True, "rdp_user": u, "message": "%s is ready. Open desktop signs in as %s with your Windows password" % (name, u)}
+    return {"ok": True, "rdp_user": u, "message": "Saved. Inside Windows on %s, open Settings > System > Remote Desktop and turn it on "
+            "(needs Windows Pro, Enterprise or Education). Then Open desktop signs in as %s" % (name, u)}
 
 
 # ---------------------------------------------------------------- instance controls

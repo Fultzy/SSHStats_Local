@@ -52,8 +52,10 @@ namespace ServerPerf
             string rdpUser = Json.Str(i, "rdp_user");
             if (running && rdpUser == null && source == "incus" && Json.Str(i, "type") == "vm")
             {
-                var setup = SmallButton("Set up desktop", "Install Remote Desktop (xrdp) inside " + name + " so the Desktop button can open it");
-                setup.Click += (s, e) => ShowDesktopSetup(name);
+                bool isWindows = Json.Str(i, "os") == "windows";
+                var setup = SmallButton("Set up desktop", isWindows ? "Turn on Remote Desktop in " + name + " so the Desktop button can open it"
+                    : "Install Remote Desktop (xrdp) inside " + name + " so the Desktop button can open it");
+                setup.Click += (s, e) => ShowDesktopSetup(name, isWindows);
                 row.Children.Add(setup);
             }
             if (running && rdpUser != null)

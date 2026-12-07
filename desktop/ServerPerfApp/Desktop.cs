@@ -12,7 +12,7 @@ using System.Windows;
 
 namespace ServerPerf
 {
-    /// <summary>Open desktop: Windows Remote Desktop (mstsc) to xrdp inside a VM, through an SSH tunnel
+    /// <summary>Open desktop: Windows Remote Desktop (mstsc) to xrdp (Linux) or Windows' own Remote Desktop inside a VM, through an SSH tunnel
     /// from this PC to the server. Nothing new is opened on the network; the tunnel closes with the window.</summary>
     partial class MainWindow
     {
@@ -72,7 +72,8 @@ namespace ServerPerf
             string srv = server;
             if (string.IsNullOrEmpty(ip) || !Ipv4Re.IsMatch(ip))
             {
-                Tell(name + " has no IP address yet. Wait for it to finish starting, then try again.", "Open desktop");
+                Tell(name + " has no IP address yet. Wait for it to finish starting, then try again. (A VM without the incus agent gets its "
+                    + "address from the network's DHCP list, which can take a minute after boot.)", "Open desktop");
                 return;
             }
             int port = FreePort();
@@ -113,7 +114,7 @@ namespace ServerPerf
             if (!string.IsNullOrEmpty(user)) sb.AppendLine("username:s:" + user);
             foreach (var l in RdpSizeLines()) sb.AppendLine(l);
             sb.AppendLine("session bpp:i:32");
-            sb.AppendLine("authentication level:i:0");   // xrdp's own certificate is self-signed; the SSH tunnel is what protects the link
+            sb.AppendLine("authentication level:i:0");   // xrdp's and Windows' certificates are self-signed; the SSH tunnel is what protects the link
             sb.AppendLine("prompt for credentials:i:1");
             sb.AppendLine("redirectclipboard:i:1");
             sb.AppendLine("audiomode:i:2");

@@ -555,6 +555,14 @@ part of Windows 10 and 11. It uses the same server as the console view
   way to retry one that failed). The setup first waits up to 3 minutes for the
   VM's network, and if it never works it prints the VM's addresses, routes and
   DNS servers so you can see why.
+- **Windows VMs**: tick **This VM runs Windows** in Set up desktop (it's ticked
+  already when the VM is marked as Windows). Nothing is installed: if the incus
+  agent runs inside Windows, the setup turns on Windows' own Remote Desktop and
+  its firewall rule; otherwise it says where to switch it on in Windows
+  (Settings > System > Remote Desktop, Pro/Enterprise/Education only). You type
+  the Windows user (or Microsoft account e-mail) to sign in as; the password is
+  asked by Remote Desktop. A VM without the agent reports no address to Incus,
+  so the app finds it in the bridge's DHCP leases instead.
 - **More** on each instance: Force stop, Rename (stopped Incus instances),
   CPU, memory and disk (disk can only grow; a running VM picks up memory and
   disk after a restart), and Delete (stopped only; you type the name to confirm,
