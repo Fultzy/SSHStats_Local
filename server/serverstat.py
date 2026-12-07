@@ -2420,7 +2420,8 @@ def parse_ss(text):
         d = {"proto": f[0], "state": f[1], "local": lh, "lport": lp, "remote": rh, "rport": rp}
         procs = _PROC_RE.findall(rest)
         if procs:
-            d["process"] = procs[0][0]
+            # Samba names its processes smbd[client ip], cut to 15 characters by the kernel.
+            d["process"] = re.sub(r"\[.*$", "", procs[0][0]) or procs[0][0]
             d["pid"] = int(procs[0][1])
         m = _UID_RE.search(rest)
         if m:
@@ -2503,6 +2504,39 @@ def instance_addresses():
     return out
 
 
+def instance_proxies():
+    """{(proto, port): instance name} for Incus / LXD proxy devices, which listen on
+    the server and hand connections to an instance. Those show up in ss as
+    incusd (or lxd), so this names the instance behind them."""
+    out = {}
+    for exe in (find_exe("incus"), lxd_cli()):
+        if not exe:
+            continue
+        txt, _ = run_json([exe, "list", "--all-projects", "--format", "json"], timeout=30)
+        if not txt:
+            txt, _ = run_json([exe, "list", "--format", "json"], timeout=30)
+        try:
+            data = json.loads(txt or "[]")
+        except ValueError:
+            continue
+        for inst in data if isinstance(data, list) else []:
+            devs = inst.get("expanded_devices") or inst.get("devices") or {}
+            for dev in devs.values():
+                if not isinstance(dev, dict) or dev.get("type") != "proxy":
+                    continue
+                proto, _, rest = str(dev.get("listen") or "").partition(":")
+                ports = rest.rpartition(":")[2]
+                for part in ports.split(","):
+                    a, _, b = part.partition("-")
+                    try:
+                        lo, hi = int(a), int(b or a)
+                    except ValueError:
+                        continue
+                    for port in range(lo, min(hi, lo + 1000) + 1):
+                        out[(proto, port)] = inst.get("name")
+    return out
+
+
 class _Resolver:
     """Reverse DNS names for remote addresses, looked up in the background so a
     slow DNS server never holds up the list."""
@@ -2551,6 +2585,7 @@ class NetWatcher:
         self.prev_t = None
         self.addrs = {}
         self.insts = {}
+        self.proxies = {}
         self.maps_at = 0
         self.resolver = _Resolver()
         self.you = (os.environ.get("SSH_CLIENT") or "").split(" ")
@@ -2575,6 +2610,7 @@ class NetWatcher:
         if now - self.maps_at > 30:
             self.addrs = host_addresses()
             self.insts = instance_addresses()
+            self.proxies = instance_proxies()
             self.maps_at = now
         mine = set(a for v in self.addrs.values() for a in v)
         notes = list(notes or [])
@@ -2610,8 +2646,10 @@ class NetWatcher:
                 listen_ports.add((s["proto"], s["lport"]))
                 if _ip_kind(s["local"]) == "loopback":
                     continue
+                proxied = self.proxies.get((s["proto"], s["lport"])) if s.get("process") in ("incusd", "lxd", None) else None
                 listening.append({"proto": s["proto"], "address": s["local"], "port": s["lport"],
-                                  "process": s.get("process"), "pid": s.get("pid"),
+                                  "process": ("%s (to %s)" % (s.get("process") or "proxy", proxied)) if proxied else s.get("process"),
+                                  "pid": s.get("pid"),
                                   "user": self._user(s["uid"]) if "uid" in s else None})
         for s in socks:
             if s["state"] in ("LISTEN", "UNCONN") and (s["rport"] is None or s["remote"] == "*"):
@@ -2644,6 +2682,9 @@ class NetWatcher:
                 d["note"] = "this window's own connection"
             elif s.get("process") in ("sshd", "sshd-session") or (inbound and s["lport"] == 22):
                 d["note"] = "SSH session"
+            if inbound and s.get("process") in ("incusd", "lxd", None) and (s["proto"], s["lport"]) in self.proxies:
+                d["proxy_to"] = self.proxies[(s["proto"], s["lport"])]
+                d["note"] = "passed on to %s" % d["proxy_to"]
             conns.append(d)
         self.prev_conn = cur_conn
 
@@ -2692,7 +2733,7 @@ class NetWatcher:
 
         programs = {}
         for c in conns:
-            k = c["process"] or ("?" if not root else "kernel")
+            k = ("VM/container: " + c["proxy_to"]) if c.get("proxy_to") else c["process"] or ("?" if not root else "kernel")
             g = programs.setdefault(k, {"process": k, "connections": 0, "rx_bps": 0, "tx_bps": 0})
             g["connections"] += 1
             g["rx_bps"] += c["rx_bps"] or 0
