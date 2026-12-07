@@ -10,6 +10,7 @@
 .EXAMPLE
   .\serverperf.ps1                 (uses the server saved in server.txt)
   .\serverperf.ps1 -History 24h    (recorded history instead of the live view)
+  .\serverperf.ps1 -Network        (live list of connections, programs and interfaces)
   .\serverperf.ps1 me@myserver
   .\serverperf.ps1 me@192.168.1.50 -Interval 1
   .\serverperf.ps1 myserver -Port 2222 -RemoteScript /opt/serverperf/serverstat.py
@@ -26,6 +27,8 @@ param(
     # Show recorded history instead of the live view, e.g. 1h, 24h, 7d, 30d.
     # Needs the recorder service on the server (see README).
     [string]$History,
+    # Show who the server is talking to (connections, programs, interfaces) instead of the live view.
+    [switch]$Network,
     # Don't show Windows notifications for alerts (the banner still shows).
     [switch]$NoPopups,
     # Size units: windows (1024, KB/MB/GB), binary (1024, KiB/MiB/GiB) or decimal (1000, KB/MB/GB).
@@ -186,7 +189,8 @@ function Record-History($d) {
     Add-Hist 'cpu' $d.cpu.usage_percent
     Add-Hist 'mem' $d.memory.used_percent
     $rx = 0; $tx = 0
-    foreach ($x in @($d.network | Where-Object { $_ })) { $rx += $x.rx_bps; $tx += $x.tx_bps }
+    # Physical cards only: VM traffic also crosses the bridge and tap, so adding those counts it twice.
+    foreach ($x in @($d.network | Where-Object { $_ -and $_.counted -ne $false })) { $rx += $x.rx_bps; $tx += $x.tx_bps }
     Add-Hist 'rx' $rx; Add-Hist 'tx' $tx
     $r = 0; $wr = 0
     foreach ($x in @($d.disk_io | Where-Object { $_ })) { $r += $x.read_bps; $wr += $x.write_bps }
@@ -381,7 +385,15 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
     $net = @($d.network | Where-Object { $_ })
     if ($net.Count -gt 0) {
         NL; NL; W ' NET   ' 'Cyan'
-        foreach ($x in $net) { W ('{0} ' -f $x.name) 'Gray'; W (("down {0,$RW}") -f (Fmt-Rate $x.rx_bps)) 'Green'; W (("  up {0,$RW}    ") -f (Fmt-Rate $x.tx_bps)) 'Yellow' }
+        foreach ($x in $net) {
+            if ($x.counted -eq $false) { continue }
+            W ('{0} ' -f $x.name) 'Gray'; W (("down {0,$RW}") -f (Fmt-Rate $x.rx_bps)) 'Green'; W (("  up {0,$RW}    ") -f (Fmt-Rate $x.tx_bps)) 'Yellow'
+        }
+        $virt = @($net | Where-Object { $_.counted -eq $false })
+        if ($virt.Count -gt 0) {
+            NL; W '       ' 'Gray'
+            W ('not in total (bridges, VM taps): ' + (($virt | ForEach-Object { '{0} {1}/{2}' -f $_.name, (Fmt-Rate $_.rx_bps), (Fmt-Rate $_.tx_bps) }) -join ', ')) 'DarkGray'
+        }
     }
 
     # VMs and containers (only when the server reports them).
@@ -659,7 +671,49 @@ function Check-Alerts($d) {
 
 if ($History) { Show-History $History; exit 0 }
 
+# ---- -Network: who the server is talking to
+function Col([string]$s, [int]$n) { return ('{0,-' + $n + '}') -f (Fit $s $n) }
+function Build-NetFrame($d, [int]$width, [int]$height) {
+    $script:frame = New-Object System.Collections.ArrayList
+    NL; W (' {0}  network   ' -f $d.host) 'White'; W ([DateTimeOffset]::FromUnixTimeSeconds([long]$d.time).LocalDateTime.ToString($TimeFS) + '   Ctrl+C to quit') 'DarkGray'
+    $notes = @{ no_helper = 'Only your own programs are named until server controls are set up (run the server update).';
+                helper_denied = 'The ServerPerf helper is not allowed yet, so only your own programs are named. Run the server update.';
+                helper_old = 'The server helper is older than this script. Run the server update.';
+                no_conntrack_tool = 'VM/container connections need conntrack on the server: sudo apt install conntrack' }
+    foreach ($k in @($d.notes | Where-Object { $_ })) { if ($notes[$k]) { NL; W (' ' + $notes[$k]) 'Yellow' } }
+    if ($d.conntrack -eq 'acct_off') { NL; W ' VM/container speeds need byte counting: sudo sysctl net.netfilter.nf_conntrack_acct=1' 'Yellow' }
+    NL; NL; W ' INTERFACES' 'Cyan'
+    foreach ($i in @($d.interfaces | Where-Object { $_ })) {
+        NL; $c = $(if ($i.counted) { 'Gray' } else { 'DarkGray' })
+        W ('  {0} {1} {2} ' -f (Col $i.name 14), (Col ($i.kind + $(if ($i.counted) { ' (total)' } else { '' })) 17), (Col ((@($i.addresses) -join ' ')) 26)) $c
+        W ('down {0,10}' -f (Fmt-Rate $i.rx_bps)) $(if ($i.counted) { 'Green' } else { 'DarkGray' })
+        W ('   up {0,10}' -f (Fmt-Rate $i.tx_bps)) $(if ($i.counted) { 'Yellow' } else { 'DarkGray' })
+    }
+    NL; NL; W ' BY PROGRAM' 'Cyan'
+    foreach ($g in @($d.programs | Where-Object { $_ } | Select-Object -First 8)) {
+        NL; W ('  {0} {1,4} conn ' -f (Col $(if ($g.process -eq '?') { 'unknown (other user)' } else { $g.process }) 32), $g.connections) 'Gray'
+        W ('down {0,10}' -f (Fmt-Rate $g.rx_bps)) 'Green'; W ('   up {0,10}' -f (Fmt-Rate $g.tx_bps)) 'Yellow'
+    }
+    NL; NL; W (' CONNECTIONS  {0} open' -f $d.connections_total) 'Cyan'
+    if ($d.time_wait) { W ('  {0} closing' -f $d.time_wait) 'DarkGray' }
+    $nameW = [math]::Max(20, $width - 70)
+    $all = @($d.connections | Where-Object { $_ }) + @($d.forwarded | Where-Object { $_ } | ForEach-Object { $_ | Add-Member -NotePropertyName process -NotePropertyValue ('vm:' + $(if ($_.instance) { $_.instance } else { $_.inside })) -Force -PassThru })
+    $all = @($all | Sort-Object { -(([double]$_.rx_bps) + ([double]$_.tx_bps)) })
+    $room = [math]::Max(3, $height - $script:frame.Count - 2)
+    foreach ($x in @($all | Select-Object -First $room)) {
+        $who = $(if ($x.instance -and -not $x.inside) { $x.instance } elseif ($x.name) { '{0} ({1})' -f $x.name, $x.remote } else { [string]$x.remote })
+        if ($x.note) { $who += ' [' + $x.note + ']' }
+        $port = $(if ($x.direction -eq 'in' -and $x.lport) { $x.lport } else { $x.rport })
+        $wc = $(switch ($x.where) { 'internet' { 'White' } 'lan' { 'Gray' } default { 'DarkGray' } })
+        NL; W ('  {0} ' -f $(if ($x.direction -eq 'in') { 'in ' } else { 'out' })) 'DarkGray'
+        W (Col $who $nameW) $wc
+        W (' {0,5} {1} ' -f $port, (Col ([string]$x.process) 16)) 'Gray'
+        W ('down {0,10}' -f (Fmt-Rate $x.rx_bps)) 'Green'; W ('   up {0,10}' -f (Fmt-Rate $x.tx_bps)) 'Yellow'
+    }
+}
+
 $remoteCmd = "$Python $RemoteScript --stream -i $Interval"
+if ($Network) { $remoteCmd = "$Python $RemoteScript --network --stream -i $([math]::Max(2, [math]::Round($Interval)))" }
 $sshArgs = @('-T', '-p', $Port, '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', $Server, $remoteCmd)
 
 $oldCursor = $true
@@ -679,9 +733,13 @@ try {
                 try { [Console]::CursorVisible = $false } catch { }
             }
             $lastW = $w; $lastH = $h
-            Record-History $data
-            Check-Alerts $data
-            Build-Frame $data $w $h
+            if ($Network) {
+                Build-NetFrame $data $w $h
+            } else {
+                Record-History $data
+                Check-Alerts $data
+                Build-Frame $data $w $h
+            }
             Draw-Frame $w $h
         }
         $code = $LASTEXITCODE

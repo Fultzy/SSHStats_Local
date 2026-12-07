@@ -109,7 +109,9 @@ namespace ServerPerf
 
         readonly double interval;
 
-        public StatStream(string server, double interval = 0) { this.server = server; this.interval = interval; }
+        readonly string extra;
+
+        public StatStream(string server, double interval = 0, string extra = null) { this.server = server; this.interval = interval; this.extra = extra; }
 
         public void Start()
         {
@@ -132,7 +134,8 @@ namespace ServerPerf
                 {
                     Raise(Status, "Connecting to " + server + " ...");
                     string cmd = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "{0} {1} --stream -i {2}", Config.Python, Config.RemoteScript, interval > 0 ? interval : Config.Interval);
+                        "{0} {1} --stream -i {2}{3}", Config.Python, Config.RemoteScript, interval > 0 ? interval : Config.Interval,
+                        extra == null ? "" : " " + extra);
                     var psi = Ssh.Start(server, cmd);
                     using (var p = Process.Start(psi))
                     {

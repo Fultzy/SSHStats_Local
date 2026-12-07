@@ -223,6 +223,43 @@ class Live:
             time.sleep(max(0.2, LIVE_INTERVAL - (time.time() - start)))
 
 
+class NetLive:
+    """The Network page's feed (connections and interfaces). Like Live it only
+    runs while a browser has the page open, and stops 30 s after the last look."""
+
+    def __init__(self, ss):
+        self.ss = ss
+        self.lock = threading.Lock()
+        self.latest = None
+        self.last_wanted = 0
+        self.thread = None
+
+    def get(self):
+        with self.lock:
+            self.last_wanted = time.time()
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self.loop, name="net", daemon=True)
+                self.thread.start()
+            return self.latest
+
+    def loop(self):
+        feed = self.ss.NetWatcher().feed(3)
+        try:
+            for r in feed:
+                with self.lock:
+                    self.latest = r
+                    if time.time() - self.last_wanted > 30:
+                        self.thread = None
+                        self.latest = None
+                        return
+        except Exception as e:
+            with self.lock:
+                self.latest = {"error": "reading failed: %s" % e}
+                self.thread = None
+        finally:
+            feed.close()
+
+
 class Cached:
     """A slow report (backups) computed at most once per `ttl` seconds."""
 
@@ -248,7 +285,7 @@ class Server(ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
 
 
-def make_handler(ss, live, guard, backups, page_path):
+def make_handler(ss, live, guard, backups, page_path, net):
     class H(BaseHTTPRequestHandler):
         server_version = "ServerPerf"
         sys_version = ""
@@ -353,6 +390,21 @@ def make_handler(ss, live, guard, backups, page_path):
                 return self.send(200, ss.history(ss.DEFAULT_DB, span, points))
             if u.path == "/api/backups":
                 return self.send(200, backups.get())
+            if u.path == "/api/network":
+                r = net.get()
+                for _ in range(40):
+                    if r is not None:
+                        break
+                    time.sleep(0.1)
+                    r = net.get()
+                if r is None:
+                    return self.send(200, {"waiting": True})
+                me, port = self.client_address[0], self.server.server_address[1]
+                if r.get("connections"):
+                    r = dict(r)
+                    r["connections"] = [dict(x, note="this browser") if x.get("remote") == me and x.get("lport") == port else x
+                                        for x in r["connections"]]
+                return self.send(200, r)
             return self.send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -456,7 +508,7 @@ def serve(args):
     httpd = None
     for attempt in range(30):   # at boot the network address can take a moment to appear
         try:
-            httpd = Server((host, port), make_handler(ss, live, LoginGuard(), backups, page))
+            httpd = Server((host, port), make_handler(ss, live, LoginGuard(), backups, page, NetLive(ss)))
             break
         except OSError as e:
             sys.stderr.write("serverperf-web: can't listen on %s:%d yet (%s)\n" % (host, port, e))
