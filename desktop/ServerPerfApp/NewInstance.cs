@@ -16,6 +16,7 @@ namespace ServerPerf
         Window newInstWindow;
         static readonly Regex InstNameRe = new Regex(@"^[A-Za-z][A-Za-z0-9-]{0,62}$");
         static readonly Regex DeskUserRe = new Regex(@"^[a-z_][a-z0-9_-]{0,31}$");
+        static readonly Regex WinUserRe = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._@\\-]{0,63}$");
 
         void ShowNewInstance()
         {
@@ -270,7 +271,7 @@ namespace ServerPerf
         }
 
         /// <summary>Install Remote Desktop in an existing VM (or try again after a failed setup).</summary>
-        void ShowDesktopSetup(string name)
+        void ShowDesktopSetup(string name, bool windows = false)
         {
             if (!SafeName.IsMatch(name ?? "") || name.Contains("/")) return;
             string srv = server;
@@ -283,20 +284,23 @@ namespace ServerPerf
             };
             var sp = new StackPanel { Margin = new Thickness(18) };
             win.Content = new ScrollViewer { Content = sp, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            var note = Text("Installs xrdp inside " + name + " and creates this user (or sets its password if it exists). The VM needs a working "
-                + "internet connection to download xrdp. For an Ubuntu desktop VM; on other systems the install may differ.", 13, Theme.Dim);
+            var isWin = new CheckBox { Content = "This VM runs Windows", IsChecked = windows, Foreground = Theme.Text, Margin = new Thickness(0, 0, 0, 10) };
+            sp.Children.Add(isWin);
+            var note = Text("", 13, Theme.Dim);
             note.TextWrapping = TextWrapping.Wrap;
             note.Margin = new Thickness(0, 0, 0, 10);
             sp.Children.Add(note);
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var duser = new TextBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Text = (Environment.UserName ?? "").ToLowerInvariant() };
-            if (!DeskUserRe.IsMatch(duser.Text) || duser.Text == "ubuntu" || duser.Text == "root") duser.Text = "desk";
+            string linuxUser = (Environment.UserName ?? "").ToLowerInvariant();
+            if (!DeskUserRe.IsMatch(linuxUser) || linuxUser == "ubuntu" || linuxUser == "root") linuxUser = "desk";
+            var duser = new TextBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left, Text = windows ? (Environment.UserName ?? "") : linuxUser };
             Func<PasswordBox> pwBox = () => new PasswordBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Background = Theme.ChartBack,
                 Foreground = Theme.Text, BorderBrush = Theme.CardEdge, Padding = new Thickness(6, 4, 6, 4), CaretBrush = Theme.Text };
             var dpw = pwBox();
             var dpw2 = pwBox();
+            var pwRows = new List<UIElement>();
             int r = 0;
             foreach (var pair in new[] { Tuple.Create("User", (FrameworkElement)duser), Tuple.Create("Password", (FrameworkElement)dpw), Tuple.Create("Again", (FrameworkElement)dpw2) })
             {
@@ -309,8 +313,23 @@ namespace ServerPerf
                 pair.Item2.Margin = new Thickness(0, 4, 0, 4);
                 grid.Children.Add(t);
                 grid.Children.Add(pair.Item2);
+                if (r > 0) { pwRows.Add(t); pwRows.Add(pair.Item2); }
                 r++;
             }
+            Action showMode = () =>
+            {
+                bool w = isWin.IsChecked == true;
+                note.Text = w
+                    ? "Windows has its own Remote Desktop, so nothing is installed. If the incus agent runs inside " + name + ", this turns Remote Desktop "
+                      + "on for you; otherwise it tells you where to switch it on in Windows (Pro, Enterprise or Education). Type the Windows user "
+                      + "you sign in with, or your Microsoft account e-mail. Your Windows password is asked when you open the desktop."
+                    : "Installs xrdp inside " + name + " and creates this user (or sets its password if it exists). The VM needs a working "
+                      + "internet connection to download xrdp. For an Ubuntu desktop VM; on other systems the install may differ.";
+                foreach (var x in pwRows) x.Visibility = w ? Visibility.Collapsed : Visibility.Visible;
+            };
+            isWin.Checked += (s, e) => { if (duser.Text == linuxUser) duser.Text = Environment.UserName ?? ""; showMode(); };
+            isWin.Unchecked += (s, e) => { if (!DeskUserRe.IsMatch(duser.Text)) duser.Text = linuxUser; showMode(); };
+            showMode();
             sp.Children.Add(grid);
             var go = SmallButton("Set up desktop");
             go.Tag = "on";
@@ -347,10 +366,19 @@ namespace ServerPerf
             {
                 string u = duser.Text.Trim();
                 Action<string> bad = why => { status.Text = why; status.Foreground = Theme.B(Theme.Red); };
-                if (!DeskUserRe.IsMatch(u) || u == "root" || u == "ubuntu") { bad("Pick a lower-case desktop user name (not root or ubuntu)."); return; }
-                if (dpw.Password.Length < 6) { bad("The password needs at least 6 characters."); return; }
-                if (dpw.Password != dpw2.Password) { bad("The two passwords don't match."); return; }
-                var spec = new Dictionary<string, object> { { "user", u }, { "password", dpw.Password } };
+                Dictionary<string, object> spec;
+                if (isWin.IsChecked == true)
+                {
+                    if (!WinUserRe.IsMatch(u)) { bad("Type the Windows user name you sign in with (or your Microsoft account e-mail)."); return; }
+                    spec = new Dictionary<string, object> { { "user", u }, { "windows", true } };
+                }
+                else
+                {
+                    if (!DeskUserRe.IsMatch(u) || u == "root" || u == "ubuntu") { bad("Pick a lower-case desktop user name (not root or ubuntu)."); return; }
+                    if (dpw.Password.Length < 6) { bad("The password needs at least 6 characters."); return; }
+                    if (dpw.Password != dpw2.Password) { bad("The two passwords don't match."); return; }
+                    spec = new Dictionary<string, object> { { "user", u }, { "password", dpw.Password } };
+                }
                 running = true;
                 go.IsEnabled = false;
                 status.Foreground = Theme.Text;
