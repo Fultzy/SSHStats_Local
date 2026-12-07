@@ -2417,12 +2417,24 @@ def summarize_health(h, put):
         HEALTH_TEXT["health_age"] = "Disk health check last ran %d min ago (is serverperf-health.timer running?)" % (h["age_seconds"] // 60)
 
 
+BACKUP_UNIT_RE = re.compile(r"backup|restic|borg|rsnapshot|duplicati|duplicity|rclone|kopia|bacula|urbackup|timeshift|vzdump|zfs-auto-snapshot|sanoid|syncoid", re.I)
+
+
+def is_backup_unit(u):
+    """A failed systemd unit that looks like a backup job (by its name or description)."""
+    return bool(BACKUP_UNIT_RE.search(u.get("unit", "")) or BACKUP_UNIT_RE.search(u.get("description", "")))
+
+
 def summarize_system(sy, put):
     if "failed_units" in sy:
         units = sy["failed_units"]
         put("failed_units", len(units))
         HEALTH_TEXT["failed_units"] = "%d failed service%s: %s" % (
             len(units), "" if len(units) == 1 else "s", ", ".join(u["unit"] for u in units[:4]) + (" ..." if len(units) > 4 else ""))
+        bk = [u for u in units if is_backup_unit(u)]
+        put("backup_failed", len(bk))
+        HEALTH_TEXT["backup_failed"] = "Backup failed: %s" % ", ".join(
+            (u.get("description") or u["unit"]) + ("" if not u.get("description") else " (%s)" % u["unit"]) for u in bk[:3])
     if sy.get("updates") is not None:
         put("updates", sy["updates"])
         put("security_updates", sy.get("security_updates") or 0)
@@ -2484,15 +2496,20 @@ def prune(db, now):
 def record(interval, path, alerts_path=None):
     """Sample forever into the history database, logging alerts as they start and clear."""
     db = open_db(path, create=True)
+    last = db.execute("SELECT MAX(t) FROM samples").fetchone()[0]
+    still_open = dict(db.execute("SELECT key, level FROM alerts WHERE ended IS NULL").fetchall())
     # Alerts left open by a previous run (stopped, rebooted) end now.
     db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
     db.commit()
     engine = AlertEngine(alerts_path or DEFAULT_ALERTS_FILE)
+    discord = DiscordNotifier(quiet=still_open)
+    discord.started(last)
     s = Sampler(InstanceWatcher(max(5.0, interval)).start(), SystemWatcher().start())
     time.sleep(min(interval, 1.0))
     try:
-        record_loop(db, engine, s, interval)
+        record_loop(db, engine, s, interval, discord)
     finally:
+        discord.stopping()
         # Stopped (service stop, shutdown): alerts can't be watched any more.
         try:
             db.execute("UPDATE alerts SET ended = ? WHERE ended IS NULL", (int(time.time()),))
@@ -2501,7 +2518,7 @@ def record(interval, path, alerts_path=None):
             pass
 
 
-def record_loop(db, engine, s, interval):
+def record_loop(db, engine, s, interval, discord=None):
     last_prune = 0
     while True:
         start = time.time()
@@ -2514,6 +2531,8 @@ def record_loop(db, engine, s, interval):
             _, events = engine.update(summ, start)
             if events:
                 log_alert_events(db, events)
+                if discord:
+                    discord.alert_events(events)
             roll_up(db, start)
             if start - last_prune > 3600:
                 prune(db, start)
@@ -2609,6 +2628,7 @@ DEFAULT_RULES = [
     {"metric": "drive_temp:*", "warn": 50, "crit": 60, "for": 300},
     {"metric": "health_age", "warn": 1800, "for": 0, "hysteresis": 0},
     # Services and updates
+    {"metric": "backup_failed", "warn": 1, "for": 0, "hysteresis": 0},
     {"metric": "failed_units", "warn": 1, "for": 60, "hysteresis": 0},
     {"metric": "security_updates", "warn": 1, "for": 86400, "hysteresis": 0},
     {"metric": "reboot_required", "warn": 1, "for": 86400, "hysteresis": 0},
@@ -2842,6 +2862,251 @@ def log_alert_events(db, events):
     db.commit()
 
 
+# ---------------------------------------------------------------- Discord
+# Alerts can also go to a Discord channel through a webhook, so they reach a
+# phone even when the Windows PC is off. The recorder service sends them; the
+# webhook address is kept only in ~/serverperf/discord.json (mode 600).
+
+DISCORD_FILE = os.path.expanduser("~/serverperf/discord.json")
+DISCORD_RE = re.compile(r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_.-]+$")
+DISCORD_CATEGORIES = [
+    ("disk", "Disk full"),
+    ("temps", "High temperatures (CPU, GPU, drives, sensors)"),
+    ("backup", "Failed backup"),
+    ("raid", "RAID or drive problem"),
+    ("offline", "Server offline, shutting down or restarted"),
+    ("other", "Everything else (CPU, memory, failed services, updates, iDRAC sensors)"),
+]
+DISCORD_DEFAULTS = {"webhook": "", "categories": {"disk": True, "temps": True, "backup": True, "raid": True,
+                                                  "offline": True, "other": False},
+                    "cleared": True, "mention_crit": False}
+DISCORD_UA = "ServerPerf (https://github.com/Fultzy/SSHStats_Local, 1.0)"
+
+
+def discord_category(key):
+    if key.startswith("disk:"):
+        return "disk"
+    if key == "cpu_temp" or key.startswith("temp:") or key.startswith("drive_temp:") or \
+            (key.startswith("gpu") and key.endswith("_temp")):
+        return "temps"
+    if key == "backup_failed":
+        return "backup"
+    if key.split(":")[0] in ("raid", "drive", "drive_err", "raid_ctrl", "raid_battery", "health_age"):
+        return "raid"
+    return "other"
+
+
+def load_discord(path=DISCORD_FILE):
+    cfg = json.loads(json.dumps(DISCORD_DEFAULTS))
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return cfg
+    if isinstance(data, dict):
+        if isinstance(data.get("webhook"), str):
+            cfg["webhook"] = data["webhook"].strip()
+        if isinstance(data.get("categories"), dict):
+            for k, v in data["categories"].items():
+                if k in cfg["categories"] and isinstance(v, bool):
+                    cfg["categories"][k] = v
+        for k in ("cleared", "mention_crit"):
+            if isinstance(data.get(k), bool):
+                cfg[k] = data[k]
+    return cfg
+
+
+def discord_config(path=DISCORD_FILE):
+    cfg = load_discord(path)
+    cfg["labels"] = [{"id": k, "label": v} for k, v in DISCORD_CATEGORIES]
+    cfg["host"] = socket.gethostname()
+    return cfg
+
+
+def set_discord_config(b64, path=DISCORD_FILE):
+    import base64
+    data = json.loads(base64.b64decode(b64).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("settings must be an object")
+    hook = (data.get("webhook") or "").strip()
+    if hook and not DISCORD_RE.match(hook):
+        raise ValueError("that doesn't look like a Discord webhook address (https://discord.com/api/webhooks/...)")
+    cfg = load_discord(os.devnull)
+    cfg["webhook"] = hook
+    for k, v in (data.get("categories") or {}).items():
+        if k in cfg["categories"] and isinstance(v, bool):
+            cfg["categories"][k] = v
+    for k in ("cleared", "mention_crit"):
+        if isinstance(data.get(k), bool):
+            cfg[k] = data[k]
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return discord_config(path)
+
+
+def discord_post(url, content, mention=False, timeout=10):
+    """Post one message. Returns (ok, message)."""
+    import urllib.request
+    import urllib.error
+    if not DISCORD_RE.match(url or ""):
+        return False, "no Discord webhook set"
+    if len(content) > 1990:
+        content = content[:1980] + " ..."
+    body = json.dumps({"content": content, "username": "ServerPerf",
+                       "allowed_mentions": {"parse": ["everyone"] if mention else []}}).encode("utf-8")
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": DISCORD_UA})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                resp.read()
+            return True, "sent"
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")[:300]
+            if e.code == 429 and attempt < 2:
+                try:
+                    wait = float(json.loads(text).get("retry_after", 2))
+                except (ValueError, AttributeError):
+                    wait = 2.0
+                time.sleep(min(30.0, max(0.5, wait)))
+                continue
+            if e.code in (401, 404):
+                return False, "Discord says the webhook doesn't exist (deleted, or the address was copied wrong)"
+            return False, "Discord answered %d: %s" % (e.code, text)
+        except (urllib.error.URLError, OSError) as e:
+            return False, "could not reach Discord: %s" % getattr(e, "reason", e)
+    return False, "Discord kept asking to slow down"
+
+
+def ago(seconds):
+    m = int(seconds // 60)
+    if m < 60:
+        return "%d min" % max(1, m)
+    h, m = divmod(m, 60)
+    if h < 48:
+        return "%dh %02dm" % (h, m)
+    return "%d days" % (h // 24)
+
+
+def discord_test(path=DISCORD_FILE):
+    cfg = load_discord(path)
+    if not cfg["webhook"]:
+        return {"ok": False, "message": "No webhook saved yet"}
+    on = [label for k, label in DISCORD_CATEGORIES if cfg["categories"].get(k)]
+    ok, msg = discord_post(cfg["webhook"], "\U0001F9EA **%s**: test from ServerPerf. Discord alerts work.\nYou'll get: %s." % (
+        socket.gethostname(), "; ".join(on) if on else "nothing (every alert type is off)"))
+    return {"ok": ok, "message": "Test message sent" if ok else msg}
+
+
+class DiscordNotifier:
+    """Sends alert events from the recorder to Discord on a worker thread, so a
+    slow or unreachable Discord never holds up the readings."""
+
+    def __init__(self, path=DISCORD_FILE, quiet=None):
+        self.path = path
+        self.mtime = -1
+        self.cfg = load_discord(os.devnull)
+        self.host = socket.gethostname()
+        # Alerts that were open when the recorder last stopped: their first
+        # "started" again is not news, so it isn't sent a second time.
+        self.quiet = dict(quiet or {})
+        self.quiet_until = time.time() + 3600
+        self.q = []
+        self.cv = threading.Condition()
+        threading.Thread(target=self.worker, daemon=True).start()
+
+    def reload(self):
+        try:
+            m = os.path.getmtime(self.path)
+        except OSError:
+            m = None
+        if m != self.mtime:
+            self.mtime = m
+            self.cfg = load_discord(self.path)
+
+    def wants(self, cat):
+        self.reload()
+        return bool(self.cfg["webhook"]) and self.cfg["categories"].get(cat, False)
+
+    def send(self, content, mention=False):
+        with self.cv:
+            if len(self.q) < 50:
+                self.q.append((content, mention))
+            self.cv.notify()
+
+    def worker(self):
+        while True:
+            with self.cv:
+                while not self.q:
+                    self.cv.wait()
+                content, mention = self.q.pop(0)
+            ok, msg = discord_post(self.cfg["webhook"], content, mention)
+            if not ok:
+                sys.stderr.write("serverstat: Discord: %s\n" % msg)
+            time.sleep(1.0)   # stay well under Discord's rate limit
+
+    def alert_events(self, events):
+        lines, mention = [], False
+        quiet = self.quiet if time.time() < self.quiet_until else {}
+        for e in events:
+            cat = discord_category(e["key"])
+            if not self.wants(cat):
+                continue
+            if e["event"] == "started" and quiet.get(e["key"]) == e["level"]:
+                quiet.pop(e["key"], None)
+                continue
+            quiet.pop(e["key"], None)
+            msg = e.get("message") or e["key"]
+            if e["event"] == "cleared":
+                if self.cfg.get("cleared"):
+                    lines.append("✅ Back to normal: %s" % msg)
+            elif e["level"] == "crit":
+                lines.append("\U0001F534 **CRITICAL**: %s" % msg)
+                mention = mention or self.cfg.get("mention_crit", False)
+            else:
+                lines.append("\U0001F7E1 Warning: %s" % msg if e["event"] == "started" else "\U0001F7E1 Down to a warning: %s" % msg)
+        if lines:
+            self.send("%s**%s**\n%s" % ("@everyone " if mention else "", self.host, "\n".join(lines)), mention)
+
+    def started(self, last_sample):
+        """At recorder start: say so if the server has just booted after being away."""
+        if not self.wants("offline"):
+            return
+        up = uptime_seconds() or 0
+        if up > 900:
+            return   # only the recorder restarted (an update), not the server
+        boot = int(time.time() - up)
+        text = "\U0001F7E2 **%s** is back up (started <t:%d:t>)." % (self.host, boot)
+        if last_sample:
+            text += " Its last reading before that was <t:%d:t>, %s earlier." % (last_sample, ago(boot - last_sample))
+        self.send(text)
+
+    def stopping(self):
+        """At recorder stop: tell Discord if the whole server is going down.
+        Sent straight away, since the network goes soon after."""
+        try:
+            state = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return
+        if state != "stopping" or not self.wants("offline"):
+            return
+        reboot = False
+        try:
+            jobs = subprocess.run(["systemctl", "list-jobs", "--no-legend"], capture_output=True, text=True, timeout=5).stdout
+            reboot = "reboot.target" in jobs
+        except (OSError, subprocess.SubprocessError):
+            pass
+        discord_post(self.cfg["webhook"], "\U0001F53B **%s** is %s (<t:%d:t>)." % (
+            self.host, "restarting" if reboot else "shutting down", int(time.time())), timeout=5)
+
+
 def human(n):
     if n is None:
         return "?"
@@ -2927,6 +3192,9 @@ def main():
     ap.add_argument("--alert-rules", action="store_true", help="print the alert rules in use, as JSON you can save to the alerts file")
     ap.add_argument("--alert-config", action="store_true", help="print the alert rules, defaults and overrides as one JSON line (for the desktop app)")
     ap.add_argument("--set-alert-config", metavar="B64", help="save alert overrides (base64 JSON) from the desktop app's settings page")
+    ap.add_argument("--discord-config", action="store_true", help="print the Discord alert settings as one JSON line (for the desktop app)")
+    ap.add_argument("--set-discord-config", metavar="B64", help="save Discord alert settings (base64 JSON) from the desktop app")
+    ap.add_argument("--discord-test", action="store_true", help="send a test message to the Discord webhook now")
     ap.add_argument("--health", action="store_true", help="check RAID and drive health now and print it (run as root)")
     ap.add_argument("--health-write", metavar="FILE", nargs="?", const=HEALTH_FILE,
                     help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
@@ -2970,6 +3238,16 @@ def main():
         except (ValueError, OSError) as e:
             out = {"error": "could not save alert settings: %s" % e}
         print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.discord_config or args.set_discord_config:
+        try:
+            out = set_discord_config(args.set_discord_config) if args.set_discord_config else discord_config()
+        except (ValueError, OSError) as e:
+            out = {"error": "could not save Discord settings: %s" % e}
+        print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.discord_test:
+        print(json.dumps(discord_test(), separators=(",", ":")))
         return
     if args.incus_options:
         print(json.dumps(incus_options(), separators=(",", ":")))

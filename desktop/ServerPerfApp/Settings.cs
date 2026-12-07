@@ -106,6 +106,7 @@ namespace ServerPerf
             Tuple.Create("drive:*", "Drive problems", ""),
             Tuple.Create("raid_battery:*", "RAID battery problems", ""),
             Tuple.Create("health_age", "Disk check stopped", ""),
+            Tuple.Create("backup_failed", "Failed backups", ""),
             Tuple.Create("failed_units", "Failed services (after a minute)", ""),
             Tuple.Create("security_updates", "Security updates waiting (after a day)", ""),
             Tuple.Create("reboot_required", "Restart needed (after a day)", ""),
@@ -203,6 +204,7 @@ namespace ServerPerf
             body.Children.Add(buttons);
             FlowPanel.SetWide(alerts, true);
             settingsCards.Children.Add(alerts);
+            settingsCards.Children.Add(BuildDiscordCard());
 
             // Hidden disks and sensors
             var disks = TitledCard("Disks shown", null, Theme.Green, out body, "Untick a filesystem to hide it in this app. Saved on this PC.");
@@ -252,6 +254,7 @@ namespace ServerPerf
         {
             RenderVisibilityChecks();
             if (!alertsLoaded) LoadAlerts();
+            if (!discordLoaded) LoadDiscord();
         }
 
         void RenderVisibilityChecks()
