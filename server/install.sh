@@ -8,7 +8,8 @@
 # From Windows PowerShell, in one line:
 #   ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
 #
-# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --no-controls   --uninstall
+# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --no-controls
+#                                --no-web   --web-port N   --web-password (set a new one)   --uninstall
 set -euo pipefail
 
 BRANCH=main
@@ -16,6 +17,9 @@ RECORDER=1
 HEALTH=1
 IPMI=1
 CONTROLS=1
+WEB=1
+WEB_PORT=
+WEB_NEWPW=0
 UNINSTALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -24,6 +28,9 @@ while [ $# -gt 0 ]; do
         --no-health) HEALTH=0; shift ;;
         --no-ipmi) IPMI=0; shift ;;
         --no-controls) CONTROLS=0; shift ;;
+        --no-web) WEB=0; shift ;;
+        --web-port) WEB_PORT="$2"; shift 2 ;;
+        --web-password) WEB_NEWPW=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -37,6 +44,8 @@ HLIB=/usr/local/lib/serverperf
 IUNIT=/etc/systemd/system/serverperf-ipmi.service
 URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverstat.py"
 ADMIN_URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverperf-admin"
+RAW="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server"
+WUNIT=/etc/systemd/system/serverperf-web.service
 SUDOERS=/etc/sudoers.d/serverperf
 
 fetch() {
@@ -44,8 +53,8 @@ fetch() {
 }
 
 if [ "$UNINSTALL" = 1 ]; then
-    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service 2>/dev/null || true
-    sudo rm -f "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf "$SUDOERS"
+    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service serverperf-web.service 2>/dev/null || true
+    sudo rm -f "$WUNIT" "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf "$SUDOERS"
     sudo rm -rf "$HLIB" /var/lib/serverperf
     sudo systemctl daemon-reload
     echo "Services, admin helper and sudo rule removed. Recorder removed. History is still in $DIR/history.db (delete it if you like)."
@@ -207,5 +216,81 @@ if [ "$CONTROLS" = 1 ]; then
     rm -f "$TMP"
 else
     sudo rm -f "$SUDOERS" "$HLIB/serverperf-admin" 2>/dev/null || true
+fi
+if [ "$WEB" = 1 ]; then
+    # The web dashboard: the same readings in any browser on your home
+    # network (Linux, Mac, phone). Read-only, password protected, and it
+    # only listens on this server's home-network address.
+    echo "Setting up the web dashboard (needs sudo)"
+    mkdir -p "$DIR/web"
+    fetch "$RAW/serverperf-web.py" "$DIR/serverperf-web.py.new" && mv "$DIR/serverperf-web.py.new" "$DIR/serverperf-web.py"
+    fetch "$RAW/web/index.html" "$DIR/web/index.html.new" && mv "$DIR/web/index.html.new" "$DIR/web/index.html"
+    if [ -n "$WEB_PORT" ]; then python3 "$DIR/serverperf-web.py" --save --port "$WEB_PORT" >/dev/null; fi
+    WEB_PW=""
+    if [ "$WEB_NEWPW" = 1 ] || ! python3 "$DIR/serverperf-web.py" --has-password; then
+        if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+            while true; do
+                printf 'Choose a password for the web dashboard (6+ characters): ' > /dev/tty
+                read -rs P1 < /dev/tty; echo > /dev/tty
+                printf 'Same again: ' > /dev/tty
+                read -rs P2 < /dev/tty; echo > /dev/tty
+                if [ "$P1" != "$P2" ]; then echo "They didn't match, try again." > /dev/tty
+                elif [ "${#P1}" -lt 6 ]; then echo "Too short, try again." > /dev/tty
+                else break; fi
+            done
+            printf '%s\n' "$P1" | python3 "$DIR/serverperf-web.py" --set-password
+            unset P1 P2
+        else
+            WEB_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')"
+            printf '%s\n' "$WEB_PW" | python3 "$DIR/serverperf-web.py" --set-password
+        fi
+    fi
+    PY="$(command -v python3)"
+    sudo tee "$WUNIT" >/dev/null <<UNITEOF
+[Unit]
+Description=ServerPerf web dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$USER
+ExecStart=$PY $DIR/serverperf-web.py --serve
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    sudo systemctl daemon-reload
+    sudo systemctl enable serverperf-web.service >/dev/null 2>&1
+    sudo systemctl restart serverperf-web.service
+    WPORT="$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/serverperf/web.json"))).get("port", 8765))' 2>/dev/null || echo 8765)"
+    if command -v ufw >/dev/null && sudo ufw status 2>/dev/null | grep -q "Status: active"; then
+        for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+            sudo ufw allow from "$net" to any port "$WPORT" proto tcp comment "ServerPerf web dashboard (LAN)" >/dev/null || true
+        done
+        echo "Firewall (ufw): opened port $WPORT to home-network addresses only."
+    fi
+    sleep 2
+    if systemctl is-active --quiet serverperf-web.service; then
+        echo
+        echo "Web dashboard running. Open this in any browser on your home network:"
+        echo "    $(python3 "$DIR/serverperf-web.py" --url)"
+        if [ -n "$WEB_PW" ]; then
+            echo "Password (made up for you, since there was no keyboard to ask): $WEB_PW"
+            echo "Change it with: python3 $DIR/serverperf-web.py --set-password"
+        fi
+        echo
+    else
+        echo "Web dashboard did not start. Check: journalctl -u serverperf-web -n 30" >&2
+    fi
+else
+    if [ -f "$WUNIT" ]; then
+        sudo systemctl disable --now serverperf-web.service 2>/dev/null || true
+        sudo rm -f "$WUNIT"
+        sudo systemctl daemon-reload
+        echo "Web dashboard turned off."
+    fi
 fi
 echo "Done."

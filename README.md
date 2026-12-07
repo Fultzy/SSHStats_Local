@@ -13,6 +13,7 @@ memory and swap, NVIDIA GPUs (through `nvidia-smi`) and AMD GPUs (through the
 
 - `server/serverstat.py` runs on Ubuntu. Python 3 standard library only.
 - `server/install.sh` installs or updates it on the server and sets up the history recorder service.
+- `server/serverperf-web.py` and `server/web/index.html` are the web dashboard (any browser on your home network).
 - `windows/serverperf.ps1` is the live console viewer.
 - `windows/serverperf.cmd` launches it without changing the PowerShell execution policy.
 - `windows/install.ps1` installs or updates the viewer and the desktop app, and adds the `serverperf` command.
@@ -398,6 +399,34 @@ the BMC's own thresholds: anything the iDRAC marks non-critical is a warning,
 critical or non-recoverable is critical. Read it by hand with
 `sudo python3 /usr/local/lib/serverperf/serverstat.py --ipmi`. Skip it with
 `--no-ipmi`.
+
+## Web dashboard (any browser)
+
+The server also serves a read-only dashboard you can open in any browser on your
+home network: Linux, Mac, a phone or Windows. It shows the live readings (CPU,
+GPU, memory, temperatures, disks, network, fans and power, RAID health, services
+and updates), the history charts, VMs and containers, and backups. It doesn't
+change anything on the server.
+
+`install.sh` sets it up as the `serverperf-web` service and asks you to choose a
+password the first time. At the end it prints the address, for example
+`http://10.0.0.154:8765/`.
+
+- **Home network only.** It listens only on the server's home-network address and
+  refuses browsers that aren't on a private (LAN) address. If `ufw` is on,
+  `install.sh` opens the port to home-network addresses only. Don't forward the
+  port on your router; to use it away from home, use a VPN (WireGuard, Tailscale).
+- **Login.** One password, stored hashed (PBKDF2) in `~/serverperf/web.json`.
+  A login lasts 30 days on that browser. Five wrong passwords lock that address
+  out for a minute, doubling each time. The page is plain HTTP, which is fine on
+  your own LAN but means the password crosses the network unencrypted.
+- **Change the password** (signs every browser out):
+  `python3 ~/serverperf/serverperf-web.py --set-password` (no restart needed).
+- **Other port:** run install.sh with `--web-port 9000`, or
+  `python3 ~/serverperf/serverperf-web.py --save --port 9000` then
+  `sudo systemctl restart serverperf-web`.
+- **Turn it off:** run install.sh with `--no-web`.
+- It only takes readings while a browser has it open, so it costs nothing when idle.
 
 ## Desktop app
 
