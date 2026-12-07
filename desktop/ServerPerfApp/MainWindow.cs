@@ -31,6 +31,7 @@ namespace ServerPerf
         readonly Ellipse statusDot = new Ellipse { Width = 9, Height = 9, Margin = new Thickness(0, 1, 8, 0), Fill = Theme.Dim };
         readonly TextBlock statusText = Text("", 13, Theme.Dim);
         readonly WrapPanel alertPanel = new WrapPanel { Margin = new Thickness(14, 0, 14, 4) };
+        readonly TabStrip tabStrip = new TabStrip { VerticalAlignment = VerticalAlignment.Center };
         Button navLive, navHistory, navInst, navBackups, navFiles, navSettings, navNet;
 
         // pages
@@ -53,7 +54,7 @@ namespace ServerPerf
             Title = "ServerPerf";
             try { Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/app.ico")); } catch { }
             Width = 1240; Height = 860;
-            MinWidth = 460; MinHeight = 420;
+            MinWidth = 560; MinHeight = 420;
             Background = Theme.Back;
             Foreground = Theme.Text;
             FontFamily = new FontFamily("Segoe UI");
@@ -208,7 +209,7 @@ namespace ServerPerf
             var root = new DockPanel();
 
             var header = new DockPanel { Margin = new Thickness(22, 14, 22, 8), Background = Brushes.Transparent };
-            var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var nav = tabStrip;
             PreviewMouseLeftButtonUp += (s, e) => CatchUpRender();
             navLive = new Button { Content = "Overview", Tag = "on", Margin = new Thickness(0, 0, 2, 0) };
             navHistory = new Button { Content = "History", Margin = new Thickness(0, 0, 2, 0) };
@@ -232,17 +233,18 @@ namespace ServerPerf
             navBackups.Click += (s, e) => ShowPage(4);
             navFiles.Click += (s, e) => ShowPage(5);
             navNet.Click += (s, e) => ShowPage(6);
-            nav.Children.Add(navLive);
-            nav.Children.Add(navHistory);
-            nav.Children.Add(navInst);
-            nav.Children.Add(navNet);
-            nav.Children.Add(navBackups);
-            nav.Children.Add(navFiles);
-            nav.Children.Add(navSettings);
+            nav.AddTab(navLive);
+            nav.AddTab(navHistory);
+            nav.AddTab(navInst);
+            nav.AddTab(navNet);
+            nav.AddTab(navBackups);
+            nav.AddTab(navFiles);
+            nav.AddTab(navSettings);
             MakeDraggable(header);
             var who = new StackPanel();
             who.Children.Add(hostText);
-            var status = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(1, 2, 0, 0) };
+            var status = new DockPanel { Margin = new Thickness(1, 2, 0, 0) };   // lets the status line trim in narrow windows
+            DockPanel.SetDock(statusDot, Dock.Left);
             status.Children.Add(statusDot);
             status.Children.Add(statusText);
             who.Children.Add(status);
@@ -311,6 +313,7 @@ namespace ServerPerf
             netPage.Visibility = page == 6 ? Visibility.Visible : Visibility.Collapsed;
             navNet.Tag = page == 6 ? "on" : null;
             if (page == 6) StartNetwork(); else StopNetwork();
+            tabStrip.InvalidateMeasure();
             if (page == 1 && !historyLoaded) LoadHistory(historySpan);
             if (page == 2)
             {
