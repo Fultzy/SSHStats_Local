@@ -148,7 +148,10 @@ namespace ServerPerf
             {
                 var sp = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
                 sp.Children.Add(Text(it.Item1.ToUpperInvariant(), 11, Theme.Dim, FontWeights.SemiBold));
-                sp.Children.Add(Text(it.Item2, 15, it.Item3 ?? Theme.Text, FontWeights.SemiBold));
+                var v = Text(it.Item2, 15, it.Item3 ?? Theme.Text, FontWeights.SemiBold);
+                v.TextTrimming = TextTrimming.None;
+                v.TextWrapping = TextWrapping.Wrap;   // narrow cards: wrap rather than cut the value off
+                sp.Children.Add(v);
                 g.Children.Add(sp);
             }
             return g;
@@ -802,14 +805,16 @@ namespace ServerPerf
 
         static Border Pill(Color c, string text, string note)
         {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal };
-            sp.Children.Add(new Ellipse { Width = 10, Height = 10, Fill = Theme.B(c), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
-            sp.Children.Add(Text(text, 14, Theme.Text, FontWeights.SemiBold));
+            // Wraps onto more lines in a narrow window instead of being cut off.
+            var sp = new DockPanel();
+            var dot = new Ellipse { Width = 10, Height = 10, Fill = Theme.B(c), Margin = new Thickness(0, 5, 10, 0), VerticalAlignment = VerticalAlignment.Top };
+            DockPanel.SetDock(dot, Dock.Left);
+            sp.Children.Add(dot);
+            var tb = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            tb.Inlines.Add(new System.Windows.Documents.Run(text) { FontSize = 14, Foreground = Theme.Text, FontWeight = FontWeights.SemiBold });
             if (note != null)
-            {
-                var n = Text("   " + note, 12, Theme.Dim);
-                sp.Children.Add(n);
-            }
+                tb.Inlines.Add(new System.Windows.Documents.Run("   " + note) { FontSize = 12, Foreground = Theme.Dim });
+            sp.Children.Add(tb);
             return new Border
             {
                 Background = Theme.B(Color.FromArgb(0x33, c.R, c.G, c.B)), BorderBrush = Theme.B(Color.FromArgb(0x99, c.R, c.G, c.B)),
