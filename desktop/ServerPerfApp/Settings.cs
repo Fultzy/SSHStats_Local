@@ -275,6 +275,7 @@ namespace ServerPerf
             FlowPanel.SetWide(alerts, true);
             settingsCards.Children.Add(alerts);
             settingsCards.Children.Add(BuildDiscordCard());
+            settingsCards.Children.Add(BuildWeeklyCard());
 
             // Hidden disks and sensors
             var disks = TitledCard("Disks shown", null, Theme.Green, out body, "Untick a filesystem to hide it in this app. Saved on this PC.");
@@ -325,6 +326,7 @@ namespace ServerPerf
             RenderVisibilityChecks();
             if (!alertsLoaded) LoadAlerts();
             if (!discordLoaded) LoadDiscord();
+            if (!weeklyLoaded) LoadWeekly();
         }
 
         void RenderVisibilityChecks()
