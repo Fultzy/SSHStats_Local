@@ -62,6 +62,14 @@ namespace ServerPerf
 
         public Brush Background { get; set; }
 
+        /// <summary>Show the hover readout at a fraction (0..1) of the plot's width, for screenshots.</summary>
+        public void HoverAt(double fraction)
+        {
+            var r = Plot();
+            hoverX = r.Left + r.Width * Math.Max(0, Math.Min(1, fraction));
+            InvalidateVisual();
+        }
+
         bool IsUnderMouse()
         {
             var w = Window.GetWindow(this);

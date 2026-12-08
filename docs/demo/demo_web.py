@@ -104,9 +104,8 @@ def live():
         "disk_health": {"time": now - 140,
                         "controllers": [{"model": "PERC H330 Adapter", "ok": 0}],
                         "volumes": [{"id": "0", "name": "system", "raid": "RAID1", "size": "465 GB", "state": "Optimal", "ok": 0}],
-                        "drives": [{"slot": "0:0", "model": "ST500NM0011", "temp_c": 31, "state": "Online", "ok": 0},
-                                   {"slot": "0:1", "model": "ST500NM0011", "temp_c": 32, "state": "Online", "ok": 0},
-                                   {"slot": "0:2", "model": "WD40EFRX", "temp_c": 35, "state": "JBOD", "ok": 0}]},
+                        "drives": [{"slot": sl, "model": m, "size": sz, "media": med, "interface": "SATA",
+                                    "temp_c": 30 if med == "SSD" else 35, "state": "Online", "ok": 0} for sl, m, sz, med in DRIVES]},
         "alerts": [{"key": "disk:/mnt/backup", "level": "warn", "since": now - 3 * 3600 - 600,
                     "message": "Disk /mnt/backup 92% full (limit 90%)", "value": 91.5, "limit": 90}],
     }
@@ -115,67 +114,91 @@ def live():
 SPANS = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "1y": 365 * 86400}
 
 
+DRIVES = [  # a PERC with eight bays: four SSDs in front, four warmer hard disks behind
+    ("32:%d" % i, m, sz, med) for i, (m, sz, med) in enumerate(
+        [("MZ7LH960HAJR", "893.75 GB", "SSD")] * 4 + [("ST4000NM0035", "3.637 TB", "HDD")] * 4)]
+
+
 def history(span, points):
+    """Fake history shaped like the server's: each point is the average of SUB readings,
+    and temperatures and CPU also carry the lowest and highest reading ("bands")."""
     secs = SPANS.get(span, 86400)
     rnd = random.Random(7 + secs)
     now = int(time.time())
     points = max(60, min(600, points))
     step = secs // points
+    SUB = 8
     times = [now - secs + i * step for i in range(points)]
+    subs = [t + j * step / SUB for t in times for j in range(SUB)]
     day = 86400.0
-
-    def series(fn):
-        return [round(fn(t, i), 2) for i, t in enumerate(times)]
 
     def daily(t, lo, hi, peak_hour=20):
         h = ((t % day) / 3600.0 - peak_hour) / 24.0 * 2 * math.pi
         return lo + (hi - lo) * (0.5 + 0.5 * math.cos(h))
 
-    spikes = {rnd.randrange(points) for _ in range(6)}
-    s = {
-        "cpu": series(lambda t, i: daily(t, 8, 38) + rnd.uniform(-4, 6) + (35 if i in spikes else 0)),
-        "gpu0": series(lambda t, i: max(0, daily(t, -10, 70, 21) + rnd.uniform(-8, 8))),
-        "mem": series(lambda t, i: 38 + 6 * math.sin(i / 40.0) + rnd.uniform(-1, 1)),
-        "swap": series(lambda t, i: 7 + rnd.uniform(-0.3, 0.3)),
-        "gpu0_vram": series(lambda t, i: max(5, daily(t, 0, 60, 21) + rnd.uniform(-3, 3))),
-        "load": series(lambda t, i: daily(t, 0.6, 3.4) + rnd.uniform(-.3, .3)),
-        "cpu_temp": series(lambda t, i: daily(t, 44, 61) + rnd.uniform(-1.5, 1.5)),
-        "gpu0_temp": series(lambda t, i: daily(t, 41, 66, 21) + rnd.uniform(-1, 1)),
-        "net_rx": series(lambda t, i: max(0, daily(t, 0.2, 4.5, 21) * MB * rnd.uniform(.85, 1.15))),
-        "net_tx": series(lambda t, i: max(0, daily(t, 0.5, 9, 21) * MB * rnd.uniform(.85, 1.15))),
-        "io_read": series(lambda t, i: max(0, daily(t, 1, 22, 21) * MB * rnd.uniform(.8, 1.2))),
-        "io_write": series(lambda t, i: max(0, (2 + (40 if (t % day) // 3600 == 3 else 0)) * MB * rnd.uniform(.8, 1.2))),
-        "disk:/": series(lambda t, i: 24 + 0.5 * i / points),
-        "disk:/srv/media": series(lambda t, i: 66 + 2 * i / points),
-        "disk:/mnt/backup": series(lambda t, i: 88 + 3.5 * i / points),
-        "power": series(lambda t, i: daily(t, 120, 175) + rnd.uniform(-5, 5)),
-        "fan:Fan1": series(lambda t, i: daily(t, 2160, 2400) + rnd.uniform(-30, 30)),
-        "ipmi_temp:Inlet Temp": series(lambda t, i: daily(t, 20, 23, 15) + rnd.uniform(-.4, .4)),
-        "ipmi_temp:Exhaust Temp": series(lambda t, i: daily(t, 30, 37) + rnd.uniform(-.5, .5)),
-        "drive_temp:0:0": series(lambda t, i: daily(t, 29, 33) + rnd.uniform(-.3, .3)),
-        "drive_temp:0:1": series(lambda t, i: daily(t, 30, 34) + rnd.uniform(-.3, .3)),
-        "drive_temp:0:2": series(lambda t, i: daily(t, 33, 38) + rnd.uniform(-.3, .3)),
-        "inst_cpu:plex": series(lambda t, i: max(0, daily(t, -5, 30, 21) + rnd.uniform(-3, 3))),
-        "inst_cpu:home-assistant": series(lambda t, i: 4 + rnd.uniform(-1.5, 3)),
-        "inst_cpu:pihole": series(lambda t, i: 1 + rnd.uniform(-.5, .8)),
-        "inst_cpu:dev-desktop": series(lambda t, i: max(0, daily(t, -10, 25, 14) + rnd.uniform(-2, 2))),
-        "inst_mem:plex": series(lambda t, i: daily(t, 1.2, 2.4, 21) * GB),
-        "inst_mem:home-assistant": series(lambda t, i: 1.6 * GB + rnd.uniform(-1, 1) * 50 * MB),
-        "inst_mem:pihole": series(lambda t, i: 180 * MB + rnd.uniform(-1, 1) * 5 * MB),
-        "inst_mem:dev-desktop": series(lambda t, i: daily(t, 2.0, 3.9, 14) * GB),
+    # Short bursts of work: a few minutes each, more of them in the evening.
+    bursts = [now - secs + rnd.uniform(0, secs) for _ in range(int(40 * secs / 86400))]
+    bursts += [now - secs + rnd.uniform(0, secs) for _ in range(int(25 * secs / 86400))
+               if rnd.random() < 0.5]
+
+    def burst(t, width=240):
+        return max([math.exp(-((t - b) / width) ** 2) for b in bursts] or [0])
+
+    raw = {
+        "cpu": lambda t, i: daily(t, 8, 38) + rnd.uniform(-4, 6) + 55 * burst(t),
+        "gpu0": lambda t, i: max(0, daily(t, -10, 70, 21) + rnd.uniform(-8, 8)),
+        "mem": lambda t, i: 38 + 6 * math.sin(i / 40.0 / SUB) + rnd.uniform(-1, 1),
+        "swap": lambda t, i: 7 + rnd.uniform(-0.3, 0.3),
+        "gpu0_vram": lambda t, i: max(5, daily(t, 0, 60, 21) + rnd.uniform(-3, 3)),
+        "load": lambda t, i: daily(t, 0.6, 3.4) + rnd.uniform(-.3, .3),
+        "cpu_temp": lambda t, i: daily(t, 25, 29) + rnd.uniform(-1, 1) + 32 * burst(t, 180),
+        "temp:coretemp/Package id 0": lambda t, i: daily(t, 25, 29) + rnd.uniform(-1, 1) + 32 * burst(t, 180),
+        "temp:pch_skylake/temp1": lambda t, i: daily(t, 45, 47.5, 16) + rnd.uniform(-.4, .4),
+        "temp:jc42/temp1": lambda t, i: daily(t, 24.5, 27.5) + rnd.uniform(-.3, .3) + 2 * burst(t, 300),
+        "temp:jc42/temp1 #2": lambda t, i: daily(t, 24, 27) + rnd.uniform(-.3, .3) + 2 * burst(t, 300),
+        "temp:jc42/temp1 #3": lambda t, i: daily(t, 23, 26) + rnd.uniform(-.3, .3) + 2 * burst(t, 300),
+        "temp:jc42/temp1 #4": lambda t, i: daily(t, 22.5, 25.5) + rnd.uniform(-.3, .3) + 2 * burst(t, 300),
+        "gpu0_temp": lambda t, i: daily(t, 41, 66, 21) + rnd.uniform(-1, 1),
+        "net_rx": lambda t, i: max(0, daily(t, 0.2, 4.5, 21) * MB * rnd.uniform(.85, 1.15)),
+        "net_tx": lambda t, i: max(0, daily(t, 0.5, 9, 21) * MB * rnd.uniform(.85, 1.15)),
+        "io_read": lambda t, i: max(0, daily(t, 1, 22, 21) * MB * rnd.uniform(.8, 1.2)),
+        "io_write": lambda t, i: max(0, (2 + (40 if (t % day) // 3600 == 3 else 0)) * MB * rnd.uniform(.8, 1.2)),
+        "disk:/": lambda t, i: 24 + 0.5 * i / len(subs),
+        "disk:/srv/media": lambda t, i: 66 + 2 * i / len(subs),
+        "disk:/mnt/backup": lambda t, i: 88 + 3.5 * i / len(subs),
+        "power": lambda t, i: daily(t, 120, 175) + rnd.uniform(-5, 5),
+        "fan:Fan1": lambda t, i: daily(t, 2160, 2400) + rnd.uniform(-30, 30),
+        "ipmi_temp:Inlet Temp": lambda t, i: daily(t, 20, 23, 15) + rnd.uniform(-.4, .4),
+        "ipmi_temp:Exhaust Temp": lambda t, i: daily(t, 30, 37) + rnd.uniform(-.5, .5),
+        "inst_cpu:plex": lambda t, i: max(0, daily(t, -5, 30, 21) + rnd.uniform(-3, 3)),
+        "inst_cpu:home-assistant": lambda t, i: 4 + rnd.uniform(-1.5, 3),
+        "inst_cpu:pihole": lambda t, i: 1 + rnd.uniform(-.5, .8),
+        "inst_cpu:dev-desktop": lambda t, i: max(0, daily(t, -10, 25, 14) + rnd.uniform(-2, 2)),
+        "inst_mem:plex": lambda t, i: daily(t, 1.2, 2.4, 21) * GB,
+        "inst_mem:home-assistant": lambda t, i: 1.6 * GB + rnd.uniform(-1, 1) * 50 * MB,
+        "inst_mem:pihole": lambda t, i: 180 * MB + rnd.uniform(-1, 1) * 5 * MB,
+        "inst_mem:dev-desktop": lambda t, i: daily(t, 2.0, 3.9, 14) * GB,
     }
-    for k in ("cpu", "gpu0", "mem", "gpu0_vram"):
-        s[k] = [max(0, min(100, v)) for v in s[k]]
-    stats = {}
-    for k, v in s.items():
-        stats[k] = {"max": round(max(v), 2), "min": round(min(v), 2), "avg": round(sum(v) / len(v), 2)}
+    for n, (slot, model, size, med) in enumerate(DRIVES):
+        base = (28 + (n % 4) * 0.4) if med == "SSD" else (33 + (n % 4) * 0.5)
+        raw["drive_temp:" + slot] = (lambda b: lambda t, i: round(daily(t, b, b + 2, 18) + rnd.uniform(-.3, .3)))(base)
+    s, bands, stats = {}, {}, {}
+    for k, fn in raw.items():
+        vals = [fn(t, i) for i, t in enumerate(subs)]
+        if k in ("cpu", "gpu0", "mem", "gpu0_vram"):
+            vals = [max(0, min(100, v)) for v in vals]
+        chunks = [vals[i * SUB:(i + 1) * SUB] for i in range(points)]
+        s[k] = [round(sum(c) / SUB, 2) for c in chunks]
+        if k in ("cpu", "cpu_temp") or k.startswith(("temp:", "drive_temp:", "ipmi_temp:")) or k.endswith("_temp"):
+            bands[k] = {"lo": [round(min(c), 2) for c in chunks], "hi": [round(max(c), 2) for c in chunks]}
+        stats[k] = {"max": round(max(vals), 2), "min": round(min(vals), 2), "avg": round(sum(vals) / len(vals), 2)}
     alerts = []
     if secs >= 6 * 3600:
         alerts.append({"key": "disk:/mnt/backup", "level": "warn", "message": "Disk /mnt/backup 92% full (limit 90%)", "started": now - 3 * 3600 - 600, "ended": None})
     if secs >= 86400:
         alerts.append({"key": "cpu", "level": "warn", "message": "CPU 93% busy (limit 90%)", "started": now - 15 * 3600, "ended": now - 15 * 3600 + 420})
     return {"version": 1, "host": HOST, "from": times[0], "to": now, "step": step, "recording_since": now - 200 * 86400,
-            "times": times, "series": s, "alerts": alerts, "stats": stats}
+            "times": times, "series": s, "bands": bands, "alerts": alerts, "stats": stats}
 
 
 def backups():

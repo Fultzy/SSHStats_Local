@@ -3888,6 +3888,12 @@ def parse_span(s):
     return int(float(s))
 
 
+def band_key(k):
+    """History keys that also get a min-max band per point: CPU use and temperatures."""
+    return k == "cpu" or k == "cpu_temp" or k.startswith(("temp:", "drive_temp:", "ipmi_temp:")) or \
+        (k.startswith("gpu") and k.endswith("_temp"))
+
+
 def history(path, span, points=120, keys=None):
     """Return {"from","to","step","times","series","stats"} for the last span seconds."""
     db = open_db(path)
@@ -3904,6 +3910,7 @@ def history(path, span, points=120, keys=None):
     points = max(2, span // step)
     times = [frm + i * step for i in range(points)]
     sums, counts, stats = {}, {}, {}
+    lows, highs = {}, {}  # per-point min/max for band keys, so averaged lines keep their short peaks
     for t, data in db.execute("SELECT t, data FROM %s WHERE t >= ? ORDER BY t" % table, (frm,)):
         i = min(points - 1, (t - frm) // step)
         for k, v in json.loads(data).items():
@@ -3915,6 +3922,12 @@ def history(path, span, points=120, keys=None):
                 stats[k] = [hi, lo, 0.0, 0]  # max, min, sum, n
             sums[k][i] += avg
             counts[k][i] += 1
+            if band_key(k):
+                if k not in lows:
+                    lows[k], highs[k] = [None] * points, [None] * points
+                lw, hw = lows[k], highs[k]
+                lw[i] = lo if lw[i] is None else min(lw[i], lo)
+                hw[i] = hi if hw[i] is None else max(hw[i], hi)
             st = stats[k]
             st[0], st[1] = max(st[0], hi), min(st[1], lo)
             st[2] += avg
@@ -3937,6 +3950,8 @@ def history(path, span, points=120, keys=None):
         "recording_since": first,
         "times": times,
         "series": series,
+        # Only where a point covers several readings; otherwise the band is the line itself.
+        "bands": {k: {"lo": lows[k], "hi": highs[k]} for k in lows} if step > (RECORD_INTERVAL if use_raw else ROLLUP) else {},
         "alerts": alerts,
         "stats": {k: {"max": round(v[0], 2), "min": round(v[1], 2), "avg": round(v[2] / v[3], 2)} for k, v in stats.items()},
     }

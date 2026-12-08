@@ -23,6 +23,23 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build
         run: dotnet build desktop/ServerPerfApp/ServerPerfApp.csproj -c Release
+      # Pictures of the History temperature cards drawn from docs/demo/app (made-up data).
+      - name: History pictures
+        shell: pwsh
+        run: |
+          $exe = "desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          foreach ($f in Get-ChildItem docs/demo/app -Filter 'history-*.json') {
+            foreach ($hover in @('-1', '0.62')) {
+              $name = "shots/$($f.BaseName)$(if ($hover -ne '-1') { '-hover' }).png"
+              $p = Start-Process $exe -ArgumentList '--render-history', $f.FullName, 'docs/demo/app/sample.json', $name, '620', $hover -Wait -PassThru -NoNewWindow
+              "$name exit $($p.ExitCode)"
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-pictures
+          path: shots/*.png
       - uses: actions/upload-artifact@v4
         with:
           name: ServerPerfApp
