@@ -221,7 +221,8 @@ know about (a power supply left unplugged on purpose, say). A muted alert stays
 quiet in the app, the tray and Discord while it stays at that level. It alerts
 again if it gets worse (warning to critical), and the mute is dropped by itself
 once the problem clears, so the same problem coming back later alerts as usual.
-Muted alerts are listed under the others with an **Unmute** button. Mutes are
+Muted alerts leave the banner at the top and are listed in Settings > **Muted
+alerts**, each with an **Unmute** button. Mutes are
 kept on the server in `~/serverperf/alert-acks.json`; from a shell:
 `python3 ~/serverperf/serverstat.py --mute-alert "psu:PSU 1" warn` (or `off`).
 
