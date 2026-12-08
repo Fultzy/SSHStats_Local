@@ -46,6 +46,7 @@ More: [Overview](docs/screenshots/app-overview.png) · [Files](docs/screenshots/
 - `server/serverstat.py` runs on Ubuntu. Python 3 standard library only.
 - `server/install.sh` installs or updates it on the server and sets up the history recorder service.
 - `server/serverperf-web.py` and `server/web/index.html` are the web dashboard (any browser on your home network).
+- `server/serverperf-discord.py` is the Discord command bot (`/status`, `/restart win11`).
 - `windows/serverperf.ps1` is the live console viewer.
 - `windows/serverperf.cmd` launches it without changing the PowerShell execution policy.
 - `windows/install.ps1` installs or updates the viewer and the desktop app, and adds the `serverperf` command.
@@ -244,6 +245,42 @@ server that dies with the PC off only shows up once it boots again.
 
 If messages arrive in Discord but your phone stays quiet, set that channel's
 notifications to **All Messages** (long-press the channel > Notifications).
+
+### Discord commands
+
+You can also ask the server things from Discord, and start or restart VMs and
+containers, from your phone or anywhere else:
+
+| Command | What it does |
+| --- | --- |
+| `/status` | CPU, memory, temperatures, disks, RAID, alerts, updates |
+| `/instances` | VMs and containers and whether they're running |
+| `/start NAME` | Start a VM or container |
+| `/stop NAME` | Stop one (asks you to press a button first) |
+| `/restart NAME` | Restart one (asks you to press a button first) |
+| `/help` | The list above |
+
+Typed versions work too (`!status`, `!restart win11`), and so does
+`@ServerPerf status`. Only the Discord account that made the bot can use it;
+anyone else gets "only the server's owner can use this bot".
+
+This needs your own Discord bot (a webhook can only post, not listen). One-time setup:
+
+1. Open <https://discord.com/developers/applications>, click **New Application**,
+   name it `ServerPerf`, and accept.
+2. On the **Bot** page: click **Reset Token**, then **Copy**. Further down, turn
+   on **Message Content Intent** (for typed `!commands`) and **Save Changes**.
+3. On the server, save the token (it asks for it; paste with right-click):
+   `ssh -t you@server "python3 ~/serverperf/serverperf-discord.py --setup"`
+4. It prints a link. Open it, pick your Discord server, and click **Authorize**.
+5. Type `/status` in any channel the bot can see, or in a DM to the bot.
+
+The bot runs as the `serverperf-discord` service (install.sh sets it up) and
+connects out to Discord, so no ports are opened. The token lives in
+`~/serverperf/discord-bot.json` (only your user can read it). Other commands:
+`--show` (settings and whether it's connected), `--allow USER_ID` (let another
+Discord account use it too), `--off` (forget the token), and `--preview status`
+(print an answer without Discord). Logs: `journalctl -u serverperf-discord -n 30`.
 
 ## VMs and containers
 
