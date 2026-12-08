@@ -194,6 +194,24 @@ namespace ServerPerf
             }
         }
 
+        /// <summary>One line on an instance card about its snapshots: the automatic schedule and the newest one.</summary>
+        UIElement SnapLine(object i)
+        {
+            string src = Json.Str(i, "source");
+            if (src != "incus" && src != "lxd") return null;
+            string words = ScheduleWords(i);
+            var last = SnapsOf(i).FirstOrDefault();
+            if (words == null && last == null) return null;
+            string ago = last == null || last.Created == null ? null : Fmt.Span(Math.Max(0, (DateTime.UtcNow - last.Created.Value).TotalSeconds)) + " ago";
+            var t = Text((words == null ? "No automatic snapshots" : "Snapshots: " + words) + (ago == null ? "" : "  ·  last " + ago), 12,
+                words == null ? Theme.Dim : Theme.B(Theme.Teal));
+            t.TextWrapping = TextWrapping.Wrap;
+            t.Margin = new Thickness(0, 8, 0, 0);
+            if (Flag(Json.Obj(i, "snap_schedule"), "paused")) t.Text += "  ·  paused while stopped";
+            t.ToolTip = last == null ? "Open Snapshots to take one or roll back" : "Newest: " + last.Name + " (" + last.Kind + "), " + SnapWhen(last);
+            return t;
+        }
+
         Border StoppedCard(object i)
         {
             string name = Json.Str(i, "name"), type = Json.Str(i, "type");
@@ -245,6 +263,8 @@ namespace ServerPerf
                 S("Disk", string.IsNullOrEmpty(ld) ? "Default" : ld),
                 S("Snapshots", snaps.ToString())));
             body.Children.Add(info);
+            var sl = SnapLine(i);
+            if (sl != null) body.Children.Add(sl);
             body.Children.Add(InstanceButtons(i));
             return Card(body, new Thickness(16, 12, 16, 14));
         }
@@ -320,6 +340,8 @@ namespace ServerPerf
                       + "Install agent fixes that.";
                 body.Children.Add(t);
             }
+            var sl = SnapLine(i);
+            if (sl != null) body.Children.Add(sl);
             body.Children.Add(InstanceButtons(i));
             return Card(body, new Thickness(16, 12, 16, 14));
         }

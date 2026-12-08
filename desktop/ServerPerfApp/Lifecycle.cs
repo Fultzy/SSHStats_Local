@@ -37,6 +37,13 @@ namespace ServerPerf
                 {
                     item("Rename...", !running && !name.Contains("/"), running ? "Stop it first" : null, () => RenameInstance(name, source));
                     item("CPU, memory and disk...", !name.Contains("/"), null, () => EditLimits(i));
+                    menu.Items.Add(new Separator());
+                    var target = RollbackTarget(i);
+                    item(target == null ? "Roll back to last snapshot" : "Roll back to " + target.Name + " (" +
+                        (target.Created == null ? "?" : Fmt.Span(Math.Max(0, (DateTime.UtcNow - target.Created.Value).TotalSeconds)) + " ago") + ")...",
+                        target != null, target == null ? "No snapshot yet" : "Undo everything since that snapshot (asks first)", () => QuickRollback(i));
+                    item("Automatic snapshots...", true, "How often Incus takes a snapshot by itself, and how long it keeps each",
+                        () => EditSnapshotSchedule(name, source, Json.Obj(i, "snap_schedule")));
                 }
                 menu.Items.Add(new Separator());
                 item("Delete...", !running, running ? "Stop it first" : "Delete it for good", () => DeleteInstance(name, source, Json.Arr(i, "snapshots").Length));
