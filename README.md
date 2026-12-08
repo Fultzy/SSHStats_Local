@@ -539,9 +539,17 @@ part of Windows 10 and 11. It uses the same server as the console view
   Buttons on each one start, stop or restart it (stop and restart ask
   first; a stop that hangs offers a force stop) and **Shell** opens a terminal
   inside it (Windows Terminal if installed). **Snapshots** (Incus) lists its
-  snapshots with Take snapshot now, Restore and Delete. Restore warns that
-  later changes are lost and offers to snapshot the current state first. On
-  ZFS storage Incus can only restore the newest snapshot.
+  snapshots with Take snapshot now, Restore and Delete, and marks each as
+  automatic, by hand or before-restore, with when Incus will delete it.
+  Snapshots you take by hand are never expired by the schedule. Its
+  **Change schedule...** button (also **More > Automatic snapshots...**) sets
+  how often Incus snapshots the instance and how long it keeps each one; the
+  card shows the schedule and the age of the newest snapshot.
+  **Roll back to last snapshot** (in the Snapshots window, or on the **More**
+  menu) undoes everything since the newest snapshot in one step. Restore warns
+  that later changes are lost and offers to snapshot the current state first. On
+  ZFS storage Incus can only restore the newest snapshot, so the app says which
+  newer ones are in the way and doesn't offer the save-first step.
 - **New VM or container** (on the Instances tab) creates an Incus instance:
   pick a preset or type any image (like `images:debian/12`), container or VM,
   name, CPU, memory, disk size and storage pool, and watch it launch. The

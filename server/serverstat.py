@@ -527,6 +527,77 @@ def qemu_host_usage(pid):
     return cpu, rss
 
 
+_pool_cache = {}   # exe -> (time, {pool name: driver})
+
+
+def storage_driver(exe, inst):
+    """Storage driver (zfs, btrfs, lvm, dir, ...) of the pool holding an instance's root disk.
+    Matters for restores: ZFS can only go back to the newest snapshot."""
+    pool = ((inst.get("expanded_devices") or {}).get("root") or {}).get("pool")
+    if not pool:
+        return None
+    hit = _pool_cache.get(exe)
+    if not hit or time.time() - hit[0] > 300:
+        out, err = run_json([exe, "storage", "list", "--format", "json"], timeout=10)
+        pools = {}
+        try:
+            for p in json.loads(out or "[]") if not err else []:
+                if isinstance(p, dict) and p.get("name"):
+                    pools[p["name"]] = p.get("driver")
+        except ValueError:
+            pass
+        hit = _pool_cache[exe] = (time.time(), pools)
+    return hit[1].get(pool)
+
+
+def _snap_pattern_re(cfg):
+    """Regex for the names Incus/LXD gives automatic snapshots (snapshots.pattern, default snap%d)."""
+    pat = cfg.get("snapshots.pattern") or "snap%d"
+    parts = re.split(r"(%d|\{\{.*?\}\})", pat)
+    rx = "".join(r"\d+" if x == "%d" else ".+" if x.startswith("{{") else re.escape(x) for x in parts if x)
+    try:
+        return re.compile("^" + rx + "$")
+    except re.error:
+        return re.compile(r"^snap\d+$")
+
+
+def snapshot_list(inst, cfg):
+    """Snapshots of one Incus/LXD instance: name, created, when Incus deletes it (expires, epoch or
+    None) and whether the schedule took it (auto)."""
+    auto = _snap_pattern_re(cfg)
+    res = []
+    for sn in inst.get("snapshots") or []:
+        if not isinstance(sn, dict) or not sn.get("name"):
+            continue
+        exp = sn.get("expires_at") or ""
+        exp_t = None if exp.startswith("0001-") else _iso_epoch(exp)
+        res.append({"name": sn.get("name"), "created": sn.get("created_at"), "expires": exp_t,
+                    "auto": bool(auto.match(sn["name"])), "stateful": bool(sn.get("stateful"))})
+    return res
+
+
+_cron_next_cache = {}   # (expr, minute) -> next epoch
+
+
+def snap_schedule_info(cfg, status):
+    """The instance's automatic snapshot settings in plain words, or None when it has none."""
+    sch = (cfg.get("snapshots.schedule") or "").strip()
+    if not sch:
+        return None
+    is_cron = len(sch.split()) == 5 or sch in CRON_AT
+    when_stopped = str(cfg.get("snapshots.schedule.stopped", "false")).lower() == "true"
+    nxt = None
+    if is_cron and (status == "running" or when_stopped):
+        key = (sch, int(time.time() // 60))
+        if key not in _cron_next_cache:
+            if len(_cron_next_cache) > 200:
+                _cron_next_cache.clear()
+            _cron_next_cache[key] = cron_next(sch)
+        nxt = _cron_next_cache[key]
+    return {"schedule_raw": sch, "text": cron_text(sch) if is_cron else sch, "expiry": cfg.get("snapshots.expiry") or "",
+            "snapshots_when_stopped": when_stopped, "paused": status != "running" and not when_stopped, "next": nxt}
+
+
 def instance_os(cfg):
     """"windows" when the instance is marked or reported as Windows, else None."""
     for k in ("user.serverperf.os", "image.os", "image.description"):
@@ -626,8 +697,9 @@ def incus_like_instances(exe, source, group):
             "os": instance_os(cfg),
             "limits": {"cpu": cfg.get("limits.cpu") or "", "memory": cfg.get("limits.memory") or "",
                        "disk": ((inst.get("expanded_devices") or {}).get("root") or {}).get("size") or ""},
-            "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
-                          for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)],
+            "snapshots": snapshot_list(inst, cfg),
+            "snap_schedule": snap_schedule_info(cfg, status),
+            "storage_driver": storage_driver(exe, inst),
             "_cpu_ns": cpu_ns,
             "_rx": rx, "_tx": tx,
         })
@@ -2341,7 +2413,9 @@ def instance_action(action, name, source="incus", arg=None):
             snap = arg or time.strftime("snap-%Y%m%d-%H%M%S")
             if not NAME_RE.match(snap) or "/" in snap:
                 return {"ok": False, "message": "bad snapshot name"}
-            cmd = ([exe, "snapshot", inst, snap] if source == "lxd" else [exe, "snapshot", "create", inst, snap]) + pa
+            # --no-expiry: a snapshot taken by hand stays until it is deleted by hand, even when the
+            # instance has snapshots.expiry for its automatic ones (Incus would otherwise expire it too).
+            cmd = ([exe, "snapshot", inst, snap] if source == "lxd" else [exe, "snapshot", "create", inst, snap]) + pa + ["--no-expiry"]
         else:  # delete-snapshot / restore-snapshot
             if not arg or not NAME_RE.match(arg) or "/" in arg:
                 return {"ok": False, "message": "bad snapshot name"}
@@ -2351,9 +2425,13 @@ def instance_action(action, name, source="incus", arg=None):
                 cmd = [exe, "snapshot", "delete" if action == "delete-snapshot" else "restore", inst, arg] + pa
     wait = 600 if action == "restore-snapshot" else 150
     out, err = run_json(cmd, timeout=wait)
+    if err and action == "snapshot" and "no-expiry" in err:
+        # Very old client without --no-expiry: take it anyway.
+        cmd = cmd[:-1]
+        out, err = run_json(cmd, timeout=wait)
     if err and action in ("snapshot", "delete-snapshot", "restore-snapshot") and "unknown command" in err.lower():
         # Older incus: "incus snapshot NAME SNAP" / "incus delete NAME/SNAP" / "incus restore NAME SNAP"
-        cmd = ([exe, "snapshot", inst, cmd[4]] if action == "snapshot" else
+        cmd = ([exe, "snapshot", inst, snap] if action == "snapshot" else
                [exe, "restore", inst, arg] if action == "restore-snapshot" else
                [exe, "delete", "%s/%s" % (inst, arg)]) + pa
         out, err = run_json(cmd, timeout=wait)
