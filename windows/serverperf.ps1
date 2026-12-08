@@ -311,16 +311,30 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
             $branch = if ($j -eq $kids.Count - 1) { [string][char]0x2514 + [char]0x2500 + ' ' } else { [string][char]0x251C + [char]0x2500 + ' ' }
             $free = if ($i.total_bytes) { $i.total_bytes - $i.used_bytes } else { $null }
             [void]$rows.Add(@{ label = $kidPre + $branch + [string]$i.name; pct = $i.used_percent; used = $i.used_bytes; total = $i.total_bytes; free = $free
-                note = $(if ($i.type -eq 'vm') { 'VM' } else { 'container' }) + $(if ($i.status -ne 'running') { ', ' + $i.status } else { '' }); off = ($i.status -ne 'running') })
+                note = $(if ($i.type -eq 'vm') { 'VM' } else { 'container' }) + $(if ($i.status -ne 'running') { ', ' + $i.status } else { '' }) + $(if ($i.snapshots) { ', ' + $i.snapshots + ' snap' } else { '' }); off = ($i.status -ne 'running') })
         }
     }
     $mounts = @($disks | ForEach-Object { [string]$_.mount })
+    $backups = @($d.backup_sets | Where-Object { $_ })
+    $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     foreach ($k in $disks) {
         [void]$rows.Add(@{ label = [string]$k.mount; pct = $k.used_percent; used = $k.used_bytes; total = $k.total_bytes; free = $k.free_bytes; note = $k.fs })
         $inside = @($pools | Where-Object { $_.parent_mount -eq $k.mount })
+        $here = @($backups | Where-Object { $_.mount -eq $k.mount })
+        $nKids = $inside.Count + $here.Count
         for ($j = 0; $j -lt $inside.Count; $j++) {
-            $last = $j -eq $inside.Count - 1
+            $last = $j -eq $nKids - 1
             & $addPool $inside[$j] ('  ' + $(if ($last) { [string][char]0x2514 } else { [string][char]0x251C }) + [char]0x2500 + ' ') ('  ' + $(if ($last) { ' ' } else { [string][char]0x2502 }) + '    ')
+        }
+        for ($j = 0; $j -lt $here.Count; $j++) {
+            # A backup folder: its bar is its share of this filesystem.
+            $b = $here[$j]
+            $last = $inside.Count + $j -eq $nKids - 1
+            $share = if ($null -ne $b.size_bytes -and $k.total_bytes) { 100.0 * $b.size_bytes / $k.total_bytes } else { $null }
+            $size = if ($null -eq $b.size_bytes) { 'size ?' } else { $(if ($b.size_partial) { '>=' } else { '' }) + (Fmt-Bytes $b.size_bytes) }
+            $when = if ($b.newest) { 'newest ' + (Fmt-Span ($nowUnix - [double]$b.newest)) + ' ago' } else { 'no copy yet' }
+            [void]$rows.Add(@{ label = '  ' + $(if ($last) { [string][char]0x2514 } else { [string][char]0x251C }) + [char]0x2500 + ' ' + [string]$b.name; pct = $share
+                text = ('backup  {0}, {1}' -f $size, $when) + $(if ($b.instance) { ', ' + $b.instance } else { '' }) })
         }
     }
     foreach ($p in @($pools | Where-Object { -not $_.parent_mount -or ($mounts -notcontains [string]$_.parent_mount) })) { & $addPool $p '' '  ' }
@@ -331,7 +345,9 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         foreach ($k in $rows) {
             NL; W ('  {0} ' -f (Fit $k.label $mw).PadRight($mw)) $(if ($k.off) { 'DarkGray' } else { 'Gray' }); Bar $k.pct $db
             if ($null -ne $k.pct) { W (' {0,5:0.0}%' -f $k.pct) (Pct-Color $k.pct) } else { W '     - ' 'DarkGray' }
-            if ($k.total) {
+            if ($k.text) {
+                W ('  ' + $k.text) 'Gray'
+            } elseif ($k.total) {
                 W (("  {0,$BW} / {1,-$BW} {2,$BW} free  {3}") -f (Fmt-Bytes $k.used), (Fmt-Bytes $k.total), (Fmt-Bytes $k.free), $k.note) 'Gray'
             } else {
                 W (("  {0,$BW} used{1}  {2}") -f (Fmt-Bytes $k.used), (' ' * ($BW + 3)), $k.note) 'Gray'

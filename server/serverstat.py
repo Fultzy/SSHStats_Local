@@ -666,6 +666,8 @@ def storage_tree(pools, instances, disks):
                 "name": i["name"], "type": i["type"], "status": i["status"],
                 "used_bytes": used, "total_bytes": total, "used_percent": pctu,
                 "mount": d["mount"] if d else None,
+                "snapshots": len(i.get("snapshots") or []),
+                "snapshot_newest": max([_iso_epoch(x.get("created")) or 0 for x in i.get("snapshots") or []] or [0]) or None,
             })
         kids.sort(key=lambda k: (k["type"] != "container", k["name"]))
         p["instances"] = kids
@@ -2897,6 +2899,81 @@ def backups_report():
             "root_crontab_hidden": not os.access("/var/spool/cron/crontabs", os.R_OK), "now": int(time.time())}
 
 
+EXPORT_RE = re.compile(r"\b(?:incus|lxc)\s+export\s+(?:--?\S+\s+)*([A-Za-z0-9][A-Za-z0-9-]*)")
+
+
+def backup_sets():
+    """Where the server's backup jobs (systemd timers and cron) keep their copies, for the
+    Storage card: one row per target folder, with its size and newest copy."""
+    jobs = []
+    for fn in (_timer_jobs, _cron_jobs):
+        try:
+            jobs += fn()
+        except Exception:
+            pass
+    sets, seen = [], set()
+    for j in jobs:
+        m = EXPORT_RE.search((j.get("command") or "") + " " + (j.get("description") or ""))
+        for t in j.get("targets") or []:
+            path = t.get("path")
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            newest = (t.get("newest") or {}).get("time") or j.get("last_end") or j.get("last_start") or t.get("modified")
+            sets.append({
+                "name": j.get("name") or path, "path": path, "tool": j.get("tool") or "",
+                "size_bytes": t.get("size"), "size_partial": bool(t.get("size_partial")),
+                "readable": t.get("readable"), "copies": t.get("copies"),
+                "newest": newest, "result": j.get("result"),
+                "instance": m.group(1) if m else None,
+            })
+    return sets
+
+
+class BackupWatcher:
+    """Backup targets for the Storage card, measured in the background every 15 minutes
+    (du over a big backup folder can take a while)."""
+
+    def __init__(self, period=900.0):
+        self.period = period
+        self.sets = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        t = threading.Thread(target=self.loop, name="backup-sets")
+        t.daemon = True
+        t.start()
+        return self
+
+    def loop(self):
+        time.sleep(3.0)   # let the first readings out first
+        while True:
+            try:
+                sets = backup_sets()
+            except Exception:
+                sets = []
+            with self.lock:
+                self.sets = sets
+            time.sleep(self.period)
+
+    def snapshot(self):
+        with self.lock:
+            return None if self.sets is None else [dict(x) for x in self.sets]
+
+
+def attach_backup_sets(sets, disks):
+    """Give each backup set the mount of the filesystem it is on (longest matching mount)."""
+    for b in sets:
+        best = None
+        for d in disks:
+            mnt = d["mount"]
+            if b["path"] == mnt or b["path"].startswith(mnt.rstrip("/") + "/"):
+                if best is None or len(mnt) > len(best):
+                    best = mnt
+        b["mount"] = best
+    return sets
+
+
 def instance_action(action, name, source="incus", arg=None):
     """Start, stop, restart or snapshot one instance. Runs as the normal user:
     the incus-admin / docker group already allows it, no sudo needed."""
@@ -3059,9 +3136,10 @@ def uptime_seconds():
 
 
 class Sampler:
-    def __init__(self, instances=None, system=None):
+    def __init__(self, instances=None, system=None, backups=None):
         self.instances = instances   # an InstanceWatcher, or None
         self.system = system         # a SystemWatcher, or None
+        self.backups = backups       # a BackupWatcher, or None
         self.t = time.time()
         self.cpu = cpu_times()
         self.io = diskio_counters()
@@ -3093,6 +3171,11 @@ class Sampler:
                 report["storage_pools"] = storage_tree(pools, insts, report["disks"])
             for i in report["instances"]:
                 i.pop("_volume", None)
+        if self.backups is not None:
+            sets = self.backups.snapshot()
+            if sets is not None:
+                # Server backup folders, nested under their filesystem in the Storage card.
+                report["backup_sets"] = attach_backup_sets(sets, report["disks"])
         if self.system is not None:
             sysinfo = self.system.snapshot()
             if sysinfo is not None:
@@ -5445,7 +5528,7 @@ def main():
         system.start()
     elif system.enabled:
         system.poll()
-    s = Sampler(watcher, system)
+    s = Sampler(watcher, system, BackupWatcher().start() if args.stream else None)
     engine = AlertEngine(args.alerts_file)
     engine.seed(args.db)
 

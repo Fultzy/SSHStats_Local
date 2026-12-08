@@ -606,7 +606,7 @@ namespace ServerPerf
             // Storage: filesystems, with Incus storage pools nested under the filesystem
             // they live on (or on their own when they have a disk of their own), and each
             // pool's containers and VMs nested under the pool.
-            cards.Children.Add(StorageCard(disks, Json.Arr(d, "storage_pools")));
+            cards.Children.Add(StorageCard(disks, Json.Arr(d, "storage_pools"), Json.Arr(d, "backup_sets")));
 
             // Disk health (once the server's health check is set up)
             var health = Json.Obj(d, "disk_health");
@@ -694,7 +694,37 @@ namespace ServerPerf
 
         static readonly Brush TreeLine = new SolidColorBrush(Color.FromRgb(0x3a, 0x40, 0x4b));
 
-        Border StorageCard(object[] disks, object[] pools)
+        /// <summary>A backup folder for the Storage card: from the server's backup jobs, or this PC's restic jobs.</summary>
+        class BackupSpot { public string Name, Path, Mount, Tool, Instance, Tip; public double? Size; public double? Newest; public bool Partial; }
+
+        List<BackupSpot> pcRepoCache; DateTime pcRepoAt; string pcRepoServer;
+
+        /// <summary>This PC's restic repositories on the current server, one per folder (jobs can share one).</summary>
+        List<BackupSpot> PcRepos()
+        {
+            if (pcRepoCache != null && pcRepoServer == server && (DateTime.Now - pcRepoAt).TotalSeconds < 60) return pcRepoCache;
+            var res = new List<BackupSpot>();
+            try
+            {
+                foreach (var g in PcBackup.Load().Where(j => j.Server == server && !string.IsNullOrEmpty(j.RepoPath)).GroupBy(j => j.RepoPath.TrimEnd('/')))
+                {
+                    var st = g.Select(j => PcBackup.Status(j.Name)).ToList();
+                    long size = st.Max(x => x.RepoSize);
+                    long newest = st.SelectMany(x => x.Runs).Where(r => r.Ok).Select(r => r.End).DefaultIfEmpty(0).Max();
+                    res.Add(new BackupSpot
+                    {
+                        Name = "PC: " + string.Join(", ", g.Select(j => j.Name)), Path = g.Key, Tool = "restic",
+                        Size = size > 0 ? size : (double?)null, Newest = newest > 0 ? newest : (double?)null,
+                        Tip = "This PC's restic backups (" + string.Join(", ", g.Select(j => j.Name)) + ")\n" + g.Key,
+                    });
+                }
+            }
+            catch (Exception) { }
+            pcRepoCache = res; pcRepoAt = DateTime.Now; pcRepoServer = server;
+            return res;
+        }
+
+        Border StorageCard(object[] disks, object[] pools, object[] backupSets)
         {
             // Container filesystems that belong to a pool show up under the pool instead.
             var top = pools.Length > 0 ? disks.Where(k => Json.Str(k, "pool") == null).ToArray() : disks;
@@ -704,17 +734,41 @@ namespace ServerPerf
             StackPanel body;
             string note = string.Format("{0} used of {1} on {2} filesystem{3}", Fmt.Bytes(used), Fmt.Bytes(tot), top.Length, top.Length == 1 ? "" : "s");
             if (pools.Length > 0) note += string.Format(" and {0} storage pool{1}", pools.Length, pools.Length == 1 ? "" : "s");
+            // Backup folders: the server's jobs, then this PC's restic repositories (skipping a
+            // folder the server already lists), each under the filesystem it sits on.
+            var spots = backupSets.Select(b => new BackupSpot
+            {
+                Name = Json.Str(b, "name"), Path = Json.Str(b, "path"), Mount = Json.Str(b, "mount"), Tool = Json.Str(b, "tool"),
+                Instance = Json.Str(b, "instance"), Size = Json.Num(b, "size_bytes"), Newest = Json.Num(b, "newest"),
+                Partial = Json.Get(b, "size_partial") as bool? == true,
+                Tip = "Server backup job: " + Json.Str(b, "name") + "\n" + Json.Str(b, "path"),
+            }).ToList();
+            foreach (var r in PcRepos())
+            {
+                if (spots.Any(x => x.Path != null && x.Path.TrimEnd('/') == r.Path)) continue;
+                spots.Add(r);
+            }
+            var topMounts = top.Select(k => Json.Str(k, "mount")).ToList();
+            foreach (var b in spots)
+                if (b.Mount == null || !topMounts.Contains(b.Mount))
+                    b.Mount = topMounts.Where(m => b.Path != null && (b.Path == m || b.Path.StartsWith(m.TrimEnd('/') + "/")))
+                        .OrderByDescending(m => m.Length).FirstOrDefault();
+            if (spots.Count > 0) note += string.Format(", {0} backup folder{1}", spots.Count, spots.Count == 1 ? "" : "s");
+
             var card = TitledCard("Storage", null, Theme.Green, out body, note);
             foreach (var k in top)
             {
                 string mount = Json.Str(k, "mount");
-                body.Children.Add(StorageRow(Names.Mount(mount), null, Json.Num(k, "used_bytes"), Json.Num(k, "total_bytes"),
+                double? fsTotal = Json.Num(k, "total_bytes");
+                body.Children.Add(StorageRow(Names.Mount(mount), null, Json.Num(k, "used_bytes"), fsTotal,
                     Json.Num(k, "used_percent"), mount + "  (" + Json.Str(k, "device") + ", " + Json.Str(k, "fs") + ")", false, false));
                 var inside = pools.Where(p => Json.Str(p, "parent_mount") == mount).ToArray();
-                if (inside.Length > 0)
+                var here = spots.Where(b => b.Mount == mount).OrderBy(b => b.Name).ToList();
+                if (inside.Length > 0 || here.Count > 0)
                 {
                     var nest = Nest();
                     foreach (var p in inside) PoolRows(p, (StackPanel)nest.Child, true);
+                    foreach (var b in here) ((StackPanel)nest.Child).Children.Add(BackupRow(b, fsTotal, mount));
                     body.Children.Add(nest);
                 }
             }
@@ -740,11 +794,39 @@ namespace ServerPerf
                 bool running = status == "running";
                 string mount = Json.Str(i, "mount");
                 if (mount != null && DiskHidden(mount)) continue;
-                list.Children.Add(StorageRow(iname, type, Json.Num(i, "used_bytes"), Json.Num(i, "total_bytes"), Json.Num(i, "used_percent"),
+                var irow = StorageRow(iname, type, Json.Num(i, "used_bytes"), Json.Num(i, "total_bytes"), Json.Num(i, "used_percent"),
                     (type == "VM" ? "Virtual machine " : "Container ") + iname + " (" + status + "), disk on pool " + Json.Str(p, "name") +
-                    (mount != null ? "\n" + mount : ""), true, !running));
+                    (mount != null ? "\n" + mount : "") + "\nSnapshots are kept on the same pool.", true, !running);
+                int snaps = (int)(Json.Num(i, "snapshots") ?? 0);
+                if (snaps > 0)
+                {
+                    double? sn = Json.Num(i, "snapshot_newest");
+                    var sub = Text(snaps + " snapshot" + (snaps == 1 ? "" : "s") + (sn != null ? ", newest " + Ago(sn.Value) : ""), 11, Theme.Dim);
+                    sub.Margin = new Thickness(0, 2, 0, 0);
+                    irow.Children.Add(sub);
+                }
+                list.Children.Add(irow);
             }
             if (list.Children.Count > 0) into.Children.Add(nest);
+        }
+
+        static StackPanel BackupRow(BackupSpot b, double? fsTotal, string mount)
+        {
+            // The bar is the folder's share of the filesystem it is on.
+            double? share = b.Size != null && fsTotal > 0 ? 100.0 * b.Size / fsTotal : null;
+            string size = b.Size == null ? "size unknown" : (b.Partial ? "≥ " : "") + Fmt.Bytes(b.Size);
+            string when = b.Newest != null ? "newest " + Ago(b.Newest.Value) : "no copy yet";
+            var row = StorageRow(b.Name, "BACKUP", null, null, share,
+                b.Tip + (b.Tool != null ? "\nTool: " + b.Tool : "") + (b.Instance != null ? "\nInstance: " + b.Instance : "") +
+                (share != null ? string.Format("\n{0:0.#}% of {1}", share, mount) : "") + (b.Size == null ? "\nThe folder can't be read as this user, so its size is unknown." : ""),
+                true, false, size + " · " + when);
+            if (b.Instance != null)
+            {
+                var sub = Text("backs up " + b.Instance, 11, Theme.Dim);
+                sub.Margin = new Thickness(0, 2, 0, 0);
+                row.Children.Add(sub);
+            }
+            return row;
         }
 
         static Border Nest()
@@ -756,16 +838,16 @@ namespace ServerPerf
             };
         }
 
-        static StackPanel StorageRow(string name, string tag, double? usedB, double? totalB, double? pct, string tip, bool small, bool dim)
+        static StackPanel StorageRow(string name, string tag, double? usedB, double? totalB, double? pct, string tip, bool small, bool dim, string sizeText = null)
         {
             var row = new StackPanel { Margin = new Thickness(0, small ? 2 : 4, 0, small ? 4 : 6), ToolTip = tip };
             if (dim) row.Opacity = 0.55;
             var top = new DockPanel();
-            var pt = Text(Fmt.Num(pct, "0") + "%", small ? 13 : 14, Theme.B(Theme.PctColor(pct ?? 0)), FontWeights.SemiBold);
+            var pt = Text(Fmt.Num(pct, "0") + "%", small ? 13 : 14, Theme.B(tag == "BACKUP" ? Theme.Teal : Theme.PctColor(pct ?? 0)), FontWeights.SemiBold);
             pt.Width = 46; pt.TextAlignment = TextAlignment.Right;
             DockPanel.SetDock(pt, Dock.Right);
             top.Children.Add(pt);
-            var size = Text(totalB != null ? Fmt.Bytes(usedB) + " / " + Fmt.Bytes(totalB) : usedB != null ? Fmt.Bytes(usedB) + " used" : "", 12, Theme.Dim);
+            var size = Text(sizeText ?? (totalB != null ? Fmt.Bytes(usedB) + " / " + Fmt.Bytes(totalB) : usedB != null ? Fmt.Bytes(usedB) + " used" : ""), 12, Theme.Dim);
             size.Margin = new Thickness(8, 0, 4, 0);
             DockPanel.SetDock(size, Dock.Right);
             top.Children.Add(size);
@@ -777,13 +859,13 @@ namespace ServerPerf
                 {
                     BorderBrush = Theme.CardEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
                     Padding = new Thickness(5, 0, 5, 1), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                    Child = Text(tag, 10, tag == "VM" ? Theme.B(Theme.Purple) : tag == "CT" ? Theme.B(Theme.Accent) : Theme.Dim, FontWeights.SemiBold),
+                    Child = Text(tag, 10, tag == "VM" ? Theme.B(Theme.Purple) : tag == "CT" ? Theme.B(Theme.Accent) : tag == "BACKUP" ? Theme.B(Theme.Teal) : Theme.Dim, FontWeights.SemiBold),
                 };
                 names.Children.Add(badge);
             }
             top.Children.Add(names);
             row.Children.Add(top);
-            var b = MakeBar(pct, small ? 5 : 7);
+            var b = MakeBar(pct, small ? 5 : 7, tag == "BACKUP" ? (Func<double, Color>)(x => Theme.Teal) : null);
             b.Margin = new Thickness(0, small ? 4 : 5, 0, 0);
             row.Children.Add(b);
             return row;
