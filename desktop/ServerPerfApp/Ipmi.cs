@@ -20,7 +20,7 @@ namespace ServerPerf
             var fans = Json.Arr(ip, "fans");
             var temps = Json.Arr(ip, "temps");
             var other = Json.Arr(ip, "other");
-            double worst = fans.Concat(temps).Concat(other).Select(s => Json.Num(s, "ok") ?? 0).DefaultIfEmpty(0).Max();
+            double worst = fans.Concat(temps).Concat(other).Concat(Json.Arr(ip, "psus")).Select(s => Json.Num(s, "ok") ?? 0).DefaultIfEmpty(0).Max();
             StackPanel body;
             var card = G(TitledCard("Fans and power", watts == null ? (worst > 0 ? "Check" : null) : WattF(watts.Value),
                 worst > 0 ? SevColor(worst) : Theme.Accent, out body, "From the iDRAC  ·  updated every 20 s"));
@@ -70,6 +70,8 @@ namespace ServerPerf
                     return S(Json.Str(t, "name"), Fmt.Temp(c), ok > 0 ? Theme.B(SevColor(ok)) : c == null ? null : Theme.B(Theme.TempColor(c.Value)));
                 }).ToArray()));
             }
+
+            AddPsuRows(body, ip);
 
             // Anything else the iDRAC flags (voltages, currents, power supplies).
             foreach (var s in other.Where(s => (Json.Num(s, "ok") ?? 0) > 0))

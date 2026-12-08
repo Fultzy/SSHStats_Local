@@ -634,6 +634,8 @@ namespace ServerPerf
             if (health != null) cards.Children.Add(HealthCard(health));
             var ipmi = Json.Obj(d, "ipmi");
             if (ipmi != null) cards.Children.Add(IpmiCard(ipmi));
+            var ups = Json.Obj(d, "ups");
+            if (ups != null) cards.Children.Add(UpsCard(ups));
             var sysInfo = Json.Obj(d, "system");
             if (sysInfo != null) cards.Children.Add(SystemCard(sysInfo));
 
@@ -784,7 +786,8 @@ namespace ServerPerf
                 now[key] = a;
                 bool crit = Json.Str(a, "level") == "crit";
                 alertPanel.Children.Add(Pill(crit ? Theme.Red : Theme.Yellow, Json.Str(a, "message"),
-                    (crit ? "critical" : "warning") + " since " + Fmt.Local(Json.Num(a, "since") ?? 0).ToString(Fmt.Tf("HH:mm"))));
+                    (crit ? "critical" : "warning") + " since " + Fmt.Local(Json.Num(a, "since") ?? 0).ToString(Fmt.Tf("HH:mm")),
+                    MuteButton(key, Json.Str(a, "level"), Json.Str(a, "message"), true)));
 
                 Dictionary<string, object> old = null;
                 bool known = knownAlerts != null && knownAlerts.TryGetValue(key, out old);
@@ -797,16 +800,25 @@ namespace ServerPerf
                     if (!now.ContainsKey(kv.Key))
                         Notify(host + ": back to normal", "Cleared: " + Json.Str(kv.Value, "message"), false);
             knownAlerts = now;
+            foreach (var m in Json.Arr(d, "muted_alerts").OfType<Dictionary<string, object>>())
+                alertPanel.Children.Add(Pill(Color.FromRgb(0x8b, 0x93, 0x9e), Json.Str(m, "message"),
+                    "muted since " + Fmt.Local(Json.Num(m, "since") ?? 0).ToString(Fmt.Tf("ddd HH:mm")) + " (speaks up again if it gets worse)",
+                    MuteButton(Json.Str(m, "key"), "off", null, false)));
 
             bool anyCrit = now.Values.Any(a => Json.Str(a, "level") == "crit");
             string tip = now.Count == 0 ? host + ": all good" : string.Format("{0}: {1} alert{2}", host, now.Count, now.Count > 1 ? "s" : "");
             SetTrayState(anyCrit ? "crit" : now.Count > 0 ? "warn" : "ok", tip);
         }
 
-        static Border Pill(Color c, string text, string note)
+        static Border Pill(Color c, string text, string note, UIElement action = null)
         {
             // Wraps onto more lines in a narrow window instead of being cut off.
             var sp = new DockPanel();
+            if (action != null)
+            {
+                DockPanel.SetDock(action, Dock.Right);
+                sp.Children.Add(action);
+            }
             var dot = new Ellipse { Width = 10, Height = 10, Fill = Theme.B(c), Margin = new Thickness(0, 5, 10, 0), VerticalAlignment = VerticalAlignment.Top };
             DockPanel.SetDock(dot, Dock.Left);
             sp.Children.Add(dot);
@@ -974,6 +986,10 @@ namespace ServerPerf
             chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
             chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
             chartCard("Power draw", new List<Tuple<string, string, Color>> { T("Power", "power", Theme.Yellow) }, 0, 0, WattF);
+            var upsNames = series.Keys.Where(k => k.StartsWith("ups_charge:")).Select(k => k.Substring(11)).OrderBy(k => k).ToList();
+            Func<string, string> upsLabel = n => upsNames.Count > 1 ? n + " " : "";
+            chartCard("UPS battery", upsNames.Select((n, i) => T(upsLabel(n) + "Battery", "ups_charge:" + n, SensorColors[i % SensorColors.Length])).ToList(), 0, 100, pct);
+            chartCard("UPS load", upsNames.Select((n, i) => T(upsLabel(n) + "Load", "ups_load:" + n, SensorColors[i % SensorColors.Length])).ToList(), 0, 100, pct);
             chartCard("Fans", series.Keys.Where(k => k.StartsWith("fan:")).OrderBy(k => k).Select((k, n) => T(k.Substring(4), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, RpmF);
             chartCard("iDRAC temperatures", series.Keys.Where(k => k.StartsWith("ipmi_temp:")).OrderBy(k => k).Select((k, n) => T(k.Substring(10), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, deg);
             foreach (var k in series.Keys.Where(k => System.Text.RegularExpressions.Regex.IsMatch(k, @"^gpu\d+$")).OrderBy(k => k))

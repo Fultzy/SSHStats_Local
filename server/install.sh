@@ -62,6 +62,11 @@ if [ "$UNINSTALL" = 1 ]; then
     sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service serverperf-web.service serverperf-discord.service 2>/dev/null || true
     sudo rm -f "$DUNIT" "$WUNIT" "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf "$SUDOERS"
     sudo rm -rf "$HLIB" /var/lib/serverperf
+    # A UPS set up from the app keeps working: low battery now just powers off.
+    if sudo grep -qs "Written by ServerPerf" /etc/nut/upsmon.conf; then
+        sudo sed -i 's|^SHUTDOWNCMD .*|SHUTDOWNCMD "/sbin/shutdown -h +0"|' /etc/nut/upsmon.conf
+        sudo systemctl restart nut-monitor.service 2>/dev/null || true
+    fi
     sudo systemctl daemon-reload
     echo "Services, admin helper and sudo rule removed. Recorder removed. History is still in $DIR/history.db (delete it if you like)."
     exit 0

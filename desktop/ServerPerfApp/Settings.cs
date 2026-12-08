@@ -177,6 +177,13 @@ namespace ServerPerf
             Tuple.Create("reboot_required", "Restart needed (after a day)", ""),
             Tuple.Create("ipmi_status:*", "iDRAC sensor warnings: fans, power, temperatures", ""),
             Tuple.Create("ipmi_age", "Fan and power readings stopped", ""),
+            Tuple.Create("psu:*", "Power supply lost power or failed", ""),
+            Tuple.Create("psu_redundancy", "Running on one power supply", ""),
+            Tuple.Create("ups_on_battery:*", "UPS on battery (power outage)", ""),
+            Tuple.Create("ups_low_battery:*", "UPS battery low", ""),
+            Tuple.Create("ups_replace_battery:*", "UPS battery needs replacing", ""),
+            Tuple.Create("ups_overload:*", "UPS overloaded", ""),
+            Tuple.Create("ups_lost:*", "Lost contact with the UPS", ""),
         };
 
         class AlertRow
@@ -276,6 +283,7 @@ namespace ServerPerf
             settingsCards.Children.Add(alerts);
             settingsCards.Children.Add(BuildDiscordCard());
             settingsCards.Children.Add(BuildWeeklyCard());
+            settingsCards.Children.Add(BuildUpsCard());
 
             // Hidden disks and sensors
             var disks = TitledCard("Disks shown", null, Theme.Green, out body, "Untick a filesystem to hide it in this app. Saved on this PC.");
@@ -327,6 +335,7 @@ namespace ServerPerf
             if (!alertsLoaded) LoadAlerts();
             if (!discordLoaded) LoadDiscord();
             if (!weeklyLoaded) LoadWeekly();
+            ShowUpsSettings();
         }
 
         void RenderVisibilityChecks()

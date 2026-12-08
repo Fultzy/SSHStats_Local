@@ -364,6 +364,27 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
             W ('{0} ' -f $f.rpm) $(if ($f.ok -ge 2) { 'Red' } elseif ($f.ok -ge 1) { 'Yellow' } else { 'Green' })
         }
         foreach ($t in @($ip.temps | Where-Object { $_ })) { W ('  {0} ' -f $t.name) 'DarkGray'; W ('{0:0}{1}C' -f $t.celsius, [char]0xB0) (Temp-Color $t.celsius $null) }
+        foreach ($psu in @($ip.psus | Where-Object { $_ })) {
+            W ('  {0} ' -f $psu.name) 'DarkGray'
+            W $(if ($psu.ac_lost) { 'no power' } elseif ($psu.ok -ge 1) { $psu.text } else { 'ok' }) $(if ($psu.ok -ge 2) { 'Red' } elseif ($psu.ok -ge 1) { 'Yellow' } else { 'Green' })
+        }
+    }
+
+    # UPS (through NUT on the server).
+    $upsd = $d.ups
+    if ($upsd) {
+        NL; NL; W ' UPS   ' 'Cyan'
+        $units = @($upsd.units | Where-Object { $_ })
+        if ($units.Count -eq 0) { W 'none found (plug its USB cable into the server, then Settings > UPS in the app)' 'DarkGray' }
+        foreach ($u in $units) {
+            if ($u.lost) { W ('{0}: no contact ({1})  ' -f $u.name, $u.error) 'Yellow'; continue }
+            $state = if ($u.low_battery) { 'BATTERY LOW' } elseif ($u.on_battery) { 'ON BATTERY' } else { 'on mains' }
+            W ('{0} ' -f $state) $(if ($u.low_battery) { 'Red' } elseif ($u.on_battery) { 'Yellow' } else { 'Green' })
+            if ($null -ne $u.charge_percent) { W ('  battery {0:0}%' -f $u.charge_percent) 'Gray' }
+            if ($null -ne $u.runtime_seconds) { W ('  {0:0} min left' -f ($u.runtime_seconds / 60)) 'Gray' }
+            if ($null -ne $u.load_percent) { W ('  load {0:0}%' -f $u.load_percent) 'DarkGray' }
+            if ($u.replace_battery) { W '  replace battery' 'Yellow' }
+        }
     }
 
     # Failed services and pending updates.
