@@ -36,6 +36,8 @@ jobs:
               "$name exit $($p.ExitCode)"
             }
           }
+          $p = Start-Process $exe -ArgumentList '--render-history', 'docs/demo/app/history-180.json', 'docs/demo/app/sample.json', 'shots/drives-open.png', '620', '-1', '"Drive temperatures"', '"Drive temperatures/All drives|Bay 7"' -Wait -PassThru -NoNewWindow
+          "drives-open exit $($p.ExitCode)"
       - uses: actions/upload-artifact@v4
         with:
           name: history-pictures

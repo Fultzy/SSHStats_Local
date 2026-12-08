@@ -11,7 +11,7 @@ namespace ServerPerf
 {
     /// <summary>
     /// Pictures of History cards drawn from saved data, with no server and no window:
-    ///   ServerPerfApp.exe --render-history history.json sample.json out.png [width] [hover 0..1] [card titles, comma-separated]
+    ///   ServerPerfApp.exe --render-history history.json sample.json out.png [width] [hover 0..1] [card titles, comma-separated] [open group|row]
     /// Used by the desktop workflow to take before/after screenshots from docs/demo/app.
     /// </summary>
     partial class MainWindow
@@ -40,6 +40,13 @@ namespace ServerPerf
             double hover = a.Length > 5 ? double.Parse(a[5], System.Globalization.CultureInfo.InvariantCulture) : -1;
             var titles = a.Length > 6 ? a[6].Split(',').Select(t => t.Trim()).ToList() : new List<string> { "Temperatures", "Drive temperatures" };
 
+            // [7]: "Card title/Group name" to open, then "|" and the row to show as pointed at.
+            if (a.Length > 7)
+            {
+                var parts = a[7].Split('|');
+                if (parts[0].Length > 0) openGroups.Add(parts[0]);
+                if (parts.Length > 1) shotHighlight = parts[1];
+            }
             var w = new MainWindow(sample);
             w.RenderHistory(h, "24h");
             var cards = w.historyCards.Children.OfType<FrameworkElement>().ToList();

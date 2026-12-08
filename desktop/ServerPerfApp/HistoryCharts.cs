@@ -27,6 +27,7 @@ namespace ServerPerf
         }
 
         static readonly HashSet<string> openGroups = new HashSet<string>();
+        static string shotHighlight;   // screenshots (Shots.cs): the legend row to show as pointed at
 
         static HEntry HE(string name, string key, Color c, string detail = null)
         {
@@ -197,6 +198,7 @@ namespace ServerPerf
                     var mr = LegendRow(MemberDot(m.Color), txt(stat(m)), true, false);
                     SetLabel(mr, m.Name, m.Detail, null);
                     HoverHighlights(mr, chart, m.Series);
+                    if (m.Name == shotHighlight) { chart.Highlight = m.Series; mr.Background = RowHover; }
                     memberRows.Add(mr);
                     legend.Children.Add(mr);
                 }
@@ -249,26 +251,25 @@ namespace ServerPerf
         {
             var dock = (DockPanel)((Grid)row.Child).Children[0];
             bool member = (bool)row.Tag;
-            if (chevron != null)
-            {
-                var ch = Text(chevron.Value ? "▾" : "▸", 12, Theme.Dim);
-                ch.Margin = new Thickness(6, 0, 0, 0);
-                ch.Tag = "chevron";
-                DockPanel.SetDock(ch, Dock.Right);
-                dock.Children.Add(ch);
-            }
             var line = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
             line.Inlines.Add(new System.Windows.Documents.Run(name) { Foreground = Theme.Title, FontSize = member ? 12.5 : 13 });
             if (!string.IsNullOrEmpty(detail))
                 line.Inlines.Add(new System.Windows.Documents.Run("   " + detail) { Foreground = Theme.Dim, FontSize = member ? 11.5 : 12 });
+            if (chevron != null)
+                line.Inlines.Add(new System.Windows.Documents.Run(Chevron(chevron.Value)) { Foreground = Theme.Dim, FontSize = 12 });
             dock.Children.Add(line);
         }
+
+        static string Chevron(bool open) { return open ? "   ▾" : "   ▸"; }
 
         static void SetChevron(Border row, bool open)
         {
             var dock = (DockPanel)((Grid)row.Child).Children[0];
-            foreach (var c in dock.Children.OfType<TextBlock>())
-                if ((c.Tag as string) == "chevron") c.Text = open ? "▾" : "▸";
+            foreach (var t in dock.Children.OfType<TextBlock>())
+            {
+                var last = t.Inlines.LastInline as System.Windows.Documents.Run;
+                if (last != null && (last.Text == Chevron(true) || last.Text == Chevron(false))) last.Text = Chevron(open);
+            }
         }
 
         static readonly Brush RowHover = new SolidColorBrush(Color.FromRgb(0x26, 0x2a, 0x31));
