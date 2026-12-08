@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'desktop/**'
+      - 'docs/demo/make_instances_demo.py'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
@@ -27,6 +28,18 @@ jobs:
         with:
           name: ServerPerfApp
           path: desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe
+      # Pictures of the Instances tab drawn from made-up readings (docs/demo), at a few window widths.
+      - name: Draw the Instances preview
+        shell: pwsh
+        run: |
+          python docs/demo/make_instances_demo.py demo-instances.jsonl
+          $p = Start-Process desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe -ArgumentList '--preview-instances','demo-instances.jsonl','preview','1240,1000,760,560' -Wait -PassThru -NoNewWindow
+          Get-ChildItem preview
+          if ($p.ExitCode -ne 0) { throw "preview failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instances-preview
+          path: preview/*.png
       # Each branch gets a release tagged app-<branch> holding the latest .exe,
       # which windows/install.ps1 downloads (app-main for the main branch).
       - name: Publish the .exe
