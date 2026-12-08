@@ -127,6 +127,7 @@ main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(sa
 /* instances */
 .inst { display: flex; flex-direction: column; gap: 8px; }
 .inst.stopped { opacity: .55; }
+#instBody .grid { align-items: stretch; }   /* cards in a row line up at the bottom */
 .inst .name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inst .meta { font-size: 12.5px; color: var(--dim); }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
@@ -542,12 +543,20 @@ function systemCard(s) {
 }
 
 /* ---------- instances ---------- */
+// A small tag when a VM's numbers come from outside it (no agent) or from the Windows reporter.
+function agentPill(i) {
+  if (i.agent !== false) return "";
+  return i.reporter
+    ? `<span class="pill" title="The ServerPerf reporter inside Windows reports its own memory, processes and disk use. CPU is its QEMU process's time on the server.">Windows reporter</span>`
+    : `<span class="pill warn" title="No agent inside, so CPU and memory are as the server sees them: CPU is its QEMU process's time on the server; memory is the server RAM it holds. Install agent in the desktop app fixes that.">No agent</span>`;
+}
+
 function renderInstances(r) {
   const all = r.instances || [], errs = r.instance_errors || [];
   const run = all.filter(i => i.status === "running"), stop = all.filter(i => i.status !== "running");
   const tile = i => `<div class="card inst ${i.status === "running" ? "" : "stopped"}">
     <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span class="name" title="${esc(i.name)}">${esc(i.name)}</span>
-      <span class="pill ${i.status === "running" ? "good" : ""}">${esc(i.status)}</span></div>
+      <span style="display:flex;gap:6px">${agentPill(i)}<span class="pill ${i.status === "running" ? "good" : ""}">${esc(i.status)}</span></span></div>
     <div class="meta">${i.type === "vm" ? "Virtual machine" : "Container"} · ${esc(i.source)}${i.image ? " · " + esc(i.image) : ""}${i.ipv4 ? " · " + esc(i.ipv4) : ""}</div>
     ${i.status === "running" ? `<div><div class="row" style="border:0"><span class="dim">CPU</span><span class="num">${pct(i.cpu_percent)} <span class="faint">of ${i.cpu_limit || "?"} core${i.cpu_limit === 1 ? "" : "s"}</span></span></div>${bar(i.cpu_percent)}</div>
     <div><div class="row" style="border:0"><span class="dim">Memory</span><span class="num">${bytes(i.mem_used_bytes)}${i.mem_limit_bytes ? " <span class='faint'>of " + bytes(i.mem_limit_bytes) + "</span>" : ""}</span></div>
@@ -556,8 +565,7 @@ function renderInstances(r) {
       ${i.status === "running" && i.rx_bps != null ? `<dt>Network</dt><dd class="num">↓ ${rate(i.rx_bps)} · ↑ ${rate(i.tx_bps)}</dd>` : ""}
       ${i.processes != null ? `<dt>Processes</dt><dd class="num">${i.processes}</dd>` : ""}
       ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}</dl>
-    ${i.agent === false ? (i.reporter ? `<div class="meta faint" title="The ServerPerf reporter inside Windows reports its own memory, processes and disk use. CPU is its QEMU process's time on the server.">Memory, processes and disk from the ServerPerf reporter inside Windows</div>`
-      : `<div class="meta faint" title="The agent isn't running inside this VM. CPU is its QEMU process's time on the server; memory is the server RAM it holds. Install agent in the desktop app fixes that.">No agent inside: CPU and memory as the server sees them</div>`) : ""}</div>`;
+    </div>`;
   $("#instBody").innerHTML = (errs.length ? `<div class="alerts">${errs.map(e => `<div class="alert warn"><b>NOTE</b><span>${esc(e)}</span></div>`).join("")}</div>` : "")
     + (run.length ? `<h2 class="section" style="margin-top:0">Running (${run.length})</h2><div class="grid">${run.map(tile).join("")}</div>` : "")
     + (stop.length ? `<h2 class="section">Stopped (${stop.length})</h2><div class="grid">${stop.map(tile).join("")}</div>` : "")

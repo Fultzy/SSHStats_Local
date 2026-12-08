@@ -20,69 +20,25 @@ namespace ServerPerf
             return new Button { Content = text, ToolTip = tip, FontSize = 12, Padding = new Thickness(10, 3, 10, 4), Margin = new Thickness(0, 0, 6, 0) };
         }
 
-        /// <summary>Buttons for one instance: Start, or Stop / Restart / Snapshot / Shell.</summary>
+        /// <summary>One thing an instance card can do: a button on the card or a line in its ••• menu.</summary>
+        class InstAction
+        {
+            public string Label, Tip;
+            public bool Enabled = true;
+            public Action Run;
+        }
+
+        /// <summary>
+        /// The buttons along the bottom of an instance card, on one line: Start or Stop, up to two
+        /// more of Desktop / Shell / Snapshots / Restart, and a ••• menu with everything else.
+        /// </summary>
         UIElement InstanceButtons(object i)
         {
-            string name = Json.Str(i, "name"), source = Json.Str(i, "source") ?? "incus";
-            bool running = Json.Str(i, "status") == "running";
-            var row = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+            string name = Json.Str(i, "name");
             Tuple<string, Color, DateTime> note;
             bool busy = instNotes.TryGetValue(name, out note) && note.Item3 == DateTime.MaxValue;
-            Action<string, string> add = (label, action) =>
-            {
-                var b = SmallButton(label);
-                b.IsEnabled = !busy;
-                b.Click += (s, e) => RunInstanceAction(action, name, source);
-                row.Children.Add(b);
-            };
-            if (!running) add("Start", "start");
-            else
-            {
-                add("Stop", "stop");
-                add("Restart", "restart");
-            }
-            if (source == "incus" || source == "lxd")
-            {
-                int n = Json.Arr(i, "snapshots").Length;
-                var sn = SmallButton("Snapshots" + (n > 0 ? " (" + n + ")" : ""), "Take, restore or delete snapshots of " + name);
-                sn.IsEnabled = !busy;
-                sn.Click += (s, e) => ShowSnapshots(name, source);
-                row.Children.Add(sn);
-            }
-            string rdpUser = Json.Str(i, "rdp_user");
-            if (running && rdpUser == null && source == "incus" && Json.Str(i, "type") == "vm")
-            {
-                bool isWindows = Json.Str(i, "os") == "windows";
-                var setup = SmallButton("Set up desktop", isWindows ? "Turn on Remote Desktop in " + name + " so the Desktop button can open it"
-                    : "Install Remote Desktop (xrdp) inside " + name + " so the Desktop button can open it");
-                setup.Click += (s, e) => ShowDesktopSetup(name, isWindows);
-                row.Children.Add(setup);
-            }
-            if (running && rdpUser != null)
-            {
-                var dk = SmallButton("Desktop", "Open " + name + "'s desktop in Windows Remote Desktop (sign in as " + rdpUser + ")");
-                dk.Click += (s, e) => OpenDesktop(name, Json.Str(i, "ipv4"), rdpUser);
-                row.Children.Add(dk);
-            }
-            bool isVm = source == "incus" && Json.Str(i, "type") == "vm";
-            bool winVm = Json.Str(i, "os") == "windows";
-            bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
-            bool noReporter = Json.Get(i, "reporter") is bool && !(bool)Json.Get(i, "reporter");
-            if (running && isVm && (winVm ? noReporter : noAgent))
-            {
-                var ag = SmallButton("Install agent", winVm
-                    ? "Install the ServerPerf reporter inside " + name + " so the card shows Windows' own memory, processes and disk use"
-                    : "Install the incus agent inside " + name + " for full stats and the Shell button");
-                ag.Click += (s, e) => ShowAgentSetup(name, winVm);
-                row.Children.Add(ag);
-            }
-            if (running && !(isVm && noAgent))
-            {
-                var sh = SmallButton("Shell", "Open a terminal inside " + name);
-                sh.Click += (s, e) => OpenInstanceShell(name, source);
-                row.Children.Add(sh);
-            }
-            row.Children.Add(MoreButton(i, busy));
+            var row = InstanceActions(i, busy);
+            row.Margin = new Thickness(0, 10, 0, 0);
             if (note != null && (note.Item3 == DateTime.MaxValue || note.Item3 > DateTime.Now))
             {
                 var t = Text(note.Item1, 12, Theme.B(note.Item2));
@@ -93,6 +49,73 @@ namespace ServerPerf
                 sp.Children.Add(t);
                 return sp;
             }
+            return row;
+        }
+
+        ActionRow InstanceActions(object i, bool busy)
+        {
+            string name = Json.Str(i, "name"), source = Json.Str(i, "source") ?? "incus";
+            bool running = Json.Str(i, "status") == "running";
+            bool incus = source == "incus" || source == "lxd";
+            bool isVm = source == "incus" && Json.Str(i, "type") == "vm";
+            bool winVm = Json.Str(i, "os") == "windows";
+            bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
+            bool noReporter = Json.Get(i, "reporter") is bool && !(bool)Json.Get(i, "reporter");
+            string rdpUser = Json.Str(i, "rdp_user");
+
+            InstAction power = running
+                ? new InstAction { Label = "Stop", Tip = "Shut " + name + " down cleanly", Enabled = !busy, Run = () => RunInstanceAction("stop", name, source) }
+                : new InstAction { Label = "Start", Tip = "Start " + name, Enabled = !busy, Run = () => RunInstanceAction("start", name, source) };
+            // The rest, most useful first: the first two that apply become buttons, the others go in the menu.
+            var rest = new List<InstAction>();
+            if (running && rdpUser != null)
+                rest.Add(new InstAction { Label = "Desktop", Tip = "Open " + name + "'s desktop in Windows Remote Desktop (sign in as " + rdpUser + ")",
+                    Run = () => OpenDesktop(name, Json.Str(i, "ipv4"), rdpUser) });
+            if (running && !(isVm && noAgent))
+                rest.Add(new InstAction { Label = "Shell", Tip = "Open a terminal inside " + name, Run = () => OpenInstanceShell(name, source) });
+            if (incus)
+            {
+                int n = Json.Arr(i, "snapshots").Length;
+                rest.Add(new InstAction { Label = "Snapshots" + (n > 0 ? " (" + n + ")" : ""), Tip = "Take, restore or delete snapshots of " + name,
+                    Enabled = !busy, Run = () => ShowSnapshots(name, source) });
+            }
+            if (running)
+                rest.Add(new InstAction { Label = "Restart", Tip = "Restart " + name + " (asks first)", Enabled = !busy, Run = () => RunInstanceAction("restart", name, source) });
+            if (running && rdpUser == null && isVm)
+                rest.Add(new InstAction { Label = "Set up desktop...", Tip = winVm ? "Turn on Remote Desktop in " + name + " so the Desktop button can open it"
+                    : "Install Remote Desktop (xrdp) inside " + name + " so the Desktop button can open it", Run = () => ShowDesktopSetup(name, winVm) });
+            if (running && isVm && (winVm ? noReporter : noAgent))
+                rest.Add(new InstAction { Label = "Install agent...", Tip = winVm
+                    ? "Install the ServerPerf reporter inside " + name + " so the card shows Windows' own memory, processes and disk use"
+                    : "Install the incus agent inside " + name + " for full stats and the Shell button", Run = () => ShowAgentSetup(name, winVm) });
+
+            // Only plain actions become buttons; the "..." ones (they open a window) stay in the menu.
+            var buttons = new List<InstAction> { power };
+            buttons.AddRange(rest.Where(a => !a.Label.EndsWith("...")).Take(2));
+            var menuOnly = rest.Where(a => !buttons.Contains(a)).ToList();
+
+            var more = SmallButton("•••", "More actions");
+            more.Margin = new Thickness(0);
+            more.Padding = new Thickness(10, 3, 10, 4);
+            more.IsEnabled = !busy;
+            var row = new ActionRow(more);
+            foreach (var a in buttons)
+            {
+                var b = SmallButton(a.Label, a.Tip);
+                b.IsEnabled = a.Enabled;
+                var act = a;
+                b.Click += (s, e) => act.Run();
+                b.Tag = a;
+                row.Add(b);
+            }
+            row.MakeMenu = () => InstanceMenu(i, row.Hidden.Select(b => (InstAction)b.Tag).Concat(menuOnly).ToList());
+            more.Click += (s, e) =>
+            {
+                var menu = row.MakeMenu();
+                menu.PlacementTarget = more;
+                TrackMenu(menu);
+                menu.IsOpen = true;
+            };
             return row;
         }
 

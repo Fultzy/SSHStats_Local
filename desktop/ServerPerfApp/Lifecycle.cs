@@ -12,45 +12,44 @@ namespace ServerPerf
     /// <summary>The More menu on an instance: force stop, rename, change CPU / memory / disk, delete.</summary>
     partial class MainWindow
     {
-        Button MoreButton(object i, bool busy)
+        /// <summary>
+        /// An instance card's ••• menu: first the card's actions that aren't buttons (or didn't fit),
+        /// then force stop, rename, size, roll back, automatic snapshots and delete.
+        /// </summary>
+        ContextMenu InstanceMenu(object i, List<InstAction> first)
         {
             string name = Json.Str(i, "name"), source = Json.Str(i, "source") ?? "incus";
             bool running = Json.Str(i, "status") == "running";
-            var more = SmallButton("More ▾", "Force stop, rename, change size, delete");
-            more.IsEnabled = !busy;
-            more.Click += (s, e) =>
+            var menu = new ContextMenu
             {
-                var menu = new ContextMenu
-                {
-                    Background = Theme.B(Color.FromRgb(0x26, 0x2a, 0x31)), Foreground = Theme.Text, BorderBrush = Theme.CardEdge,
-                    PlacementTarget = more, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
-                };
-                Action<string, bool, string, Action> item = (label, enabled, tip, act) =>
-                {
-                    var mi = new MenuItem { Header = label, Foreground = Theme.Text, IsEnabled = enabled, ToolTip = tip };
-                    ToolTipService.SetShowOnDisabled(mi, true);
-                    mi.Click += (s2, e2) => act();
-                    menu.Items.Add(mi);
-                };
-                item("Force stop", running, running ? "Like pulling the plug: for an instance that won't stop" : "It isn't running", () => RunInstanceAction("force-stop", name, source));
-                if (source == "incus" || source == "lxd")
-                {
-                    item("Rename...", !running && !name.Contains("/"), running ? "Stop it first" : null, () => RenameInstance(name, source));
-                    item("CPU, memory and disk...", !name.Contains("/"), null, () => EditLimits(i));
-                    menu.Items.Add(new Separator());
-                    var target = RollbackTarget(i);
-                    item(target == null ? "Roll back to last snapshot" : "Roll back to " + target.Name + " (" +
-                        (target.Created == null ? "?" : Fmt.Span(Math.Max(0, (DateTime.UtcNow - target.Created.Value).TotalSeconds)) + " ago") + ")...",
-                        target != null, target == null ? "No snapshot yet" : "Undo everything since that snapshot (asks first)", () => QuickRollback(i));
-                    item("Automatic snapshots...", true, "How often Incus takes a snapshot by itself, and how long it keeps each",
-                        () => EditSnapshotSchedule(name, source, Json.Obj(i, "snap_schedule")));
-                }
-                menu.Items.Add(new Separator());
-                item("Delete...", !running, running ? "Stop it first" : "Delete it for good", () => DeleteInstance(name, source, Json.Arr(i, "snapshots").Length));
-                TrackMenu(menu);
-                menu.IsOpen = true;
+                Background = Theme.B(Color.FromRgb(0x26, 0x2a, 0x31)), Foreground = Theme.Text, BorderBrush = Theme.CardEdge,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
             };
-            return more;
+            Action<string, bool, string, Action> item = (label, enabled, tip, act) =>
+            {
+                var mi = new MenuItem { Header = label, Foreground = Theme.Text, IsEnabled = enabled, ToolTip = tip };
+                ToolTipService.SetShowOnDisabled(mi, true);
+                mi.Click += (s2, e2) => act();
+                menu.Items.Add(mi);
+            };
+            foreach (var a in first) item(a.Label, a.Enabled, a.Tip, a.Run);
+            if (first.Count > 0) menu.Items.Add(new Separator());
+            item("Force stop", running, running ? "Like pulling the plug: for an instance that won't stop" : "It isn't running", () => RunInstanceAction("force-stop", name, source));
+            if (source == "incus" || source == "lxd")
+            {
+                item("Rename...", !running && !name.Contains("/"), running ? "Stop it first" : null, () => RenameInstance(name, source));
+                item("CPU, memory and disk...", !name.Contains("/"), null, () => EditLimits(i));
+                menu.Items.Add(new Separator());
+                var target = RollbackTarget(i);
+                item(target == null ? "Roll back to last snapshot" : "Roll back to " + target.Name + " (" +
+                    (target.Created == null ? "?" : Fmt.Span(Math.Max(0, (DateTime.UtcNow - target.Created.Value).TotalSeconds)) + " ago") + ")...",
+                    target != null, target == null ? "No snapshot yet" : "Undo everything since that snapshot (asks first)", () => QuickRollback(i));
+                item("Automatic snapshots...", true, "How often Incus takes a snapshot by itself, and how long it keeps each",
+                    () => EditSnapshotSchedule(name, source, Json.Obj(i, "snap_schedule")));
+            }
+            menu.Items.Add(new Separator());
+            item("Delete...", !running, running ? "Stop it first" : "Delete it for good", () => DeleteInstance(name, source, Json.Arr(i, "snapshots").Length));
+            return menu;
         }
 
         /// <summary>Run an instance action that takes an argument, showing progress on the instance's card.</summary>

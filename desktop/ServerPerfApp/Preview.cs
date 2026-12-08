@@ -59,6 +59,27 @@ namespace ServerPerf
                 Save(root, width, 0, Path.Combine(outDir, "instances-" + width + ".png"));
             }
 
+            // The ••• menu of the last running VM card, drawn on its own (a real menu is a separate popup window).
+            var vm = Json.Arr(last, "instances").LastOrDefault(i => Json.Str(i, "type") == "vm" && Json.Str(i, "status") == "running");
+            if (vm != null)
+            {
+                try
+                {
+                    var row = w.InstanceActions(vm, false);
+                    var menu = row.MakeMenu();
+                    var items = menu.Items.Cast<object>().ToList();
+                    menu.Items.Clear();
+                    var standIn = new Menu { Background = menu.Background, Foreground = menu.Foreground, BorderBrush = menu.BorderBrush, BorderThickness = new Thickness(1), Padding = new Thickness(2) };
+                    standIn.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(StackPanel)));
+                    foreach (var it in items) standIn.Items.Add(it);
+                    var holder = new Border { Background = Theme.Back, Padding = new Thickness(12), Child = standIn };
+                    Save(holder, 0, 0, Path.Combine(outDir, "instance-menu.png"));
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine("menu preview skipped: " + e.Message);
+                }
+            }
             return 0;
         }
 
@@ -69,7 +90,7 @@ namespace ServerPerf
             double h = height > 0 ? height : Math.Ceiling(e.DesiredSize.Height);
             double wd = width > 0 ? width : Math.Ceiling(e.DesiredSize.Width);
             // The pages sit in scroll viewers, which ask for no height of their own: give them room.
-            if (h < 200) h = 1100;
+            if (width > 0 && h < 200) h = 1100;
             e.Arrange(new Rect(0, 0, wd, h));
             e.UpdateLayout();
             var bmp = new RenderTargetBitmap((int)wd, (int)h, 96, 96, PixelFormats.Pbgra32);

@@ -231,4 +231,64 @@ namespace ServerPerf
             return d;
         }
     }
+
+    /// <summary>
+    /// A card's row of buttons that never wraps: the buttons sit on the left and a "•••" button
+    /// on the right, like the header's tab strip. Buttons that don't fit the width move into the
+    /// ••• menu, last ones first; Hidden lists them so the menu can show them at the top.
+    /// </summary>
+    class ActionRow : Panel
+    {
+        readonly List<Button> buttons = new List<Button>();
+        readonly HashSet<Button> hidden = new HashSet<Button>();
+        public readonly Button More;
+        /// <summary>Builds the ••• menu (the caller opens it).</summary>
+        public Func<ContextMenu> MakeMenu;
+
+        public ActionRow(Button more)
+        {
+            More = more;
+            InternalChildren.Add(more);
+        }
+
+        public void Add(Button b)
+        {
+            buttons.Add(b);
+            InternalChildren.Insert(InternalChildren.Count - 1, b);
+        }
+
+        public List<Button> Hidden { get { return buttons.FindAll(hidden.Contains); } }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            var inf = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            More.Measure(inf);
+            double h = More.DesiredSize.Height, used = 0;
+            double budget = double.IsInfinity(available.Width) ? double.PositiveInfinity : available.Width - More.DesiredSize.Width;
+            hidden.Clear();
+            foreach (var b in buttons)
+            {
+                b.Measure(inf);
+                h = Math.Max(h, b.DesiredSize.Height);
+                if (hidden.Count > 0 || used + b.DesiredSize.Width > budget) { hidden.Add(b); continue; }
+                used += b.DesiredSize.Width;
+            }
+            double w = double.IsInfinity(available.Width) ? used + More.DesiredSize.Width : available.Width;
+            return new Size(w, h);
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            double x = 0;
+            foreach (var b in buttons)
+            {
+                if (hidden.Contains(b)) { b.Arrange(new Rect(0, 0, 0, 0)); continue; }
+                b.Arrange(new Rect(x, 0, b.DesiredSize.Width, final.Height));
+                x += b.DesiredSize.Width;
+            }
+            double mw = More.DesiredSize.Width;
+            More.Arrange(new Rect(Math.Max(x, final.Width - mw), 0, mw, final.Height));
+            return final;
+        }
+    }
 }
