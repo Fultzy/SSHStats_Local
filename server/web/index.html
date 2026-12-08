@@ -629,7 +629,7 @@ function drawHistory() {
   add("UPS battery", "pct", group("ups_charge:"), { max: 100 });
   add("UPS load", "pct", group("ups_load:"), { max: 100 });
   add("Fans", "rpm", group("fan:"));
-  add("Temperatures", "deg", fold(sensorEntries()), { note: "Shading shows the highs and lows. Point at a name to pick out its line." });
+  add("Temperatures", "deg", fold(sensorEntries()), { note: "Point at a name to pick out its line and its short peaks." });
   add("iDRAC temperatures", "deg", group("ipmi_temp:"));
   const drv = driveEntries();
   add("Drive temperatures", "deg", drv.length >= 3 ? [{ name: "All drives", detail: drv.length + " drives", members: drv }] : drv,

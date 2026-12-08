@@ -1102,7 +1102,7 @@ namespace ServerPerf
             // RAM 1..4 and the like share one shaded range; its row opens to show each one.
             var tentries = FoldNumbered(tlist.Select(t => HE(t.Item1, t.Item2, t.Item3)).ToList(),
                 (b, n) => b == "RAM" ? n + " modules" : n + " sensors");
-            HistoryCard("Temperatures", "Shading shows the highs and lows. Point at a name to pick out its line.",
+            HistoryCard("Temperatures", "Point at a name to pick out its line and its short peaks.",
                 tentries, 0, 0, deg, series, stats, bands, vals, times, tf, true, 140);
             chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 0, pct);
             var driveTemps = series.Keys.Where(k => k.StartsWith("drive_temp:")).OrderBy(k => k).ToList();
