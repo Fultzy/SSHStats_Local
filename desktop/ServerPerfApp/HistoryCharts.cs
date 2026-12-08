@@ -130,7 +130,8 @@ namespace ServerPerf
             {
                 if (e.Members == null)
                 {
-                    var s = new Series(e.Name, vals(e.Key), e.Color) { Lo = band(e.Key, "lo"), Hi = band(e.Key, "hi") };
+                    // Peaks around the average show only while its legend row is pointed at; the hover readout gives them too.
+                    var s = new Series(e.Name, vals(e.Key), e.Color) { Lo = band(e.Key, "lo"), Hi = band(e.Key, "hi"), BandOnHighlight = true };
                     if (s.Lo == null || s.Hi == null || s.Lo.Length != s.Values.Length) { s.Lo = s.Hi = null; }
                     e.Series = s;
                     all.Add(s);
@@ -173,6 +174,15 @@ namespace ServerPerf
 
             // Legend: one row per line or group, with min / avg / max.
             var legend = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            // Wide enough for the longest value ("379.0 MB/s"), so the columns don't run together.
+            double colW = 64;
+            foreach (var k in entries.SelectMany(e => e.Members != null ? e.Members.Select(m => m.Key) : new[] { e.Key }))
+                foreach (var w in new[] { "min", "avg", "max" })
+                {
+                    double? v = Json.Num(Json.Get(stats, k), w);
+                    if (v != null) colW = Math.Max(colW, MeasureWidth(f(v.Value), 13) + 14);
+                }
+            legendCol = colW;
             legend.Children.Add(LegendRow(null, new[] { "min", "avg", "max" }, false, true));
             Func<HEntry, double?[]> stat = e =>
             {
@@ -190,6 +200,7 @@ namespace ServerPerf
                 var row = LegendRow(Swatch(e), txt(stat(e)), false, false);
                 SetLabel(row, e.Name, e.Detail, e.Members != null ? openGroups.Contains(title + "/" + e.Name) : (bool?)null);
                 HoverHighlights(row, chart, e.Series);
+                if (e.Name == shotHighlight) { chart.Highlight = e.Series; row.Background = RowHover; }
                 legend.Children.Add(row);
                 if (e.Members == null) continue;
                 var memberRows = new List<FrameworkElement>();
@@ -228,7 +239,7 @@ namespace ServerPerf
         {
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition());
-            foreach (var _ in values) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+            foreach (var _ in values) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(legendCol) });
             var name = new DockPanel { LastChildFill = true, Margin = new Thickness(member ? 18 : 0, 0, 8, 0) };
             if (swatch != null) { DockPanel.SetDock(swatch, Dock.Left); name.Children.Add(swatch); }
             g.Children.Add(name);
@@ -270,6 +281,14 @@ namespace ServerPerf
                 var last = t.Inlines.LastInline as System.Windows.Documents.Run;
                 if (last != null && (last.Text == Chevron(true) || last.Text == Chevron(false))) last.Text = Chevron(open);
             }
+        }
+
+        [ThreadStatic] static double legendCol;
+
+        static double MeasureWidth(string s, double size)
+        {
+            var t = new FormattedText(s, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), size, Brushes.White, 1.0);
+            return t.Width;
         }
 
         static readonly Brush RowHover = new SolidColorBrush(Color.FromRgb(0x26, 0x2a, 0x31));
