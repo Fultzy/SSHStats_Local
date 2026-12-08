@@ -219,6 +219,17 @@ class H(BaseHTTPRequestHandler):
             self.send(200, history((q.get("span") or ["24h"])[0], int((q.get("points") or ["300"])[0])))
         elif u.path == "/api/backups":
             self.send(200, backups())
+        elif u.path == "/api/network":
+            self.send(200, network())
+        elif u.path in STATIC:
+            name, ctype = STATIC[u.path]
+            with open(os.path.join(os.path.dirname(PAGE), name), "rb") as f:
+                b = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
         elif u.path == "/api/live":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -235,6 +246,40 @@ class H(BaseHTTPRequestHandler):
                 pass
         else:
             self.send(404, {"error": "not found"})
+
+
+STATIC = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/sw.js": ("sw.js", "text/javascript"),
+    "/favicon.svg": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+    "/icons/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+}
+
+
+def network():
+    r = lambda lo, hi: int(random.uniform(lo, hi))
+    return {
+        "root": True, "conntrack": "ok", "connections_total": 5, "time_wait": 2, "loopback": 14, "forwarded_total": 2,
+        "interfaces": [
+            {"name": "eno1", "kind": "physical", "counted": True, "addresses": ["192.168.1.20/24"], "state": "up", "speed_mbps": 1000, "rx_bps": r(2e5, 3e6), "tx_bps": r(5e4, 6e5)},
+            {"name": "incusbr0", "kind": "bridge", "counted": False, "addresses": ["10.42.0.1/24"], "state": "up", "rx_bps": r(1e4, 2e5), "tx_bps": r(1e5, 2e6)},
+            {"name": "tap3f2a", "kind": "tap", "counted": False, "master": "incusbr0", "addresses": [], "state": "up", "rx_bps": r(1e3, 5e4), "tx_bps": r(1e3, 5e4)},
+        ],
+        "programs": [{"process": "plexmediaserver", "connections": 3, "rx_bps": r(1e4, 1e5), "tx_bps": r(1e6, 3e6)},
+                     {"process": "sshd", "connections": 1, "rx_bps": r(100, 2000), "tx_bps": r(1000, 9000)}],
+        "listening": [{"port": 22, "proto": "tcp", "process": "sshd", "address": "0.0.0.0"},
+                      {"port": 8765, "proto": "tcp", "process": "python3", "address": "192.168.1.20"},
+                      {"port": 32400, "proto": "tcp", "process": "plexmediaserver", "address": "0.0.0.0"}],
+        "connections": [
+            {"direction": "in", "remote": "192.168.1.50", "where": "lan", "lport": 22, "proto": "tcp", "process": "sshd", "user": "root", "rx_bps": r(100, 2000), "tx_bps": r(1000, 9000), "rx_bytes": 2.1 * MB, "tx_bytes": 48 * MB},
+            {"direction": "in", "remote": "192.168.1.61", "where": "lan", "lport": 8765, "proto": "tcp", "process": "python3", "note": "this browser", "rx_bps": 300, "tx_bps": 4200, "rx_bytes": 90000, "tx_bytes": 3.1 * MB},
+            {"direction": "out", "remote": "203.0.113.40", "name": "plex.tv", "where": "internet", "rport": 443, "proto": "tcp", "process": "plexmediaserver", "rx_bps": r(1e3, 1e4), "tx_bps": r(1e3, 1e4), "rx_bytes": 5 * MB, "tx_bytes": 1 * MB},
+        ],
+        "forwarded": [{"direction": "out", "instance": "pihole", "remote": "198.51.100.7", "where": "internet", "rport": 53, "proto": "udp", "rx_bps": 800, "tx_bps": 500}],
+    }
 
 
 STEP = 2.0

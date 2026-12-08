@@ -231,6 +231,11 @@ if [ "$WEB" = 1 ]; then
     mkdir -p "$DIR/web"
     fetch "$RAW/serverperf-web.py" "$DIR/serverperf-web.py.new" && mv "$DIR/serverperf-web.py.new" "$DIR/serverperf-web.py"
     fetch "$RAW/web/index.html" "$DIR/web/index.html.new" && mv "$DIR/web/index.html.new" "$DIR/web/index.html"
+    # Phone home-screen app: manifest, service worker and icons.
+    mkdir -p "$DIR/web/icons"
+    for f in manifest.webmanifest sw.js icons/icon-192.png icons/icon-512.png icons/icon-maskable-512.png icons/apple-touch-icon.png; do
+        fetch "$RAW/web/$f" "$DIR/web/$f.new" && mv "$DIR/web/$f.new" "$DIR/web/$f" || echo "  (couldn't download web/$f; the home-screen icon may be missing)" >&2
+    done
     if [ -n "$WEB_PORT" ]; then python3 "$DIR/serverperf-web.py" --save --port "$WEB_PORT" >/dev/null; fi
     WEB_PW=""
     if [ "$WEB_NEWPW" = 1 ] || ! python3 "$DIR/serverperf-web.py" --has-password; then

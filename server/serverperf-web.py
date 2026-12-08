@@ -283,9 +283,19 @@ class Cached:
 class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    tls = False
+
+    def handle_error(self, request, client_address):
+        # A phone that drops off Wi-Fi, or a browser that refuses the certificate, isn't worth a traceback.
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionError, TimeoutError)) or type(e).__module__ == "ssl":
+            return
+        super().handle_error(request, client_address)
 
 
 def make_handler(ss, live, guard, backups, page_path, net):
+    web_dir = os.path.dirname(page_path)
+
     class H(BaseHTTPRequestHandler):
         server_version = "ServerPerf"
         sys_version = ""
@@ -303,7 +313,7 @@ def make_handler(ss, live, guard, backups, page_path, net):
             if isinstance(body, str):
                 body = body.encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", ctype + ("; charset=utf-8" if "json" in ctype or "html" in ctype else ""))
+            self.send_header("Content-Type", ctype + ("; charset=utf-8" if "json" in ctype or "html" in ctype or "javascript" in ctype else ""))
             self.send_header("Content-Length", str(len(body)))
             self.security_headers()
             for k, v in (extra or {}).items():
@@ -364,6 +374,16 @@ def make_handler(ss, live, guard, backups, page_path, net):
                     return self.send(500, "Dashboard page missing: %s (run install.sh again)" % page_path, "text/plain")
             if u.path == "/favicon.svg":
                 return self.send(200, FAVICON, "image/svg+xml")
+            if u.path in STATIC:
+                # Home-screen app files (manifest, icons, service worker). No login needed: nothing private in them.
+                name, ctype = STATIC[u.path]
+                try:
+                    with open(os.path.join(web_dir, name), "rb") as f:
+                        body = f.read()
+                except OSError:
+                    return self.send(404, {"error": "not found"})
+                extra = {"Service-Worker-Allowed": "/"} if name == "sw.js" else None
+                return self.send(200, body, ctype, extra)
             if not u.path.startswith("/api/"):
                 return self.send(404, {"error": "not found"})
             if u.path == "/api/me":
@@ -422,7 +442,7 @@ def make_handler(ss, live, guard, backups, page_path, net):
             except ValueError:
                 body = {}
             ip = self.client_address[0]
-            secure = "; Secure" if c.get("https") else ""
+            secure = "; Secure" if getattr(self.server, "tls", False) else ""
             if u.path == "/api/login":
                 left = guard.wait_left(ip)
                 if left:
@@ -480,6 +500,17 @@ def make_handler(ss, live, guard, backups, page_path, net):
     return H
 
 
+# Files the phone "add to home screen" app needs, served from web/ next to index.html.
+STATIC = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/sw.js": ("sw.js", "text/javascript"),
+    "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+    "/icons/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+    "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+}
+
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#14161a"/>'
            '<rect x="6" y="17" width="4" height="9" rx="1.5" fill="#26a69a"/><rect x="12" y="12" width="4" height="14" rx="1.5" fill="#29b6c6"/>'
            '<rect x="18" y="8" width="4" height="18" rx="1.5" fill="#3fb0e8"/><rect x="24" y="5" width="4" height="21" rx="1.5" fill="#4fc3f7"/></svg>')
@@ -489,7 +520,45 @@ def url_for(c):
     host = bind_address(c)
     if host in ("0.0.0.0", "::", ""):
         host = lan_address() or socket.gethostname()
-    return "http://%s:%d/" % (host, int(c.get("port") or DEFAULT_PORT))
+    if tls_files(c):
+        host = c.get("tls_host") or host
+    return "%s://%s:%d/" % ("https" if tls_files(c) else "http", host, int(c.get("port") or DEFAULT_PORT))
+
+
+def tls_files(c):
+    """(cert, key) when HTTPS is set up, else None."""
+    cert, key = c.get("tls_cert"), c.get("tls_key")
+    return (cert, key) if cert and key else None
+
+
+def reload_cert(ctx, c):
+    """Pick up a renewed certificate (Tailscale and Let's Encrypt ones last 90 days) without a restart."""
+    cert, key = (os.path.expanduser(x) for x in tls_files(c))
+    def stamp():
+        try:
+            return (os.path.getmtime(cert), os.path.getmtime(key))
+        except OSError:
+            return None
+    seen = stamp()
+    while True:
+        time.sleep(3600)
+        now = stamp()
+        if now and now != seen:
+            try:
+                ctx.load_cert_chain(cert, key)
+                seen = now
+                sys.stderr.write("serverperf-web: loaded the renewed certificate\n")
+            except (OSError, ValueError) as e:
+                sys.stderr.write("serverperf-web: renewed certificate didn't load (%s)\n" % e)
+
+
+def tls_context(c):
+    import ssl
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    cert, key = tls_files(c)
+    ctx.load_cert_chain(os.path.expanduser(cert), os.path.expanduser(key))
+    return ctx
 
 
 def serve(args):
@@ -517,7 +586,19 @@ def serve(args):
                 host = bind_address(load_config())
     if httpd is None:
         raise SystemExit(1)
-    sys.stderr.write("serverperf-web: dashboard on http://%s:%d/\n" % (host, port))
+    scheme = "http"
+    if tls_files(c):
+        try:
+            ctx = tls_context(c)
+            # The handshake then happens in each request's own thread, so a slow phone can't hold up the others.
+            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
+            httpd.tls = True
+            scheme = "https"
+            threading.Thread(target=reload_cert, args=(ctx, c), daemon=True).start()
+        except (OSError, ValueError) as e:
+            # Stay reachable over plain HTTP rather than not at all; the log says why.
+            sys.stderr.write("serverperf-web: HTTPS is set up but the certificate can't be loaded (%s); serving plain HTTP\n" % e)
+    sys.stderr.write("serverperf-web: dashboard on %s://%s:%d/\n" % (scheme, host, port))
     httpd.serve_forever()
 
 
@@ -529,15 +610,32 @@ def main():
     ap.add_argument("--url", action="store_true", help="print the dashboard address")
     ap.add_argument("--port", type=int, help="port (default %d, or as saved)" % DEFAULT_PORT)
     ap.add_argument("--bind", help="address to listen on: lan (default), 0.0.0.0, 127.0.0.1 or an address")
-    ap.add_argument("--save", action="store_true", help="with --port/--bind: remember them in web.json")
+    ap.add_argument("--tls-cert", metavar="FILE", help="with --save: serve HTTPS with this certificate (PEM, full chain)")
+    ap.add_argument("--tls-key", metavar="FILE", help="with --save: the certificate's private key (PEM)")
+    ap.add_argument("--tls-host", metavar="NAME", help="with --save: the name on the certificate, used in the printed address")
+    ap.add_argument("--no-tls", action="store_true", help="with --save: go back to plain HTTP")
+    ap.add_argument("--save", action="store_true", help="with --port/--bind/--tls-*: remember them in web.json")
     args = ap.parse_args()
 
-    if args.save and (args.port or args.bind):
+    if args.save and (args.port or args.bind or args.tls_cert or args.tls_key or args.tls_host or args.no_tls):
         c = load_config()
         if args.port:
             c["port"] = args.port
         if args.bind:
             c["bind"] = args.bind
+        if args.no_tls:
+            for k in ("tls_cert", "tls_key", "tls_host"):
+                c.pop(k, None)
+        if args.tls_cert or args.tls_key:
+            if not (args.tls_cert and args.tls_key):
+                raise SystemExit("Give both --tls-cert and --tls-key.")
+            c["tls_cert"], c["tls_key"] = os.path.abspath(os.path.expanduser(args.tls_cert)), os.path.abspath(os.path.expanduser(args.tls_key))
+            try:
+                tls_context(c)
+            except (OSError, ValueError) as e:
+                raise SystemExit("That certificate and key don't load: %s" % e)
+        if args.tls_host:
+            c["tls_host"] = args.tls_host
         save_config(c)
         print("Saved. Restart with: sudo systemctl restart serverperf-web")
         return

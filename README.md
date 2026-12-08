@@ -573,6 +573,41 @@ password the first time. At the end it prints the address, for example
 - **Turn it off:** run install.sh with `--no-web`.
 - It only takes readings while a browser has it open, so it costs nothing when idle.
 
+### On your phone
+
+![The web dashboard on a phone](docs/screenshots/web-phone.png)
+
+On a phone the tabs move to a bar along the bottom, tables turn into stacked rows,
+and buttons are big enough to tap. It stops taking readings while the page is in
+the background, so it doesn't drain the battery or keep the server busy.
+
+**Add it to your home screen** so it opens like an app, full screen, with its own icon:
+
+- **iPhone / iPad (Safari):** tap Share, then **Add to Home Screen**. This works on
+  the plain `http://` address. You sign in once inside the home-screen app.
+- **Android (Chrome):** menu (⋮), then **Add to Home screen**. On the plain
+  `http://` address this makes a shortcut that opens in a Chrome tab. For a real
+  installed app (full screen, an **Install** button, and a "can't reach the server"
+  page when you're away from home), Chrome needs HTTPS; see below.
+
+**Optional HTTPS.** Browsers only treat a site as a full app over HTTPS, and they
+need a certificate they trust, so a self-made certificate won't do. If you use
+Tailscale, it can make a real certificate for the server's `*.ts.net` name (turn
+on HTTPS certificates in the Tailscale admin console first):
+
+```bash
+sudo tailscale cert --cert-file ~/serverperf/tls.crt --key-file ~/serverperf/tls.key yourserver.your-tailnet.ts.net
+sudo chown $USER ~/serverperf/tls.crt ~/serverperf/tls.key
+python3 ~/serverperf/serverperf-web.py --save --bind 0.0.0.0 --tls-cert ~/serverperf/tls.crt --tls-key ~/serverperf/tls.key --tls-host yourserver.your-tailnet.ts.net
+sudo systemctl restart serverperf-web
+```
+
+Then open `https://yourserver.your-tailnet.ts.net:8765/` on the phone (with
+Tailscale on). Any other certificate your devices trust works the same way.
+Tailscale certificates last 90 days: run the `tailscale cert` line again to renew
+(the dashboard picks up the new one within an hour). Go back to plain HTTP with
+`python3 ~/serverperf/serverperf-web.py --save --no-tls` and restart it.
+
 ## Desktop app
 
 `ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
