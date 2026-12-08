@@ -80,6 +80,18 @@ def live():
                     {"name": "sdb", "read_bps": int(wave(t, 30, 5 * MB, 24 * MB, 1, 2 * MB)), "write_bps": 0}],
         "network": [{"name": "eno1", "rx_bps": int(wave(t, 24, 0.4 * MB, 3.5 * MB, 0, MB / 4)), "tx_bps": int(wave(t, 30, 2 * MB, 9 * MB, 1.5, MB / 2))}],
         "instances": instances, "instance_errors": [],
+        "storage_pools": [
+            {"name": "fast", "source": "incus", "driver": "lvm", "backing": "fast-vg", "parent_mount": None,
+             "total_bytes": 1787 * GB, "used_bytes": 73 * GB, "free_bytes": 1714 * GB, "used_percent": 4.1,
+             "instances": [
+                 {"name": "apps", "type": "container", "status": "running", "used_bytes": int(3.6 * GB), "total_bytes": 49 * GB, "used_percent": 8.0, "mount": "/var/lib/incus/storage-pools/fast/containers/apps"},
+                 {"name": "dev", "type": "container", "status": "running", "used_bytes": 5 * GB, "total_bytes": 98 * GB, "used_percent": 5.4, "mount": "/var/lib/incus/storage-pools/fast/containers/dev"},
+                 {"name": "game", "type": "container", "status": "stopped", "used_bytes": int(6.1 * GB), "total_bytes": 49 * GB, "used_percent": 13.1, "mount": None},
+                 {"name": "desktop", "type": "vm", "status": "running", "used_bytes": int(6.3 * GB), "total_bytes": 40 * GB, "used_percent": 15.7, "mount": None},
+                 {"name": "win11", "type": "vm", "status": "running", "used_bytes": int(29.6 * GB), "total_bytes": 80 * GB, "used_percent": 37.0, "mount": None}]},
+            {"name": "default", "source": "incus", "driver": "dir", "backing": "/srv/media/incus", "parent_mount": "/srv/media",
+             "total_bytes": 3630 * GB, "used_bytes": 2470 * GB, "free_bytes": 1160 * GB, "used_percent": 68.0,
+             "instances": [{"name": "media", "type": "container", "status": "running", "used_bytes": int(12.4 * GB), "total_bytes": None, "used_percent": None, "mount": None}]}],
         "system": {"failed_units": [], "updates": 7, "security_updates": 2, "apt_checked": now - 5 * 3600, "reboot_required": False},
         "ipmi": {"time": now - 20, "age_seconds": 20, "power_watts": round(118 + cpu * 0.9 + gpu * 0.3),
                  "fans": [{"name": "Fan1", "rpm": 2280 + int(random.uniform(-40, 40)), "ok": 0}],

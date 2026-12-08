@@ -586,6 +586,92 @@ def storage_driver(exe, inst):
     return hit[1].get(pool)
 
 
+_pool_space_cache = {}   # exe -> (time, [pool dicts])
+
+
+def storage_pools(exe, source):
+    """Incus/LXD storage pools with their size and use, for the nested Storage card.
+    Polled at most every 30 seconds: the numbers move slowly."""
+    if not exe:
+        return []
+    hit = _pool_space_cache.get(exe)
+    if hit and time.time() - hit[0] < 30:
+        return [dict(p) for p in hit[1]]
+    out, err = run_json([exe, "storage", "list", "--format", "json"], timeout=10)
+    pools = []
+    try:
+        listed = json.loads(out or "[]") if not err else []
+    except ValueError:
+        listed = []
+    for p in listed if isinstance(listed, list) else []:
+        if not isinstance(p, dict) or not p.get("name") or not POOL_RE.match(p["name"]):
+            continue
+        cfg = p.get("config") or {}
+        res, rerr = run_json([exe, "query", "/1.0/storage-pools/%s/resources" % p["name"]], timeout=10)
+        space = {}
+        try:
+            space = (json.loads(res or "{}") or {}).get("space") or {} if not rerr else {}
+        except ValueError:
+            pass
+        total, used = space.get("total") or None, space.get("used")
+        pools.append({
+            "name": p["name"], "source": source, "driver": p.get("driver") or "",
+            "backing": cfg.get("source") or cfg.get("lvm.vg_name") or cfg.get("zfs.pool_name") or "",
+            "total_bytes": total, "used_bytes": used,
+            "free_bytes": total - used if total and used is not None else None,
+            "used_percent": round(100.0 * used / total, 1) if total and used is not None else None,
+        })
+    _pool_space_cache[exe] = (time.time(), pools)
+    return [dict(p) for p in pools]
+
+
+POOL_MOUNT_RE = re.compile(r"/storage-pools/([^/]+)(?:/(containers|virtual-machines)/([^/]+))?$")
+
+
+def storage_tree(pools, instances, disks):
+    """Nest instances under the storage pool they live on, and a pool under the
+    filesystem that holds it (dir pools and loop-file pools). Marks the disks rows
+    that belong to a pool with "pool", so viewers can leave them out of the
+    top level: they show up as the pool's children instead."""
+    by_mount = {}
+    for d in disks:
+        m = POOL_MOUNT_RE.search(d["mount"])
+        if m:
+            d["pool"] = m.group(1)
+            if m.group(3):
+                d["instance"] = m.group(3)
+                by_mount[(m.group(1), m.group(3))] = d
+    plain = [d["mount"] for d in disks if "pool" not in d]
+    for p in pools:
+        p["parent_mount"] = None
+        src = p.get("backing") or ""
+        if src.startswith("/"):
+            # A dir pool, or a btrfs/zfs pool kept in an image file: it shares that filesystem's space.
+            best = None
+            for mnt in plain:
+                if src == mnt or src.startswith(mnt.rstrip("/") + "/"):
+                    if best is None or len(mnt) > len(best):
+                        best = mnt
+            p["parent_mount"] = best
+        kids = []
+        for i in instances:
+            if i.get("pool") != p["name"] or i.get("source") != p["source"]:
+                continue
+            used, total = i.get("disk_used_bytes"), i.get("disk_total_bytes")
+            pctu = round(100.0 * used / total, 1) if used is not None and total else None
+            d = by_mount.get((p["name"], i.get("_volume") or i["name"]))
+            if d:   # a mounted container: the same numbers df (and the old flat rows) give
+                used, total, pctu = d.get("used_bytes"), d.get("total_bytes"), d.get("used_percent")
+            kids.append({
+                "name": i["name"], "type": i["type"], "status": i["status"],
+                "used_bytes": used, "total_bytes": total, "used_percent": pctu,
+                "mount": d["mount"] if d else None,
+            })
+        kids.sort(key=lambda k: (k["type"] != "container", k["name"]))
+        p["instances"] = kids
+    return pools
+
+
 def _snap_pattern_re(cfg):
     """Regex for the names Incus/LXD gives automatic snapshots (snapshots.pattern, default snap%d)."""
     pat = cfg.get("snapshots.pattern") or "snap%d"
@@ -685,6 +771,8 @@ def incus_like_instances(exe, source, group):
         for d in (st.get("disk") or {}).values():
             if isinstance(d, dict):
                 disk += d.get("usage") or 0
+        root_dev = (inst.get("expanded_devices") or {}).get("root") or {}
+        disk_total = ((st.get("disk") or {}).get("root") or {}).get("total") or parse_size(root_dev.get("size")) or None
         limit = mem.get("total") or None
         lm = cfg.get("limits.memory")
         if not limit and lm:
@@ -756,6 +844,9 @@ def incus_like_instances(exe, source, group):
             "snapshots": snapshot_list(inst, cfg),
             "snap_schedule": snap_schedule_info(cfg, status),
             "storage_driver": storage_driver(exe, inst),
+            "pool": root_dev.get("pool") or None,
+            "disk_total_bytes": int(disk_total) if disk_total else None,
+            "_volume": "%s_%s" % (project, name) if project and project != "default" else name,
             "_cpu_ns": cpu_ns,
             "_rx": rx, "_tx": tx,
         })
@@ -868,6 +959,13 @@ class InstanceWatcher:
             items += got
             if err:
                 errors.append(err)
+        pools = []
+        for exe, src in ((find_exe("incus"), "incus"), (lxd_cli(), "lxd")):
+            if exe and any(i["source"] == src for i in items):
+                try:
+                    pools += storage_pools(exe, src)
+                except Exception as e:
+                    errors.append("storage pools: %s" % e)
         ncpu = os.cpu_count() or 1
         prev = {}
         for i in items:
@@ -888,11 +986,15 @@ class InstanceWatcher:
         items.sort(key=lambda i: (i["status"] != "running", i["source"], i["name"]))
         with self.lock:
             self.prev = prev
-            self.items, self.errors = items, errors
+            self.items, self.errors, self.pools = items, errors, pools
 
     def snapshot(self):
         with self.lock:
             return [dict(i) for i in self.items], list(self.errors)
+
+    def pool_snapshot(self):
+        with self.lock:
+            return [dict(p) for p in getattr(self, "pools", [])], [dict(i) for i in self.items]
 
 
 # ---------------------------------------------------------------- disk health
@@ -2985,6 +3087,12 @@ class Sampler:
         if self.instances is not None and self.instances.enabled:
             # Only present when Incus or Docker is installed (older viewers ignore it).
             report["instances"], report["instance_errors"] = self.instances.snapshot()
+            pools, insts = self.instances.pool_snapshot()
+            if pools:
+                # Storage pools with their instances nested in, for the Storage card.
+                report["storage_pools"] = storage_tree(pools, insts, report["disks"])
+            for i in report["instances"]:
+                i.pop("_volume", None)
         if self.system is not None:
             sysinfo = self.system.snapshot()
             if sysinfo is not None:

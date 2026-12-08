@@ -295,16 +295,47 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
 
     # Disks: mount names in a column sized to the longest one, bars ending
     # in the same column as the bars above.
-    $disks = @($d.disks | Where-Object { $_ -and ($HideMounts -notcontains [string]$_.mount) })
+    # Incus storage pools sit under the filesystem they live on (or on their own), and
+    # each pool's containers and VMs under the pool, with tree lines.
+    $pools = @($d.storage_pools | Where-Object { $_ })
+    $disks = @($d.disks | Where-Object { $_ -and ($HideMounts -notcontains [string]$_.mount) -and -not ($pools.Count -gt 0 -and $_.pool) })
     NL; NL; W ' DISKS' 'Cyan'
-    if ($disks.Count -gt 0) {
-        $mw = ($disks | ForEach-Object { ([string]$_.mount).Length } | Measure-Object -Maximum).Maximum
+    # One list of rows: label (with its tree prefix), numbers, and a note.
+    $rows = New-Object System.Collections.ArrayList
+    $addPool = {
+        param($p, $pre, $kidPre)
+        [void]$rows.Add(@{ label = $pre + [string]$p.name; pct = $p.used_percent; used = $p.used_bytes; total = $p.total_bytes; free = $p.free_bytes; note = 'pool ' + $p.driver })
+        $kids = @($p.instances | Where-Object { $_ -and -not ($_.mount -and $HideMounts -contains [string]$_.mount) })
+        for ($j = 0; $j -lt $kids.Count; $j++) {
+            $i = $kids[$j]
+            $branch = if ($j -eq $kids.Count - 1) { [string][char]0x2514 + [char]0x2500 + ' ' } else { [string][char]0x251C + [char]0x2500 + ' ' }
+            $free = if ($i.total_bytes) { $i.total_bytes - $i.used_bytes } else { $null }
+            [void]$rows.Add(@{ label = $kidPre + $branch + [string]$i.name; pct = $i.used_percent; used = $i.used_bytes; total = $i.total_bytes; free = $free
+                note = $(if ($i.type -eq 'vm') { 'VM' } else { 'container' }) + $(if ($i.status -ne 'running') { ', ' + $i.status } else { '' }); off = ($i.status -ne 'running') })
+        }
+    }
+    $mounts = @($disks | ForEach-Object { [string]$_.mount })
+    foreach ($k in $disks) {
+        [void]$rows.Add(@{ label = [string]$k.mount; pct = $k.used_percent; used = $k.used_bytes; total = $k.total_bytes; free = $k.free_bytes; note = $k.fs })
+        $inside = @($pools | Where-Object { $_.parent_mount -eq $k.mount })
+        for ($j = 0; $j -lt $inside.Count; $j++) {
+            $last = $j -eq $inside.Count - 1
+            & $addPool $inside[$j] ('  ' + $(if ($last) { [string][char]0x2514 } else { [string][char]0x251C }) + [char]0x2500 + ' ') ('  ' + $(if ($last) { ' ' } else { [string][char]0x2502 }) + '    ')
+        }
+    }
+    foreach ($p in @($pools | Where-Object { -not $_.parent_mount -or ($mounts -notcontains [string]$_.parent_mount) })) { & $addPool $p '' '  ' }
+    if ($rows.Count -gt 0) {
+        $mw = ($rows | ForEach-Object { $_.label.Length } | Measure-Object -Maximum).Maximum
         $mw = [int][math]::Max(6, [math]::Min([math]::Min($mw, 30), $pctCol - 3 - 10))
         $db = [math]::Max(10, $pctCol - 3 - $mw)
-        foreach ($k in $disks) {
-            NL; W ('  {0} ' -f (Fit ([string]$k.mount) $mw).PadRight($mw)) 'Gray'; Bar $k.used_percent $db
-            W (' {0,5:0.0}%' -f $k.used_percent) (Pct-Color $k.used_percent)
-            W (("  {0,$BW} / {1,-$BW} {2,$BW} free  {3}") -f (Fmt-Bytes $k.used_bytes), (Fmt-Bytes $k.total_bytes), (Fmt-Bytes $k.free_bytes), $k.fs) 'Gray'
+        foreach ($k in $rows) {
+            NL; W ('  {0} ' -f (Fit $k.label $mw).PadRight($mw)) $(if ($k.off) { 'DarkGray' } else { 'Gray' }); Bar $k.pct $db
+            if ($null -ne $k.pct) { W (' {0,5:0.0}%' -f $k.pct) (Pct-Color $k.pct) } else { W '     - ' 'DarkGray' }
+            if ($k.total) {
+                W (("  {0,$BW} / {1,-$BW} {2,$BW} free  {3}") -f (Fmt-Bytes $k.used), (Fmt-Bytes $k.total), (Fmt-Bytes $k.free), $k.note) 'Gray'
+            } else {
+                W (("  {0,$BW} used{1}  {2}") -f (Fmt-Bytes $k.used), (' ' * ($BW + 3)), $k.note) 'Gray'
+            }
         }
     }
     # Every physical disk is always listed, idle or not, so rows below never jump.

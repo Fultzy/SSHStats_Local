@@ -87,6 +87,12 @@ main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(sa
 .disk .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 5px; }
 .disk .top > span:last-child { white-space: nowrap; font-size: 13px; }
 .disk .mount { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nest { margin: 0 0 4px 6px; padding-left: 14px; border-left: 2px solid #3a404b; }
+.nest .disk { padding: 4px 0; } .nest .disk + .disk { border-top: none; }
+.nest .disk .mount { font-weight: 500; } .nest .bar { height: 5px; }
+.disk.off { opacity: .55; }
+.tag { display: inline-block; font-size: 10px; font-weight: 600; padding: 0 5px; margin-left: 7px; border: 1px solid #2a2e36; border-radius: 4px; color: var(--dim, #8b939e); vertical-align: 1px; }
+.tag.vm { color: #b388ff; } .tag.ct { color: #4fc3f7; }
 .spark { display: block; width: 100%; height: 46px; margin-top: 6px; }
 .big { font-size: 22px; font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin: 2px 0 6px; }
@@ -431,12 +437,27 @@ function renderOverview(r) {
         </div></div>${vram != null ? `<div style="margin-top:10px">${bar(vram)}</div>` : ""}</div>`);
   }
 
-  const disks = r.disks || [];
-  cards.push(`<div class="card"><h3>Disk space <span>${disks.length} drive${disks.length === 1 ? "" : "s"}</span></h3>
-    ${disks.map(d => { const lv = level(d.used_percent, 90, 95); return `<div class="disk">
-      <div class="top"><span class="mount" title="${esc(d.device)} (${esc(d.fs)})">${esc(d.mount)}</span>
-        <span class="num"><b style="color:${lv ? lvColor(lv) : "inherit"}">${pct(d.used_percent)}</b> <span class="dim">· ${bytes(d.free_bytes)} free of ${bytes(d.total_bytes)}</span></span></div>
-      ${bar(d.used_percent, lvColor(lv))}</div>`; }).join("") || '<div class="dim">No disks found</div>'}</div>`);
+  // Filesystems, with Incus storage pools nested under the filesystem they live on (or on their
+  // own) and each pool's containers and VMs nested under the pool.
+  const pools = r.storage_pools || [];
+  const disks = (r.disks || []).filter(d => !pools.length || !d.pool);
+  const diskRow = (name, tag, tagCls, used, total, p, title, off, free) => { const lv = level(p, 90, 95); return `<div class="disk${off ? " off" : ""}">
+      <div class="top"><span class="mount" title="${esc(title)}">${esc(name)}${tag ? `<span class="tag ${tagCls}">${esc(tag)}</span>` : ""}</span>
+        <span class="num"><b style="color:${lv ? lvColor(lv) : "inherit"}">${pct(p)}</b> <span class="dim">· ${total ? bytes(free != null ? free : total - (used || 0)) + " free of " + bytes(total) : used != null ? bytes(used) + " used" : ""}</span></span></div>
+      ${bar(p, lvColor(lv))}</div>`; };
+  const poolHtml = p => diskRow(p.name, "pool" + (p.driver ? " · " + p.driver : ""), "", p.used_bytes, p.total_bytes, p.used_percent,
+      `Storage pool ${p.name} (${p.driver}${p.backing ? ", on " + p.backing : ""})`) +
+    ((p.instances || []).length ? `<div class="nest">${p.instances.map(i => diskRow(i.name, i.type === "vm" ? "VM" : "CT", i.type === "vm" ? "vm" : "ct",
+      i.used_bytes, i.total_bytes, i.used_percent, `${i.type === "vm" ? "Virtual machine" : "Container"} ${i.name} (${i.status})${i.mount ? " · " + i.mount : ""}`,
+      i.status !== "running")).join("")}</div>` : "");
+  const mounts = new Set(disks.map(d => d.mount));
+  const topPools = pools.filter(p => !p.parent_mount || !mounts.has(p.parent_mount));
+  cards.push(`<div class="card"><h3>Disk space <span>${disks.length} drive${disks.length === 1 ? "" : "s"}${pools.length ? ` · ${pools.length} pool${pools.length === 1 ? "" : "s"}` : ""}</span></h3>
+    ${disks.map(d => { const inside = pools.filter(p => p.parent_mount === d.mount);
+      return diskRow(d.mount, "", "", d.used_bytes, d.total_bytes, d.used_percent, `${d.device} (${d.fs})`, false, d.free_bytes) +
+        (inside.length ? `<div class="nest">${inside.map(poolHtml).join("")}</div>` : ""); }).join("")}
+    ${topPools.map(poolHtml).join("")}
+    ${disks.length || pools.length ? "" : '<div class="dim">No disks found</div>'}</div>`);
 
   const rx = recent.map(x => x.rx), tx = recent.map(x => x.tx), rd = recent.map(x => x.rd), wr = recent.map(x => x.wr);
   cards.push(`<div class="card"><h3>Network <span title="Bridges and VM taps are left out of the total: their traffic also crosses the physical cards">${esc((r.network || []).filter(x => x.counted !== false).map(x => x.name).join(", "))}</span></h3>
