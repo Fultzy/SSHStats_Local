@@ -9,7 +9,8 @@
 #   ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
 #
 # Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --no-controls
-#                                --no-web   --web-port N   --web-password (set a new one)   --uninstall
+#                                --no-web   --web-port N   --web-password (set a new one)   --no-discord-bot
+#                                --discord-bot-setup (paste a Discord bot token now)   --uninstall
 set -euo pipefail
 
 BRANCH=main
@@ -20,6 +21,8 @@ CONTROLS=1
 WEB=1
 WEB_PORT=
 WEB_NEWPW=0
+DBOT=1
+DBOT_SETUP=0
 UNINSTALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -31,6 +34,8 @@ while [ $# -gt 0 ]; do
         --no-web) WEB=0; shift ;;
         --web-port) WEB_PORT="$2"; shift 2 ;;
         --web-password) WEB_NEWPW=1; shift ;;
+        --no-discord-bot) DBOT=0; shift ;;
+        --discord-bot-setup) DBOT_SETUP=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -46,6 +51,7 @@ URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serv
 ADMIN_URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverperf-admin"
 RAW="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server"
 WUNIT=/etc/systemd/system/serverperf-web.service
+DUNIT=/etc/systemd/system/serverperf-discord.service
 SUDOERS=/etc/sudoers.d/serverperf
 
 fetch() {
@@ -53,8 +59,8 @@ fetch() {
 }
 
 if [ "$UNINSTALL" = 1 ]; then
-    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service serverperf-web.service 2>/dev/null || true
-    sudo rm -f "$WUNIT" "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf "$SUDOERS"
+    sudo systemctl disable --now serverperf-recorder.service serverperf-health.timer serverperf-ipmi.service serverperf-web.service serverperf-discord.service 2>/dev/null || true
+    sudo rm -f "$DUNIT" "$WUNIT" "$UNIT" "$HUNIT" "$HTIMER" "$IUNIT" /etc/modules-load.d/serverperf-ipmi.conf "$SUDOERS"
     sudo rm -rf "$HLIB" /var/lib/serverperf
     sudo systemctl daemon-reload
     echo "Services, admin helper and sudo rule removed. Recorder removed. History is still in $DIR/history.db (delete it if you like)."
@@ -291,6 +297,47 @@ else
         sudo rm -f "$WUNIT"
         sudo systemctl daemon-reload
         echo "Web dashboard turned off."
+    fi
+fi
+if [ "$DBOT" = 1 ]; then
+    # Discord commands (/status, /restart win11...) through your own Discord
+    # bot. The service waits quietly until a bot token is saved with --setup.
+    echo "Setting up the Discord command bot (needs sudo)"
+    fetch "$RAW/serverperf-discord.py" "$DIR/serverperf-discord.py.new" && mv "$DIR/serverperf-discord.py.new" "$DIR/serverperf-discord.py"
+    PY="$(command -v python3)"
+    sudo tee "$DUNIT" >/dev/null <<UNITEOF
+[Unit]
+Description=ServerPerf Discord command bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$USER
+ExecStart=$PY $DIR/serverperf-discord.py --run
+Restart=always
+RestartSec=15
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    sudo systemctl daemon-reload
+    sudo systemctl enable serverperf-discord.service >/dev/null 2>&1
+    sudo systemctl restart serverperf-discord.service
+    if [ "$DBOT_SETUP" = 1 ] && [ -r /dev/tty ]; then
+        python3 "$DIR/serverperf-discord.py" --setup < /dev/tty
+    elif python3 -c 'import json,os,sys; sys.exit(0 if json.load(open(os.path.expanduser("~/serverperf/discord-bot.json"))).get("token") else 1)' 2>/dev/null; then
+        echo "Discord bot running (settings: python3 $DIR/serverperf-discord.py --show)"
+    else
+        echo "Discord bot installed but has no token yet. To use Discord commands, make a bot"
+        echo "(see the README, \"Discord commands\") and run: python3 $DIR/serverperf-discord.py --setup"
+    fi
+else
+    if [ -f "$DUNIT" ]; then
+        sudo systemctl disable --now serverperf-discord.service 2>/dev/null || true
+        sudo rm -f "$DUNIT"
+        sudo systemctl daemon-reload
+        echo "Discord bot turned off."
     fi
 fi
 echo "Done."
