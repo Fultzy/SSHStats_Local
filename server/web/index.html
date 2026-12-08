@@ -383,7 +383,9 @@ function renderOverview(r) {
   if (ip && ((ip.fans || []).length || ip.power_watts != null)) cards.push(`<div class="card"><h3>Fans and power <span>from the iDRAC${ip.age_seconds > 120 ? " · " + ago(ip.time) : ""}</span></h3>
     ${ip.power_watts != null ? `<div class="row"><span class="dim">Power draw</span><span class="big num">${Math.round(ip.power_watts)} W</span></div>` : ""}
     ${(ip.fans || []).map(f => `<div class="row"><span class="dim">${esc(f.name)}</span><span class="num">${f.rpm} rpm ${f.ok ? statusPill(f.ok) : ""}</span></div>`).join("")}
-    ${(ip.temps || []).map(f => `<div class="row"><span class="dim">${esc(f.name)}</span><span class="num">${deg(f.celsius)} ${f.ok ? statusPill(f.ok) : ""}</span></div>`).join("")}</div>`);
+    ${(ip.temps || []).map(f => `<div class="row"><span class="dim">${esc(f.name)}</span><span class="num">${deg(f.celsius)} ${f.ok ? statusPill(f.ok) : ""}</span></div>`).join("")}
+    ${(ip.psus || []).map(p => `<div class="row"><span class="dim">${esc(p.name)}</span><span>${p.ac_lost ? '<span class="pill warn">no power</span>' : statusPill(p.ok)}</span></div>`).join("")}</div>`);
+  if (r.ups) cards.push(upsCard(r.ups));
 
   const h = r.disk_health;
   if (h) cards.push(healthCard(h));
@@ -396,6 +398,21 @@ function renderOverview(r) {
       ${run.length > 8 ? `<div class="dim" style="font-size:12px">+${run.length - 8} more on the Instances tab</div>` : ""}</div>`);
   }
   $("#cards").innerHTML = cards.join("");
+}
+
+function upsCard(up) {
+  const units = up.units || [];
+  const mins = s => s == null ? "–" : s >= 60 ? Math.round(s / 60) + " min" : Math.round(s) + " s";
+  const rows = units.map(u => u.lost ? `<div class="row"><span>${esc(u.model || u.name)}</span><span class="pill warn">no contact</span></div>` :
+    `<div class="row"><span>${esc(u.model || u.name)}</span><span>${u.low_battery ? '<span class="pill crit">battery low</span>' : u.on_battery ? '<span class="pill warn">on battery</span>' : '<span class="pill good">on mains</span>'}</span></div>
+     <div style="margin:6px 0">${bar(u.charge_percent, lvColor(u.charge_percent <= 30 ? "crit" : u.charge_percent <= 60 ? "warn" : null))}</div>
+     <div class="row"><span class="dim">Battery</span><span class="num">${pct(u.charge_percent)}</span></div>
+     <div class="row"><span class="dim">Runtime left</span><span class="num">${mins(u.runtime_seconds)}</span></div>
+     <div class="row"><span class="dim">Load</span><span class="num">${pct(u.load_percent)}${u.power_watts != null ? " · " + (u.power_estimated ? "~" : "") + Math.round(u.power_watts) + " W" : ""}</span></div>
+     ${u.replace_battery ? '<div class="row"><span class="dim">Battery</span><span class="pill warn">replace</span></div>' : ""}`);
+  const sd = up.shutdown || {};
+  const plan = sd.managed ? `Shuts down safely at ${sd.charge}% battery or ${mins(sd.runtime)} left${sd.stop_instances ? ", VMs first" : ""}` : "Shutdown as set up in /etc/nut";
+  return `<div class="card"><h3>UPS <span>${esc(plan)}</span></h3>${rows.join("") || '<div class="dim">No UPS found. Plug its USB cable into the server, then set it up in the desktop app (Settings › UPS).</div>'}</div>`;
 }
 
 function statusPill(ok) { return ok === 2 ? '<span class="pill crit">failed</span>' : ok === 1 ? '<span class="pill warn">attention</span>' : '<span class="pill good">ok</span>'; }
@@ -477,6 +494,8 @@ function drawHistory() {
   add("Disk activity", "rate", [{ key: "io_read", name: "Read" }, { key: "io_write", name: "Write" }]);
   add("Disk space used", "pct", group("disk:"), { max: 100 });
   add("Power draw", "w", [{ key: "power", name: "Power" }]);
+  add("UPS battery", "pct", group("ups_charge:"), { max: 100 });
+  add("UPS load", "pct", group("ups_load:"), { max: 100 });
   add("Fans", "rpm", group("fan:"));
   add("Sensor temperatures", "deg", group("temp:").concat(group("ipmi_temp:")));
   add("Drive temperatures", "deg", group("drive_temp:"));

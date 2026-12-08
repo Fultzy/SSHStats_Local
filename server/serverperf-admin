@@ -36,6 +36,14 @@ can't be used for anything else:
                               container traffic), one JSON line each, until the app stops reading
   conntrack-acct on|off       count bytes per tracked connection (lets the Network tab show
                               VM/container connection speeds); kept in /etc/sysctl.d
+  ups-setup                   install Network UPS Tools (NUT), find a USB UPS and set up the safe
+                              shutdown (output streams live). Leaves a NUT setup made by hand alone.
+  ups-settings CHARGE RUNTIME STOP TIMEOUT
+                              shut down when the battery is at CHARGE % (10-90) or RUNTIME seconds
+                              (60-3600) left; STOP on|off = stop VMs and containers first, giving
+                              them TIMEOUT seconds (30-600)
+  ups-shutdown --dry-run      list what a low-battery shutdown would do, without doing it
+                              (NUT's upsmon runs it as root without --dry-run for the real thing)
 """
 import hashlib
 import json
@@ -47,6 +55,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,199}\.(service|timer|socket|mount|path|target)$")
@@ -501,6 +510,300 @@ def net_watch(every):
     return 0
 
 
+# ------------------------------------------------------------ UPS (NUT)
+# NUT's upsmon (root) watches the UPS through the local upsd. The driver is
+# told to raise "low battery" at our limits (ignorelb + override.*), and
+# upsmon's SHUTDOWNCMD is "serverperf-admin ups-shutdown": stop the VMs and
+# containers cleanly, then power off. After that NUT tells the UPS to cut
+# its output, so the server starts again when mains power returns (with
+# "AC power recovery" on in the BIOS / iDRAC).
+NUT = "/etc/nut"
+UPS_JSON = "/etc/serverperf/ups.json"
+UPS_MARK = "# Written by ServerPerf"
+UPS_DEFAULTS = {"managed": True, "ups": "ups", "charge": 30, "runtime": 300, "stop_instances": True,
+                "instance_timeout": 90, "user": ""}
+SHUTDOWN_CMD = "/usr/local/lib/serverperf/serverperf-admin ups-shutdown"
+NUT_UNITS = ("nut-driver-enumerator.service", "nut-driver.target", "nut-server.service", "nut-monitor.service")
+
+
+def ups_cfg():
+    cfg = dict(UPS_DEFAULTS)
+    try:
+        with open(UPS_JSON) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update({k: v for k, v in data.items() if k in UPS_DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def save_ups_cfg(cfg):
+    os.makedirs(os.path.dirname(UPS_JSON), exist_ok=True)
+    os.chmod(os.path.dirname(UPS_JSON), 0o755)
+    tmp = UPS_JSON + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.chmod(tmp, 0o644)     # the collector shows the plan to the app
+    os.replace(tmp, UPS_JSON)
+
+
+def nut_ours():
+    """True when /etc/nut has no UPS yet, or ServerPerf wrote it."""
+    try:
+        with open(os.path.join(NUT, "ups.conf")) as f:
+            text = f.read()
+    except OSError:
+        return True
+    if UPS_MARK in text:
+        return True
+    return not re.search(r"^\s*\[[^\]]+\]", text, re.M)
+
+
+def nut_new_words():
+    """NUT 2.8 says primary/secondary; older releases only know master/slave."""
+    for exe in ("upsd", "/usr/sbin/upsd", "/lib/nut/upsd", "/usr/lib/nut/upsd"):
+        code, text = run([exe, "-V"], timeout=20)
+        m = re.search(r"(\d+)\.(\d+)", text or "")
+        if m:
+            return (int(m.group(1)), int(m.group(2))) >= (2, 8)
+    return True
+
+
+def write_root(path, text, mode, group=None):
+    if os.path.exists(path) and not os.path.exists(path + ".serverperf-bak"):
+        shutil.copy2(path, path + ".serverperf-bak")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    if group:
+        try:
+            import grp
+            os.chown(tmp, 0, grp.getgrnam(group).gr_gid)
+        except (KeyError, OSError):
+            pass
+    os.replace(tmp, path)
+
+
+def scan_usb_ups():
+    """The first UPS nut-scanner finds on USB, as ups.conf lines (driver, port, ids)."""
+    exe = shutil.which("nut-scanner", path=ENV["PATH"] + ":/usr/lib/nut:/lib/nut")
+    if not exe:
+        return None, "nut-scanner is missing"
+    code, text = run([exe, "-U", "-q"], timeout=90)
+    keep, found = [], False
+    for ln in (text or "").splitlines():
+        ln = ln.strip()
+        if ln.startswith("["):
+            if found:
+                break
+            found = True
+            continue
+        m = re.match(r"^(driver|port|vendorid|productid|serial|product|vendor)\s*=\s*\"?([^\"]*)\"?$", ln)
+        if found and m and m.group(2):
+            keep.append((m.group(1), m.group(2)))
+    if not found:
+        return None, "no UPS found on USB"
+    return keep, None
+
+
+def ups_conf_text(fields, cfg):
+    d = dict(fields)
+    desc = " ".join(x for x in (d.get("vendor"), d.get("product")) if x) or "UPS"
+    lines = [UPS_MARK + " (serverperf-admin ups-setup). The shutdown limits are set",
+             "# from the app (Settings > UPS) or: sudo serverperf-admin ups-settings ...",
+             "maxretry = 3", "", "[%s]" % cfg["ups"]]
+    for k, v in fields:
+        if k in ("driver", "port", "vendorid", "productid", "serial") and re.match(r"^[A-Za-z0-9 ._:/-]*$", v):
+            lines.append('\t%s = "%s"' % (k, v))
+    lines.append('\tdesc = "%s"' % re.sub(r"[^A-Za-z0-9 ._-]", "", desc)[:60])
+    lines.append("\tignorelb")
+    lines.append("\toverride.battery.charge.low = %d" % cfg["charge"])
+    lines.append("\toverride.battery.runtime.low = %d" % cfg["runtime"])
+    return "\n".join(lines) + "\n"
+
+
+def nut_restart():
+    run(["systemctl", "daemon-reload"], timeout=60)
+    for u in NUT_UNITS:
+        run(["systemctl", "enable", u], timeout=60)
+    for u in NUT_UNITS:
+        code, text = run(["systemctl", "restart", u], timeout=120)
+        if code != 0 and "not found" not in text:
+            line("%s: %s" % (u, text.strip()[-200:]))
+
+
+def ups_status(name, wait=0):
+    deadline = time.time() + wait
+    while True:
+        code, text = run(["upsc", name + "@localhost", "ups.status"], timeout=15)
+        if code == 0 and text.strip() and "Error" not in text:
+            return text.strip()
+        if time.time() >= deadline:
+            return None
+        time.sleep(2)
+
+
+def ups_setup(user):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if not shutil.which("upsc", path=ENV["PATH"]):
+        if not shutil.which("apt-get", path=ENV["PATH"]):
+            return out(False, "this server has no apt-get; install NUT (Network UPS Tools) with your package manager")
+        code = apt_install("nut")
+        if code != 0:
+            return out(False, "apt-get install nut failed (code %d)" % code)
+    cfg = ups_cfg()
+    if user:
+        cfg["user"] = user
+    if not nut_ours():
+        cfg["managed"] = False
+        save_ups_cfg(cfg)
+        return out(True, "NUT is already set up on this server by hand, so ServerPerf left it as it is and "
+                         "will show its UPS. The shutdown limits stay the ones in /etc/nut.", managed=False)
+    line("$ udevadm trigger (so NUT can open the UPS)")
+    run(["udevadm", "trigger", "--subsystem-match=usb", "--action=change"], timeout=60)
+    time.sleep(2)
+    line("$ nut-scanner -U (looking for a UPS on USB)")
+    fields, err = scan_usb_ups()
+    if fields is None:
+        cfg["managed"] = True
+        save_ups_cfg(cfg)
+        return out(False, "NUT is installed, but %s. Plug the UPS's USB cable into the server and press Set up again." % err,
+                   found=False)
+    line("Found: " + ", ".join("%s %s" % kv for kv in fields))
+    import secrets
+    pw = secrets.token_hex(16)
+    prim = "primary" if nut_new_words() else "master"
+    write_root(os.path.join(NUT, "nut.conf"), UPS_MARK + "\nMODE=standalone\n", 0o640, "nut")
+    write_root(os.path.join(NUT, "ups.conf"), ups_conf_text(fields, cfg), 0o640, "nut")
+    write_root(os.path.join(NUT, "upsd.conf"), UPS_MARK + "\nLISTEN 127.0.0.1 3493\nLISTEN ::1 3493\n", 0o640, "nut")
+    write_root(os.path.join(NUT, "upsd.users"), "%s\n[serverperf-upsmon]\n\tpassword = %s\n\tupsmon %s\n" % (UPS_MARK, pw, prim),
+               0o640, "nut")
+    write_root(os.path.join(NUT, "upsmon.conf"), "\n".join([
+        UPS_MARK + ". On low battery upsmon runs SHUTDOWNCMD (VMs and containers first, then the server).",
+        "MONITOR %s@localhost 1 serverperf-upsmon %s %s" % (cfg["ups"], pw, prim),
+        "MINSUPPLIES 1",
+        'SHUTDOWNCMD "%s"' % SHUTDOWN_CMD,
+        'POWERDOWNFLAG "/etc/killpower"',
+        "FINALDELAY 5",
+        "POLLFREQ 5", "POLLFREQALERT 5", "DEADTIME 25",
+        "NOTIFYFLAG ONBATT SYSLOG+WALL", "NOTIFYFLAG ONLINE SYSLOG+WALL", "NOTIFYFLAG LOWBATT SYSLOG+WALL",
+        "NOTIFYFLAG FSD SYSLOG+WALL", "NOTIFYFLAG SHUTDOWN SYSLOG+WALL", "NOTIFYFLAG REPLBATT SYSLOG",
+        ""]), 0o640, "nut")
+    cfg["managed"] = True
+    save_ups_cfg(cfg)
+    line("$ systemctl restart nut-server nut-monitor")
+    nut_restart()
+    st = ups_status(cfg["ups"], wait=30)
+    if not st:
+        return out(False, "NUT is set up, but the UPS isn't answering yet. Check: journalctl -u 'nut-*' -n 40", found=True)
+    return out(True, "UPS set up (status %s). The server shuts down at %d%% battery or %d min left." % (
+        st, cfg["charge"], cfg["runtime"] // 60), found=True, status=st)
+
+
+def ups_settings(args):
+    try:
+        charge, runtime, timeout = int(args[0]), int(args[1]), int(args[3])
+    except (ValueError, IndexError):
+        return out(False, "usage: ups-settings CHARGE RUNTIME on|off TIMEOUT")
+    if not 10 <= charge <= 90 or not 60 <= runtime <= 3600 or args[2] not in ("on", "off") or not 30 <= timeout <= 600:
+        return out(False, "CHARGE 10-90 %, RUNTIME 60-3600 s, on|off, TIMEOUT 30-600 s")
+    cfg = ups_cfg()
+    cfg.update(charge=charge, runtime=runtime, stop_instances=args[2] == "on", instance_timeout=timeout)
+    path = os.path.join(NUT, "ups.conf")
+    if cfg.get("managed") and nut_ours() and os.path.exists(path):
+        with open(path) as f:
+            text = f.read()
+        text = re.sub(r"override\.battery\.charge\.low = \d+", "override.battery.charge.low = %d" % charge, text)
+        text = re.sub(r"override\.battery\.runtime\.low = \d+", "override.battery.runtime.low = %d" % runtime, text)
+        write_root(path, text, 0o640, "nut")
+        save_ups_cfg(cfg)
+        run(["systemctl", "restart", "nut-driver.target"], timeout=120)
+        run(["systemctl", "restart", "nut-server.service"], timeout=120)
+        msg = "shutdown at %d%% battery or %d min left" % (charge, runtime // 60)
+    else:
+        save_ups_cfg(cfg)
+        msg = "saved (the limits themselves stay as set in /etc/nut, which was set up by hand)"
+    return out(True, msg + ("; VMs and containers get %d s to stop first" % timeout if cfg["stop_instances"] else ""))
+
+
+def running_instances():
+    found = []
+    for exe in ("incus", "lxc"):
+        if not shutil.which(exe, path=ENV["PATH"]):
+            continue
+        if exe == "lxc" and not (os.path.exists("/snap/bin/lxd") or shutil.which("lxd", path=ENV["PATH"])):
+            continue
+        code, text = run([exe, "list", "--format", "csv", "-c", "ns"], timeout=60)
+        if code == 0:
+            found += [(exe, ln.split(",")[0]) for ln in text.splitlines() if ln.split(",")[-1:] == ["RUNNING"]]
+    for exe in ("docker", "podman"):
+        if shutil.which(exe, path=ENV["PATH"]):
+            code, text = run([exe, "ps", "--format", "{{.Names}}"], timeout=60)
+            if code == 0:
+                found += [(exe, n.strip()) for n in text.splitlines() if n.strip()]
+    return found
+
+
+def stop_instance(exe, name, timeout):
+    if exe in ("incus", "lxc"):
+        code, _ = run([exe, "stop", name, "--timeout", str(timeout)], timeout=timeout + 30)
+        if code != 0:
+            run([exe, "stop", name, "--force"], timeout=60)
+    else:
+        run([exe, "stop", "-t", str(min(timeout, 60)), name], timeout=timeout + 30)
+
+
+def ups_discord(cfg, text):
+    user = cfg.get("user") or ""
+    if not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user):
+        return
+    try:
+        with open(os.path.join(os.path.expanduser("~" + user), "serverperf", "discord.json")) as f:
+            d = json.load(f)
+        hook = d.get("webhook") or ""
+        if not re.match(r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_.-]+$", hook) or \
+                (d.get("categories") or {}).get("power") is False:
+            return
+        body = json.dumps({"content": text, "username": "ServerPerf", "allowed_mentions": {"parse": []}}).encode()
+        req = urllib.request.Request(hook, data=body, method="POST", headers={
+            "Content-Type": "application/json", "User-Agent": "ServerPerf (https://github.com/Fultzy/SSHStats_Local, 1.0)"})
+        urllib.request.urlopen(req, timeout=8).read()
+    except Exception:
+        pass
+
+
+def ups_shutdown(dry):
+    import socket
+    import threading
+    cfg = ups_cfg()
+    timeout = max(30, min(600, int(cfg.get("instance_timeout") or 90)))
+    inst = running_instances() if cfg.get("stop_instances", True) else []
+    plan = ["stop %s %s (up to %d s, then forced)" % (e, n, timeout) for e, n in inst] + ["power off the server"]
+    if dry:
+        return out(True, "On low battery the server would: " + "; ".join(plan), plan=plan, dry_run=True)
+    try:
+        log = open(LOG, "a")
+        log.write("==== %s ups-shutdown: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), "; ".join(plan)))
+        log.close()
+    except OSError:
+        pass
+    run(["logger", "-t", "serverperf", "UPS battery low: " + "; ".join(plan)], timeout=10)
+    ups_discord(cfg, "\U0001F50B **%s**: UPS battery is low, so the server is shutting down now%s." % (
+        socket.gethostname(), " after stopping %d VM(s)/container(s)" % len(inst) if inst else ""))
+    threads = [threading.Thread(target=stop_instance, args=(e, n, timeout)) for e, n in inst]
+    for t in threads:
+        t.daemon = True
+        t.start()
+    end = time.time() + timeout + 40
+    for t in threads:
+        t.join(max(0, end - time.time()))
+    run(["shutdown", "-h", "now"], timeout=60)
+    return out(True, "shutting down")
+
+
 def main(argv):
     if os.geteuid() != 0:
         return out(False, "serverperf-admin must run as root (through sudo)")
@@ -752,6 +1055,21 @@ def main(argv):
         except OSError as e:
             return out(False, "could not change nf_conntrack_acct: %s" % e)
         return out(True, "connection byte counting is %s (it applies to connections that start from now on)" % args[0])
+
+    if act in ("ups-setup", "ups-settings", "ups-shutdown"):
+        user = os.environ.get("SUDO_USER") or ""
+        if user == "root" or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user):
+            user = ""
+        if act == "ups-setup":
+            return ups_setup(user)
+        if act == "ups-settings":
+            return ups_settings(args)
+        if args == ["--dry-run"]:
+            return ups_shutdown(True)
+        if args or os.environ.get("SUDO_USER"):
+            # The real thing is only for NUT's upsmon; from the app use reboot/shutdown.
+            return out(False, "only ups-shutdown --dry-run can be run from here")
+        return ups_shutdown(False)
 
     return out(False, "unknown action %r" % act)
 

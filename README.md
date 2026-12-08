@@ -213,6 +213,17 @@ A failed backup (a failed systemd unit whose name or description mentions
 backup, restic, borg, rsnapshot, rclone and the like) raises its own "Backup
 failed" alert straight away; other failed services wait a minute.
 
+### Muting a known problem
+
+Every alert on the Overview has a **Mute** button, for problems you already
+know about (a power supply left unplugged on purpose, say). A muted alert stays
+quiet in the app, the tray and Discord while it stays at that level. It alerts
+again if it gets worse (warning to critical), and the mute is dropped by itself
+once the problem clears, so the same problem coming back later alerts as usual.
+Muted alerts are listed under the others with an **Unmute** button. Mutes are
+kept on the server in `~/serverperf/alert-acks.json`; from a shell:
+`python3 ~/serverperf/serverstat.py --mute-alert "psu:PSU 1" warn` (or `off`).
+
 ### Alerts on your phone (Discord)
 
 The recorder service can post alerts to a Discord channel through a webhook, so
@@ -484,6 +495,39 @@ the BMC's own thresholds: anything the iDRAC marks non-critical is a warning,
 critical or non-recoverable is critical. Read it by hand with
 `sudo python3 /usr/local/lib/serverperf/serverstat.py --ipmi`. Skip it with
 `--no-ipmi`.
+
+The same service reads the power supplies (`ipmitool sdr type "Power Supply"`).
+Dell's iDRAC keeps those sensors at "ok" even with a power cord pulled, so the
+state comes from their event text: a supply that has lost AC power, failed or
+is missing raises a warning (critical for a failure), and so does losing power
+supply redundancy.
+
+## UPS (battery backup) and safe shutdown
+
+ServerPerf reads a UPS through [Network UPS Tools](https://networkupstools.org/)
+(NUT), which knows nearly every USB UPS (APC, CyberPower, Eaton, Tripp Lite and
+more). Plug the UPS's USB cable into the server, then press **Set up UPS** in the
+desktop app's Settings (or run `sudo /usr/local/lib/serverperf/serverperf-admin ups-setup`).
+That installs NUT, finds the UPS with `nut-scanner`, and writes a standalone NUT
+setup that only listens on the server itself. A NUT setup you made by hand is
+left alone and simply read.
+
+- **Readings:** battery %, runtime left, load and watts, input voltage, status,
+  on the Overview, in History, in the console and on the web page. Any user can
+  read them with `upsc`, so nothing here needs root.
+- **Alerts:** on battery (power outage), battery low, battery needs replacing,
+  overload, and lost contact with the UPS. On Discord they come under "Power",
+  with a "Power is back" message when mains returns.
+- **Safe shutdown:** when the battery reaches the limit you set (30% or 5 min
+  left by default), NUT's `upsmon` runs `serverperf-admin ups-shutdown`: it posts
+  to Discord, stops every running VM and container cleanly in parallel (90 s
+  each by default, then forced), and powers the server off. NUT then switches
+  the UPS output off, so the server starts again when mains power returns, if
+  "AC Power Recovery" is On in the iDRAC or BIOS. The limits are written into
+  `/etc/nut/ups.conf` as `override.battery.charge.low` / `runtime.low` with
+  `ignorelb`, and the plan into `/etc/serverperf/ups.json`.
+  **What would happen?** in Settings lists what a shutdown would stop right now
+  without doing anything (`serverperf-admin ups-shutdown --dry-run`).
 
 ## Web dashboard (any browser)
 

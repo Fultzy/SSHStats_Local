@@ -1227,12 +1227,54 @@ def ipmi_read():
             out["other"].append(s)
         else:
             out["other"].append(s)
+    try:
+        out["psus"], out["psu_redundancy"] = ipmi_psus()
+    except Exception as e:  # never lose the fan readings over this
+        out["errors"].append("power supplies: %s" % e)
     if out["power_watts"] is None:
         txt, _ = run_json(["ipmitool", "dcmi", "power", "reading"], timeout=30, any_exit=True)
         m = re.search(r"Instantaneous power reading:\s*([\d.]+)\s*Watts", txt or "")
         if m:
             out["power_watts"] = float(m.group(1))
     return out
+
+
+PSU_BAD = re.compile(r"failure|fail\b|predictive|input lost|ac lost|out-of-range|out of range|config(uration)? error|inactive", re.I)
+PSU_CRIT = re.compile(r"failure detected|power supply fail", re.I)
+
+
+def parse_psus(txt):
+    """'ipmitool sdr type "Power Supply"' lines -> (power supplies, redundancy).
+    Dell names every supply "Status" and tells them apart by entity 10.N; the
+    iDRAC keeps these sensors at "ok" even with a cord pulled, so the state
+    comes from the event text ("Presence detected, Power Supply AC lost")."""
+    psus, red = [], None
+    for line in (txt or "").splitlines():
+        parts = [p.strip() for p in line.split("|", 4)]
+        if len(parts) < 5:
+            continue
+        name, status, entity, text = parts[0], parts[2].lower(), parts[3], parts[4]
+        if status == "ns" and not text:
+            continue
+        if re.search(r"redundan", name + " " + text, re.I) and not entity.startswith("10."):
+            lost = bool(re.search(r"lost|degraded|insufficient", text, re.I))
+            red = {"name": name, "text": text or "", "ok": 1 if lost else 0}
+            continue
+        if not entity.startswith("10."):
+            continue
+        n = entity.split(".", 1)[1]
+        absent = not re.search(r"presence detected", text, re.I)
+        ok = 2 if PSU_CRIT.search(text) else 1 if (PSU_BAD.search(text) or absent) else 0
+        psus.append({"name": "PSU " + n, "text": text or "not present", "present": not absent, "ok": ok,
+                     "ac_lost": bool(re.search(r"ac lost|input lost", text, re.I))})
+    return psus, red
+
+
+def ipmi_psus():
+    txt, err = run_json(["ipmitool", "sdr", "type", "Power Supply"], timeout=30, any_exit=True)
+    if not txt and err:
+        raise RuntimeError(err)
+    return parse_psus(txt)
 
 
 def bmc_address():
@@ -1301,9 +1343,163 @@ def summarize_ipmi(ip, put):
         put(k, s.get("ok"))
         HEALTH_TEXT[k] = "%s reads %s %s (%s, per the iDRAC)" % (
             s["name"], ("%g" % s["value"]), s.get("unit", ""), {1: "warning", 2: "critical"}.get(s.get("ok"), "ok"))
+    psus = ip.get("psus") or []
+    for p in psus:
+        k = "psu:" + p["name"]
+        put(k, p.get("ok"))
+        HEALTH_TEXT[k] = "%s: %s" % (p["name"], "power cord unplugged or no power at its outlet (%s)" % p["text"]
+                                     if p.get("ac_lost") else p["text"])
+    red = ip.get("psu_redundancy")
+    if red and len([p for p in psus if p.get("present")]) > 1:
+        put("psu_redundancy", red.get("ok"))
+        HEALTH_TEXT["psu_redundancy"] = "Power supply redundancy lost: the server is running on one power supply"
     if ip.get("age_seconds") is not None:
         put("ipmi_age", ip["age_seconds"])
         HEALTH_TEXT["ipmi_age"] = "Fan and power readings stopped %d min ago (is serverperf-ipmi running?)" % (ip["age_seconds"] // 60)
+
+
+# ---------------------------------------------------------------- UPS (Network UPS Tools)
+# A UPS is read through NUT's upsc, which any user may run against the local
+# upsd. The shutdown itself is done by NUT's upsmon (root), which calls
+# "serverperf-admin ups-shutdown" when the battery reaches the limits that
+# "serverperf-admin ups-setup / ups-settings" wrote into /etc/nut/ups.conf.
+UPS_CONFIG = "/etc/serverperf/ups.json"
+UPS_FLAGS = {
+    "OL": "on mains power", "OB": "on battery", "LB": "battery low", "HB": "battery high",
+    "RB": "battery needs replacing", "CHRG": "charging", "DISCHRG": "discharging", "BYPASS": "on bypass",
+    "CAL": "calibrating", "OFF": "output off", "OVER": "overloaded", "TRIM": "lowering high mains voltage",
+    "BOOST": "raising low mains voltage", "FSD": "shutting down",
+}
+_ups_cache = {"names": None, "names_at": 0, "monitor": None, "monitor_at": 0}
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_upsc(txt):
+    vals = {}
+    for line in (txt or "").splitlines():
+        k, sep, v = line.partition(": ")
+        if sep and re.match(r"^[a-z0-9_.]+$", k):
+            vals[k] = v.strip()
+    return vals
+
+
+def ups_unit(name, vals):
+    flags = (vals.get("ups.status") or "").split()
+    get = lambda *ks: next((vals[k] for k in ks if vals.get(k)), None)
+    load = _num(vals.get("ups.load"))
+    watts = _num(vals.get("ups.realpower"))
+    nominal = _num(get("ups.realpower.nominal"))
+    estimated = False
+    if watts is None and load is not None and nominal:
+        watts, estimated = load * nominal / 100.0, True
+    u = {
+        "name": name,
+        "model": " ".join(x for x in (get("device.mfr", "ups.mfr"), get("device.model", "ups.model")) if x) or name,
+        "status": " ".join(flags),
+        "status_text": ", ".join(UPS_FLAGS.get(f, f) for f in flags),
+        "on_battery": "OB" in flags,
+        "low_battery": "LB" in flags,
+        "replace_battery": "RB" in flags,
+        "overloaded": "OVER" in flags,
+        "charging": "CHRG" in flags,
+        "shutting_down": "FSD" in flags,
+        "charge_percent": _num(vals.get("battery.charge")),
+        "runtime_seconds": _num(vals.get("battery.runtime")),
+        "load_percent": load,
+        "power_watts": watts,
+        "power_estimated": estimated,
+        "nominal_watts": nominal,
+        "input_voltage": _num(vals.get("input.voltage")),
+        "output_voltage": _num(vals.get("output.voltage")),
+        "battery_voltage": _num(vals.get("battery.voltage")),
+        "charge_low": _num(vals.get("battery.charge.low")),
+        "runtime_low": _num(vals.get("battery.runtime.low")),
+        "test_result": vals.get("ups.test.result"),
+        "battery_date": get("battery.mfr.date", "battery.date"),
+        "driver": vals.get("driver.name"),
+    }
+    return u
+
+
+def ups_section():
+    """Every UPS the local NUT server knows, or None when NUT isn't installed."""
+    upsc = find_exe("upsc")
+    cfg = None
+    try:
+        with open(UPS_CONFIG) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if not upsc and cfg is None:
+        return None
+    out = {"units": [], "errors": [], "shutdown": cfg if isinstance(cfg, dict) else {"managed": False}}
+    if not upsc:
+        out["errors"].append("NUT (upsc) is not installed")
+        return out
+    now = time.time()
+    c = _ups_cache
+    if c["names"] is None or now - c["names_at"] > 60:
+        txt, err = run_json([upsc, "-l", "localhost"], timeout=10)
+        c["names_at"] = now
+        c["names"] = [n.strip() for n in (txt or "").splitlines() if re.match(r"^[A-Za-z0-9_.-]+$", n.strip())]
+        c["names_err"] = None if txt is not None else (err or "upsd is not answering")
+    if c.get("names_err"):
+        out["errors"].append(c["names_err"])
+    for n in c["names"]:
+        txt, err = run_json([upsc, n + "@localhost"], timeout=10)
+        if txt is None:
+            out["units"].append({"name": n, "model": n, "error": (err or "no answer").replace(upsc + ": ", ""), "lost": True})
+            continue
+        out["units"].append(ups_unit(n, parse_upsc(txt)))
+    if now - c["monitor_at"] > 60:
+        c["monitor_at"] = now
+        state = None
+        if shutil.which("systemctl"):
+            txt, _ = run_json(["systemctl", "is-active", "nut-monitor.service"], timeout=10, any_exit=True)
+            state = (txt or "").strip() or None
+        c["monitor"] = state
+    out["monitor"] = c["monitor"]
+    return out
+
+
+def _mins(sec):
+    if sec is None:
+        return "?"
+    return "%d min" % round(sec / 60.0) if sec >= 60 else "%d s" % sec
+
+
+def summarize_ups(up, put):
+    for u in up.get("units") or []:
+        n = u["name"]
+        if u.get("lost"):
+            put("ups_lost:" + n, 1)
+            HEALTH_TEXT["ups_lost:" + n] = "Lost contact with UPS %s (%s). Is its USB cable plugged in?" % (n, u.get("error"))
+            continue
+        put("ups_lost:" + n, 0)
+        put("ups_charge:" + n, u.get("charge_percent"))
+        put("ups_runtime:" + n, u.get("runtime_seconds"))
+        put("ups_load:" + n, u.get("load_percent"))
+        put("ups_power:" + n, u.get("power_watts"))
+        put("ups_input_v:" + n, u.get("input_voltage"))
+        left = "battery %s, about %s left" % (
+            "?" if u.get("charge_percent") is None else "%.0f%%" % u["charge_percent"], _mins(u.get("runtime_seconds")))
+        put("ups_on_battery:" + n, 1 if u.get("on_battery") else 0)
+        HEALTH_TEXT["ups_on_battery:" + n] = "Power outage: UPS %s is running on battery (%s)" % (u.get("model"), left)
+        put("ups_low_battery:" + n, 1 if u.get("low_battery") else 0)
+        sd = up.get("shutdown") or {}
+        HEALTH_TEXT["ups_low_battery:" + n] = "UPS %s battery is low (%s)%s" % (
+            u.get("model"), left, ": shutting the server down now" if sd.get("managed") or u.get("shutting_down") else "")
+        put("ups_replace_battery:" + n, 1 if u.get("replace_battery") else 0)
+        HEALTH_TEXT["ups_replace_battery:" + n] = "UPS %s says its battery needs replacing" % u.get("model")
+        put("ups_overload:" + n, 1 if u.get("overloaded") else 0)
+        HEALTH_TEXT["ups_overload:" + n] = "UPS %s is overloaded (load %s)" % (
+            u.get("model"), "?" if u.get("load_percent") is None else "%.0f%%" % u["load_percent"])
 
 
 # ---------------------------------------------------------------- services list
@@ -2492,6 +2688,12 @@ class Sampler:
         ipmi = read_ipmi()
         if ipmi is not None:
             report["ipmi"] = ipmi   # only once the root IPMI service is set up
+        try:
+            ups = ups_section()
+        except Exception as e:
+            ups = {"units": [], "errors": ["ups: %s" % e], "shutdown": {}}
+        if ups is not None:
+            report["ups"] = ups   # only once NUT is installed
         health = read_health()
         if health is not None:
             report["disk_health"] = health   # only once the root health timer is set up
@@ -3012,6 +3214,9 @@ def summarize(r):
     ip = r.get("ipmi")
     if ip:
         summarize_ipmi(ip, put)
+    up = r.get("ups")
+    if up:
+        summarize_ups(up, put)
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", net_total(r["network"], "rx_bps"))
@@ -3270,6 +3475,14 @@ DEFAULT_RULES = [
     # IPMI: the iDRAC's own thresholds (0 ok, 1 non-critical, 2 critical)
     {"metric": "ipmi_status:*", "warn": 1, "crit": 2, "for": 30, "hysteresis": 0},
     {"metric": "ipmi_age", "warn": 300, "for": 0, "hysteresis": 0},
+    # Power: power supplies (from the iDRAC) and the UPS (from NUT)
+    {"metric": "psu:*", "warn": 1, "crit": 2, "for": 30, "hysteresis": 0},
+    {"metric": "psu_redundancy", "warn": 1, "for": 30, "hysteresis": 0},
+    {"metric": "ups_on_battery:*", "warn": 1, "for": 10, "hysteresis": 0},
+    {"metric": "ups_low_battery:*", "crit": 1, "for": 0, "hysteresis": 0},
+    {"metric": "ups_replace_battery:*", "warn": 1, "for": 0, "hysteresis": 0},
+    {"metric": "ups_overload:*", "warn": 1, "for": 10, "hysteresis": 0},
+    {"metric": "ups_lost:*", "warn": 1, "for": 60, "hysteresis": 0},
 ]
 
 
@@ -3364,6 +3577,10 @@ def metric_name(k):
         return k[4:]
     if k == "power":
         return "Power draw"
+    if k.startswith("ups_"):
+        part, _, n = k[4:].partition(":")
+        return "UPS %s %s" % (n, {"charge": "battery", "runtime": "runtime left", "load": "load",
+                                 "power": "power draw", "input_v": "input voltage"}.get(part, part.replace("_", " ")))
     if k.startswith("gpu"):
         n, _, part = k[3:].partition("_")
         return "GPU%s %s" % (n, {"temp": "temperature", "vram": "VRAM", "": "usage"}.get(part, part))
@@ -3379,18 +3596,76 @@ def fmt_value(k, v):
         return "%.2f" % v
     if k.startswith("fan:"):
         return "%.0f RPM" % v
-    if k == "power":
+    if k == "power" or k.startswith("ups_power:"):
         return "%.0f W" % v
+    if k.startswith("ups_runtime:"):
+        return _mins(v)
+    if k.startswith("ups_input_v:"):
+        return "%.0f V" % v
     return "%.0f%%" % v
 
 
+# Muted ("known") alerts: {key: {"level": "warn", "at": t, "message": ...}}.
+# A muted alert stays quiet while it is at that level or below; it speaks up
+# again if it gets worse, and the mute is dropped once the alert clears, so the
+# same problem coming back later alerts as usual.
+ACKS_FILE = os.path.expanduser("~/serverperf/alert-acks.json")
+LEVELS = {None: 0, "warn": 1, "crit": 2}
+
+
+def load_acks(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("level") in ("warn", "crit")} \
+        if isinstance(data, dict) else {}
+
+
+def save_acks(path, acks):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(acks, f, indent=2)
+    os.replace(tmp, path)
+
+
+def ack_alert(key, level, message="", path=ACKS_FILE):
+    """Mute one alert (level "warn"/"crit"), or unmute it (level "off")."""
+    acks = load_acks(path)
+    if level == "off":
+        acks.pop(key, None)
+    elif level in ("warn", "crit"):
+        acks[key] = {"level": level, "at": int(time.time()), "message": message or ""}
+    else:
+        raise ValueError("level must be warn, crit or off")
+    save_acks(path, acks)
+    return {"ok": True, "muted": [dict(v, key=k) for k, v in sorted(acks.items())]}
+
+
 class AlertEngine:
-    def __init__(self, path=DEFAULT_ALERTS_FILE):
+    def __init__(self, path=DEFAULT_ALERTS_FILE, acks_path=None):
         self.path = path
         self.mtime = None
         self.rules = DEFAULT_RULES
         self.state = {}   # key -> {"pending": t, "level": str, "since": t, ...}
+        self.acks_path = acks_path or os.path.join(os.path.dirname(path) or ".", "alert-acks.json")
+        self.acks_mtime = None
+        self.acks = {}
+        self.muted = []   # alerts quiet because they were muted, for the app to list
         self.reload()
+
+    def reload_acks(self):
+        try:
+            m = os.path.getmtime(self.acks_path)
+        except OSError:
+            m = None
+        if m != self.acks_mtime:
+            self.acks_mtime = m
+            self.acks = load_acks(self.acks_path) if m else {}
 
     def reload(self):
         try:
@@ -3429,8 +3704,10 @@ class AlertEngine:
         """Check one summary. Returns (active alerts, events); events are the
         alerts that started, changed level or cleared on this call."""
         self.reload()
+        self.reload_acks()
         events = []
         seen = set()
+        muted, unmute = [], []
         for k, v in summ.items():
             r = self.rule_for(k)
             if r is None:
@@ -3453,6 +3730,17 @@ class AlertEngine:
                 return v <= lim if below else v >= lim
 
             level = "crit" if past("crit") else "warn" if past("warn") else None
+            ack = self.acks.get(k)
+            if ack:
+                if level is None:
+                    unmute.append(k)      # cleared: the next time is a new problem
+                elif LEVELS[level] <= LEVELS[ack["level"]]:
+                    muted.append({"key": k, "level": level, "since": ack.get("at"), "value": v,
+                                  "message": HEALTH_TEXT.get(k) or ack.get("message") or metric_name(k)})
+                    level = None          # known and accepted: stay quiet
+                    if st and st.get("level"):
+                        events.append(dict(st["alert"], event="cleared", value=v, ended=now, muted=True))
+                    st = None
             if level is None:
                 if st and st.get("level"):
                     events.append(dict(st["alert"], event="cleared", value=v, ended=now))
@@ -3480,6 +3768,21 @@ class AlertEngine:
                 st = self.state.pop(k)
                 if st.get("level"):
                     events.append(dict(st["alert"], event="cleared", ended=now))
+        for k in list(self.acks):
+            if k not in seen:   # the reading is gone (UPS unplugged, ...)
+                unmute.append(k)
+        if unmute:
+            for k in unmute:
+                self.acks.pop(k, None)
+            try:
+                fresh = load_acks(self.acks_path)
+                for k in unmute:
+                    fresh.pop(k, None)
+                save_acks(self.acks_path, fresh)
+                self.acks_mtime = os.path.getmtime(self.acks_path)
+            except OSError:
+                pass
+        self.muted = sorted(muted, key=lambda a: a["key"])
         active = [dict(st["alert"]) for st in self.state.values() if st.get("level")]
         active.sort(key=lambda a: (a["level"] != "crit", a["key"]))
         return active, events
@@ -3510,10 +3813,11 @@ DISCORD_CATEGORIES = [
     ("backup", "Failed backup"),
     ("raid", "RAID or drive problem"),
     ("offline", "Server offline, shutting down or restarted"),
+    ("power", "Power: UPS on battery or low, a power supply lost power"),
     ("other", "Everything else (CPU, memory, failed services, updates, iDRAC sensors)"),
 ]
 DISCORD_DEFAULTS = {"webhook": "", "categories": {"disk": True, "temps": True, "backup": True, "raid": True,
-                                                  "offline": True, "other": False},
+                                                  "offline": True, "power": True, "other": False},
                     "cleared": True, "mention_crit": False}
 DISCORD_UA = "ServerPerf (https://github.com/Fultzy/SSHStats_Local, 1.0)"
 
@@ -3526,6 +3830,8 @@ def discord_category(key):
         return "temps"
     if key == "backup_failed":
         return "backup"
+    if key.startswith("ups_") or key.startswith("psu"):
+        return "power"
     if key.split(":")[0] in ("raid", "drive", "drive_err", "raid_ctrl", "raid_battery", "health_age"):
         return "raid"
     return "other"
@@ -3700,8 +4006,11 @@ class DiscordNotifier:
             quiet.pop(e["key"], None)
             msg = e.get("message") or e["key"]
             if e["event"] == "cleared":
-                if self.cfg.get("cleared"):
-                    lines.append("✅ Back to normal: %s" % msg)
+                if self.cfg.get("cleared") and not e.get("muted"):
+                    if e["key"].startswith("ups_on_battery:"):
+                        lines.append("✅ Power is back: UPS %s is on mains power again" % e["key"].split(":", 1)[1])
+                    else:
+                        lines.append("✅ Back to normal: %s" % msg)
             elif e["level"] == "crit":
                 lines.append("\U0001F534 **CRITICAL**: %s" % msg)
                 mention = mention or self.cfg.get("mention_crit", False)
@@ -3868,6 +4177,21 @@ def as_text(r):
             "  ".join("%s %.0f C" % (t["name"], t["celsius"]) for t in ip.get("temps") or [])))
         for e in ip.get("errors") or []:
             lines.append("IPMI " + e)
+    for p in (ip or {}).get("psus") or []:
+        lines.append("PSU  %-6s %s" % (p["name"], p.get("text")))
+    up = r.get("ups")
+    if up:
+        for u in up.get("units") or []:
+            if u.get("lost"):
+                lines.append("UPS  %s: %s" % (u["name"], u.get("error")))
+                continue
+            lines.append("UPS  %s (%s): %s  battery %s%%  %s left  load %s%%%s" % (
+                u["name"], u.get("model"), u.get("status_text") or "?",
+                "?" if u.get("charge_percent") is None else "%.0f" % u["charge_percent"], _mins(u.get("runtime_seconds")),
+                "?" if u.get("load_percent") is None else "%.0f" % u["load_percent"],
+                "" if u.get("power_watts") is None else "  %.0f W" % u["power_watts"]))
+        if not up.get("units"):
+            lines.append("UPS  none found" + (": " + "; ".join(up.get("errors")) if up.get("errors") else ""))
     sy = r.get("system")
     if sy:
         lines.append("SYS  %d failed services  %s updates (%s security)%s" % (
@@ -4083,6 +4407,8 @@ def main():
     ap.add_argument("--alerts-file", default=DEFAULT_ALERTS_FILE, help="alert rules (default %s)" % DEFAULT_ALERTS_FILE)
     ap.add_argument("--alert-rules", action="store_true", help="print the alert rules in use, as JSON you can save to the alerts file")
     ap.add_argument("--alert-config", action="store_true", help="print the alert rules, defaults and overrides as one JSON line (for the desktop app)")
+    ap.add_argument("--mute-alert", nargs=2, metavar=("KEY", "LEVEL"),
+                    help="mute a known alert while it stays at LEVEL (warn or crit); it clears itself once the problem is gone. LEVEL off unmutes")
     ap.add_argument("--set-alert-config", metavar="B64", help="save alert overrides (base64 JSON) from the desktop app's settings page")
     ap.add_argument("--display-config", action="store_true", help="print the size-unit and clock settings as one JSON line")
     ap.add_argument("--set-display", nargs=2, metavar=("UNITS", "CLOCK"),
@@ -4131,6 +4457,14 @@ def main():
             pass
         return
 
+    if args.mute_alert:
+        try:
+            out = ack_alert(args.mute_alert[0], args.mute_alert[1],
+                            path=os.path.join(os.path.dirname(args.alerts_file) or ".", "alert-acks.json"))
+        except (ValueError, OSError) as e:
+            out = {"ok": False, "error": "could not change the mute: %s" % e}
+        print(json.dumps(out, separators=(",", ":")))
+        return
     if args.alert_config or args.set_alert_config:
         try:
             out = set_alert_config(args.alerts_file, args.set_alert_config) if args.set_alert_config else alert_config(args.alerts_file)
@@ -4253,6 +4587,8 @@ def main():
     def sample():
         r = s.sample()
         r["alerts"], _ = engine.update(summarize(r), time.time())
+        if engine.muted:
+            r["muted_alerts"] = engine.muted
         return r
 
     try:
