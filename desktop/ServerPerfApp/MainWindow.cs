@@ -1004,7 +1004,8 @@ namespace ServerPerf
             foreach (Button b in rangeBar.Children) b.Tag = (string)b.Content == span ? "on" : null;
             if (string.IsNullOrEmpty(server)) return;
             historyStatus.Text = "Loading the last " + span + " ...";
-            int points = Math.Max(60, Math.Min(500, (int)(ActualWidth / Math.Max(1, historyCards.Columns) - 120)));
+            // About one point per 3 pixels: finer than that only draws noise. Short peaks still show in the shaded bands.
+            int points = Math.Max(60, Math.Min(300, (int)((ActualWidth / Math.Max(1, historyCards.Columns) - 120) / 3)));
             string json;
             try
             {
@@ -1076,48 +1077,12 @@ namespace ServerPerf
             Func<double, string> rate = v => Fmt.Rate(v);
             Func<double, string> num = v => v.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture);
 
+            var bands = Json.Obj(h, "bands") ?? new Dictionary<string, object>();
             // card: title, [(name, key, color)], min, max, format
             Action<string, List<Tuple<string, string, Color>>, double, double, Func<double, string>> chartCard = (title, list, min, max, f) =>
             {
-                list = list.Where(t => series.ContainsKey(t.Item2)).ToList();
-                if (list.Count == 0) return;
-                StackPanel body;
-                var card = TitledCard(title, null, Theme.Green, out body);
-                var chart = new Chart(120) { Min = min, Max = max, Axes = true, Times = times, TimeFormat = tf, Format = f };
-                if (max <= min && f == pct) chart.MinRange = 20;   // scale to the data, but show at least 0-20%
-                chart.Set(list.Select(t => new Series(t.Item1, vals(t.Item2), t.Item3)).ToArray());
-                body.Children.Add(chart);
-                // legend with min / avg / max
-                var lg = new Grid { Margin = new Thickness(0, 8, 0, 0) };
-                lg.ColumnDefinitions.Add(new ColumnDefinition());
-                foreach (var _ in new[] { 0, 1, 2 }) lg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
-                int row = 0;
-                lg.RowDefinitions.Add(new RowDefinition());
-                string[] heads = { "min", "avg", "max" };
-                for (int i = 0; i < 3; i++)
-                {
-                    var t = Text(heads[i], 11, Theme.Dim); t.HorizontalAlignment = HorizontalAlignment.Right;
-                    Grid.SetColumn(t, i + 1); lg.Children.Add(t);
-                }
-                foreach (var t in list)
-                {
-                    row++;
-                    lg.RowDefinitions.Add(new RowDefinition());
-                    var name = Dot(t.Item3, t.Item1);
-                    Grid.SetRow(name, row); lg.Children.Add(name);
-                    var st = Json.Get(stats, t.Item2);
-                    string[] keys = { "min", "avg", "max" };
-                    for (int i = 0; i < 3; i++)
-                    {
-                        double? v = Json.Num(st, keys[i]);
-                        var tb = Text(v == null ? "?" : f(v.Value), 13, i == 2 ? Theme.Text : Theme.Title);
-                        tb.HorizontalAlignment = HorizontalAlignment.Right;
-                        tb.Margin = new Thickness(0, 2, 0, 2);
-                        Grid.SetRow(tb, row); Grid.SetColumn(tb, i + 1); lg.Children.Add(tb);
-                    }
-                }
-                body.Children.Add(lg);
-                historyCards.Children.Add(card);
+                var chart = HistoryCard(title, null, list.Select(t => HE(t.Item1, t.Item2, t.Item3)).ToList(), min, max, f, series, stats, bands, vals, times, tf, false);
+                if (chart != null && max <= min && f == pct) chart.MinRange = 20;   // scale to the data, but show at least 0-20%
             };
             Func<string, string, Color, Tuple<string, string, Color>> T = (n, k, c) => Tuple.Create(n, k, c);
 
@@ -1134,10 +1099,19 @@ namespace ServerPerf
                 Color c = tnames[k] == "CPU package" ? Theme.Orange : SensorColors[pi++ % SensorColors.Length];
                 tlist.Add(T(tnames[k], k, c));
             }
-            chartCard("Temperatures", tlist, 20, 100, deg);
+            // RAM 1..4 and the like share one shaded range; its row opens to show each one.
+            var tentries = FoldNumbered(tlist.Select(t => HE(t.Item1, t.Item2, t.Item3)).ToList(),
+                (b, n) => b == "RAM" ? n + " modules" : n + " sensors");
+            HistoryCard("Temperatures", "Shading shows the highs and lows. Point at a name to pick out its line.",
+                tentries, 0, 0, deg, series, stats, bands, vals, times, tf, true, 140);
             chartCard("Memory", new List<Tuple<string, string, Color>> { T("Memory", "mem", Theme.Purple), T("Swap", "swap", Theme.Pink) }, 0, 0, pct);
             var driveTemps = series.Keys.Where(k => k.StartsWith("drive_temp:")).OrderBy(k => k).ToList();
-            chartCard("Drive temperatures", driveTemps.Select((k, n) => T("Drive " + k.Substring(11), k, SensorColors[n % SensorColors.Length])).ToList(), 20, 60, deg);
+            var drives = DriveEntries(driveTemps);
+            var dentries = drives.Count >= 3
+                ? new List<HEntry> { new HEntry { Name = "All drives", Detail = drives.Count + " drives", Color = Theme.Teal, Members = drives } }
+                : drives;
+            HistoryCard("Drive temperatures", drives.Count >= 3 ? "Shaded from the coolest to the hottest drive. Open the row to see each bay." : null,
+                dentries, 0, 0, deg, series, stats, bands, vals, times, tf, true, 120);
             chartCard("Load average (1 min)", new List<Tuple<string, string, Color>> { T("Load", "load", Theme.Yellow) }, 0, 0, num);
             chartCard("Network", new List<Tuple<string, string, Color>> { T("Download", "net_rx", Theme.Green), T("Upload", "net_tx", Theme.Orange) }, 0, 0, rate);
             chartCard("Disk activity", new List<Tuple<string, string, Color>> { T("Read", "io_read", Theme.Accent), T("Write", "io_write", Theme.Purple) }, 0, 0, rate);
@@ -1147,11 +1121,11 @@ namespace ServerPerf
             chartCard("UPS battery", upsNames.Select((n, i) => T(upsLabel(n) + "Battery", "ups_charge:" + n, SensorColors[i % SensorColors.Length])).ToList(), 0, 100, pct);
             chartCard("UPS load", upsNames.Select((n, i) => T(upsLabel(n) + "Load", "ups_load:" + n, SensorColors[i % SensorColors.Length])).ToList(), 0, 100, pct);
             chartCard("Fans", series.Keys.Where(k => k.StartsWith("fan:")).OrderBy(k => k).Select((k, n) => T(k.Substring(4), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, RpmF);
-            chartCard("iDRAC temperatures", series.Keys.Where(k => k.StartsWith("ipmi_temp:")).OrderBy(k => k).Select((k, n) => T(k.Substring(10), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, deg);
+            HistoryCard("iDRAC temperatures", null, series.Keys.Where(k => k.StartsWith("ipmi_temp:")).OrderBy(k => k).Select((k, n) => HE(k.Substring(10), k, SensorColors[n % SensorColors.Length])).ToList(), 0, 0, deg, series, stats, bands, vals, times, tf, true);
             foreach (var k in series.Keys.Where(k => System.Text.RegularExpressions.Regex.IsMatch(k, @"^gpu\d+$")).OrderBy(k => k))
             {
                 chartCard("GPU " + k.Substring(3), new List<Tuple<string, string, Color>> { T("Usage", k, Theme.Green), T("VRAM", k + "_vram", Theme.Purple) }, 0, 100, pct);
-                chartCard("GPU " + k.Substring(3) + " temperature", new List<Tuple<string, string, Color>> { T("GPU", k + "_temp", Theme.Orange) }, 20, 100, deg);
+                HistoryCard("GPU " + k.Substring(3) + " temperature", null, new List<HEntry> { HE("GPU", k + "_temp", Theme.Orange) }, 0, 0, deg, series, stats, bands, vals, times, tf, true);
             }
 
             // Storage: how full each filesystem is and how much that changed.

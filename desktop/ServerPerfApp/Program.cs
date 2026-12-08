@@ -21,6 +21,12 @@ namespace ServerPerf
                 Environment.ExitCode = Orders.RunHeadless(args[1]);
                 return;
             }
+            // "--render-history history.json sample.json out.png ...": a picture of History cards (Shots.cs).
+            if (args.Length >= 4 && args[0].Equals("--render-history", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = MainWindow.RenderHistoryShot(args);
+                return;
+            }
             bool created;
             using (var mutex = new Mutex(true, "ServerPerfApp-single-instance", out created))
             {
