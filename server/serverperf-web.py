@@ -186,6 +186,7 @@ class Live:
         self.thread = None
         self.instances = ss.InstanceWatcher(5.0)
         self.system = ss.SystemWatcher()
+        self.backups = ss.BackupWatcher()
         self.started_bg = False
 
     def want(self):
@@ -201,7 +202,8 @@ class Live:
             self.started_bg = True
             self.instances.start()
             self.system.start()
-        sampler = ss.Sampler(self.instances, self.system)
+            self.backups.start()
+        sampler = ss.Sampler(self.instances, self.system, self.backups)
         engine = ss.AlertEngine(ss.DEFAULT_ALERTS_FILE)
         engine.seed(ss.DEFAULT_DB)
         time.sleep(1.0)
