@@ -17,6 +17,7 @@ namespace ServerPerf
         public double Interval = 2;
         public bool Notifications = true;
         public string RdpSize = "full";   // full, fit, 1920x1080, 2560x1440
+        public string RdpRoute = "auto";  // auto: straight to the VM when this PC can reach it, else the SSH tunnel; tunnel: always the SSH tunnel
         public List<string> HiddenDisks = new List<string>();
         public List<string> HiddenSensors = new List<string>();
         public string DownloadDir = "";                        // last folder picked for downloads from the Files tab
@@ -43,6 +44,7 @@ namespace ServerPerf
                         if (s.Interval < 1 || s.Interval > 60) s.Interval = 2;
                         if (Array.IndexOf(Fmt.UnitChoices, s.Units) < 0) s.Units = "windows";
                         if (s.Clock != "12") s.Clock = "24";
+                        if (s.RdpRoute != "tunnel") s.RdpRoute = "auto";
                         return s;
                     }
                 }
@@ -238,7 +240,10 @@ namespace ServerPerf
             settingsCards.Children.Add(win);
 
             // Remote desktop size
-            var rdpCard = TitledCard("Remote desktop size", null, Theme.Green, out body, "For the Desktop button on VMs. Saved on this PC.");
+            var rdpCard = TitledCard("Remote desktop", null, Theme.Green, out body, "For the Desktop button on VMs. Saved on this PC.");
+            var sizeHead = Text("SIZE", 11, Theme.Dim, FontWeights.SemiBold);
+            sizeHead.Margin = new Thickness(0, 0, 0, 4);
+            body.Children.Add(sizeHead);
             var rdpBar = new WrapPanel();
             Action markRdp = null;
             foreach (var opt in new[] { Tuple.Create("full", "Full screen"), Tuple.Create("fit", "Window, fills the screen"),
@@ -258,6 +263,28 @@ namespace ServerPerf
             rdpHint.TextWrapping = TextWrapping.Wrap;
             rdpHint.Margin = new Thickness(0, 4, 0, 0);
             body.Children.Add(rdpHint);
+            var routeHead = Text("CONNECTION", 11, Theme.Dim, FontWeights.SemiBold);
+            routeHead.Margin = new Thickness(0, 12, 0, 4);
+            body.Children.Add(routeHead);
+            var routeBar = new WrapPanel();
+            Action markRoute = null;
+            foreach (var opt in new[] { Tuple.Create("auto", "Direct when possible (faster)"), Tuple.Create("tunnel", "Always through SSH") })
+            {
+                var b = new Button { Content = opt.Item2, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 3, 10, 4), Tag = settings.RdpRoute == opt.Item1 ? "on" : null };
+                string v = opt.Item1;
+                b.Click += (s, e) => { settings.RdpRoute = v; settings.Save(); markRoute(); };
+                b.DataContext = v;
+                routeBar.Children.Add(b);
+            }
+            markRoute = () => { foreach (Button x in routeBar.Children) x.Tag = (string)x.DataContext == settings.RdpRoute ? "on" : null; };
+            body.Children.Add(routeBar);
+            var routeHint = Text("Direct skips the SSH tunnel, so Remote Desktop can use UDP and feels much smoother, especially with Windows VMs. "
+                + "It's used only when this PC can reach the VM's address; otherwise the app falls back to the SSH tunnel. To let this PC "
+                + "reach the VMs, add a route once in an admin PowerShell: route -p add <VM network> mask 255.255.255.0 <server IP> "
+                + "(for example route -p add 10.10.10.0 mask 255.255.255.0 10.0.0.154). The VMs stay on your home network only.", 12, Theme.Dim);
+            routeHint.TextWrapping = TextWrapping.Wrap;
+            routeHint.Margin = new Thickness(0, 4, 0, 0);
+            body.Children.Add(routeHint);
             settingsCards.Children.Add(rdpCard);
 
             // Alerts
