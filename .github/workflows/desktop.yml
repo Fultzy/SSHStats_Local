@@ -24,6 +24,25 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build
         run: dotnet build desktop/ServerPerfApp/ServerPerfApp.csproj -c Release
+      # Pictures of the History temperature cards drawn from docs/demo/app (made-up data).
+      - name: History pictures
+        shell: pwsh
+        run: |
+          $exe = "desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          foreach ($f in Get-ChildItem docs/demo/app -Filter 'history-*.json') {
+            foreach ($hover in @('-1', '0.62')) {
+              $name = "shots/$($f.BaseName)$(if ($hover -ne '-1') { '-hover' }).png"
+              $p = Start-Process $exe -ArgumentList '--render-history', $f.FullName, 'docs/demo/app/sample.json', $name, '620', $hover -Wait -PassThru -NoNewWindow
+              "$name exit $($p.ExitCode)"
+            }
+          }
+          $p = Start-Process $exe -ArgumentList '--render-history', 'docs/demo/app/history-180.json', 'docs/demo/app/sample.json', 'shots/drives-open.png', '620', '-1', '"Drive temperatures"', '"Drive temperatures/All drives|Bay 7"' -Wait -PassThru -NoNewWindow
+          "drives-open exit $($p.ExitCode)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-pictures
+          path: shots/*.png
       - uses: actions/upload-artifact@v4
         with:
           name: ServerPerfApp
@@ -52,9 +71,9 @@ jobs:
           exe=desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
           extra=""
-          [ "$GITHUB_REF_NAME" = main ] || extra="--prerelease"
-          # Branch builds also carry the Instances preview pictures, to look at before merging.
-          [ "$GITHUB_REF_NAME" = main ] || exe="$exe $(ls preview/*.png 2>/dev/null | tr '\n' ' ')"
-          gh release create "$tag" $exe --target "$GITHUB_SHA" $extra \
+          shots=""
+          # Branch builds also carry the History and Instances pictures, to look at before merging.
+          [ "$GITHUB_REF_NAME" = main ] || { extra="--prerelease"; shots="$(ls shots/*.png preview/*.png 2>/dev/null | tr '\n' ' ')"; }
+          gh release create "$tag" "$exe" $shots --target "$GITHUB_SHA" $extra \
             --title "Desktop app ($GITHUB_REF_NAME)" \
             --notes "ServerPerfApp.exe built from $GITHUB_SHA. Install or update with windows/install.ps1."

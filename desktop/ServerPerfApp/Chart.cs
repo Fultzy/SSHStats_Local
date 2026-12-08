@@ -13,6 +13,9 @@ namespace ServerPerf
         public string Name;
         public double[] Values;
         public Color Color;
+        public double[] Lo, Hi;              // optional shaded range per point, drawn under the line
+        public bool Ghost;                   // drawn only while highlighted (one member of a shaded group)
+        public Func<int, string> Readout;    // hover text for a point; null: name and value
         public Series(string name, double[] values, Color color) { Name = name; Values = values; Color = color; }
     }
 
@@ -35,6 +38,11 @@ namespace ServerPerf
         public Func<double, string> Format = v => v.ToString("0.#", CultureInfo.InvariantCulture);
         public string TimeFormat = "HH:mm";
         public double LiveStep;               // live charts: seconds per slot, the newest at the right (for the hover time)
+        public double FitStep;                // > 0: fit the scale to the data, rounded to this step (temperatures)
+        public double FitMinSpan = 20;        // ... and at least this tall
+        Series highlight;
+        /// <summary>One series drawn on top and the rest faded, e.g. while its legend row is under the mouse.</summary>
+        public Series Highlight { get { return highlight; } set { if (highlight != value) { highlight = value; InvalidateVisual(); } } }
 
         const double AxisLeft = 52, AxisBottom = 18;
         double hoverX = double.NaN;
@@ -62,6 +70,14 @@ namespace ServerPerf
 
         public Brush Background { get; set; }
 
+        /// <summary>Show the hover readout at a fraction (0..1) of the plot's width, for screenshots.</summary>
+        public void HoverAt(double fraction)
+        {
+            var r = Plot();
+            hoverX = r.Left + r.Width * Math.Max(0, Math.Min(1, fraction));
+            InvalidateVisual();
+        }
+
         bool IsUnderMouse()
         {
             var w = Window.GetWindow(this);
@@ -81,6 +97,8 @@ namespace ServerPerf
         void Scale(out double lo, out double hi)
         {
             lo = Min; hi = Max;
+            if (FitStep > 0 && Fit(out lo, out hi)) return;
+            lo = Min; hi = Max;
             if (hi > lo) return;
             hi = double.MinValue;
             foreach (var s in Series)
@@ -90,6 +108,32 @@ namespace ServerPerf
             hi *= 1.15;  // headroom above the peak
             if (hi < MinRange) hi = MinRange;
             if (hi <= lo) hi = lo + 1;
+        }
+
+        /// <summary>A scale around the data with half a step of room, a whole number of steps tall
+        /// and an even count of them, so the middle label is a round number too.</summary>
+        bool Fit(out double lo, out double hi)
+        {
+            double mn = double.MaxValue, mx = double.MinValue;
+            foreach (var s in Series)
+                foreach (var arr in new[] { s.Values, s.Lo, s.Hi })
+                    if (arr != null)
+                        foreach (var v in arr)
+                            if (!double.IsNaN(v)) { if (v < mn) mn = v; if (v > mx) mx = v; }
+            lo = hi = 0;
+            if (mn > mx) return false;
+            double st = mx - mn > 25 ? FitStep * 2 : FitStep;   // wide ranges read better in tens
+            lo = Math.Floor((mn - st / 2) / st) * st;
+            hi = Math.Ceiling((mx + st / 2) / st) * st;
+            if (mn >= 0 && lo < 0) lo = 0;
+            bool down = true;
+            while (hi - lo < FitMinSpan - 1e-9)
+            {
+                if (down && lo - st >= (mn >= 0 ? 0 : double.MinValue)) lo -= st; else hi += st;
+                down = !down;
+            }
+            if (Math.Round((hi - lo) / st) % 2 == 1) { if (lo - st >= 0 && (lo / st) % 2 != 0) lo -= st; else hi += st; }
+            return true;
         }
 
         Rect Plot()
@@ -144,7 +188,10 @@ namespace ServerPerf
             double step = r.Width / (n - 1);
             dc.PushClip(new RectangleGeometry(r, 4, 4));
             for (int si = Series.Count - 1; si >= 0; si--)
-                DrawSeries(dc, Series[si], r, n, step, lo, hi, si == 0);
+                if (Series[si] != highlight && !Series[si].Ghost)
+                    DrawSeries(dc, Series[si], r, n, step, lo, hi, si == 0 && highlight == null, highlight == null ? 1 : 0.25);
+            if (highlight != null && Series.Contains(highlight))
+                DrawSeries(dc, highlight, r, n, step, lo, hi, false, 1, 2.4);
 
             // Hover: a vertical line and the values under the mouse.
             List<FormattedText> tip = null;
@@ -160,13 +207,23 @@ namespace ServerPerf
                     parts.Add(Tuple.Create(Fmt.Local(Times[idx]).ToString(Fmt.Tf(TimeFormat.Length > 5 ? "ddd HH:mm" : TimeFormat == "HH:mm:ss" ? "HH:mm:ss" : "HH:mm")), Colors.Gray));
                 else if (Times == null && LiveStep > 0)
                     parts.Add(Tuple.Create(DateTime.Now.AddSeconds(-(n - 1 - idx) * LiveStep).ToString(Fmt.Tf("HH:mm:ss")), Colors.Gray));
+                int shown = Series.Count(s => !s.Ghost);
                 foreach (var s in Series)
                 {
+                    if (s.Ghost && s != highlight) continue;
                     int vi = idx - (n - s.Values.Length);
                     if (vi < 0 || vi >= s.Values.Length || double.IsNaN(s.Values[vi])) continue;
                     var p = Pt(s, vi, r, n, step, lo, hi);
                     dc.DrawEllipse(Theme.B(s.Color), null, p, 3, 3);
-                    parts.Add(Tuple.Create((Series.Count > 1 || LiveStep > 0 ? s.Name + "  " : "") + Format(s.Values[vi]), s.Color));
+                    string text = s.Readout != null ? s.Readout(vi) : null;
+                    if (text == null)
+                    {
+                        text = (shown > 1 || LiveStep > 0 ? s.Name + "  " : "") + Format(s.Values[vi]);
+                        // An averaged point that hides a short peak says so.
+                        if (s.Hi != null && vi < s.Hi.Length && !double.IsNaN(s.Hi[vi]) && Format(s.Hi[vi]) != Format(s.Values[vi]))
+                            text += "  (peak " + Format(s.Hi[vi]) + ")";
+                    }
+                    parts.Add(Tuple.Create(text, s.Color));
                 }
                 if (parts.Count > 1 || (parts.Count == 1 && Series.Count > 0 && parts[0].Item2 != Colors.Gray))
                 {
@@ -191,15 +248,54 @@ namespace ServerPerf
 
         static Point Pt(Series s, int k, Rect r, int n, double step, double lo, double hi)
         {
-            double f = (s.Values[k] - lo) / (hi - lo);
-            f = Math.Max(0, Math.Min(1, f));
-            return new Point(r.Left + (k + n - s.Values.Length) * step, r.Bottom - 1 - f * (r.Height - 2));
+            return At(s.Values[k], k + n - s.Values.Length, r, step, lo, hi);
         }
 
-        void DrawSeries(DrawingContext dc, Series s, Rect r, int n, double step, double lo, double hi, bool fill)
+        static Point At(double v, int slot, Rect r, double step, double lo, double hi)
+        {
+            double f = (v - lo) / (hi - lo);
+            f = Math.Max(0, Math.Min(1, f));
+            return new Point(r.Left + slot * step, r.Bottom - 1 - f * (r.Height - 2));
+        }
+
+        static Color Fade(Color c, double a) { return Color.FromArgb((byte)Math.Round(a * 255), c.R, c.G, c.B); }
+
+        /// <summary>The shaded range: one polygon per run of points that have both edges.</summary>
+        static void DrawBand(DrawingContext dc, Series s, Rect r, int n, double step, double lo, double hi, double alpha)
+        {
+            int len = Math.Min(s.Lo.Length, s.Hi.Length), off = n - s.Values.Length;
+            var brush = new SolidColorBrush(Fade(s.Color, alpha));
+            brush.Freeze();
+            int i = 0;
+            while (i < len)
+            {
+                while (i < len && (double.IsNaN(s.Lo[i]) || double.IsNaN(s.Hi[i]))) i++;
+                int start = i;
+                while (i < len && !double.IsNaN(s.Lo[i]) && !double.IsNaN(s.Hi[i])) i++;
+                if (i - start < 2) continue;
+                var g = new StreamGeometry();
+                using (var ctx = g.Open())
+                {
+                    ctx.BeginFigure(At(s.Hi[start], start + off, r, step, lo, hi), true, true);
+                    var pts = new List<Point>();
+                    for (int k = start + 1; k < i; k++) pts.Add(At(s.Hi[k], k + off, r, step, lo, hi));
+                    for (int k = i - 1; k >= start; k--) pts.Add(At(s.Lo[k], k + off, r, step, lo, hi));
+                    ctx.PolyLineTo(pts, false, true);
+                }
+                g.Freeze();
+                dc.DrawGeometry(brush, null, g);
+            }
+        }
+
+        void DrawSeries(DrawingContext dc, Series s, Rect r, int n, double step, double lo, double hi, bool fill, double fade = 1, double width = 1.6)
         {
             var v = s.Values;
-            var line = new Pen(Theme.B(s.Color), 1.6) { LineJoin = PenLineJoin.Round };
+            if (s.Lo != null && s.Hi != null)
+            {
+                DrawBand(dc, s, r, n, step, lo, hi, (s.Ghost ? 0.12 : 0.2) * fade);
+                fill = false;
+            }
+            var line = new Pen(new SolidColorBrush(Fade(s.Color, fade)), width) { LineJoin = PenLineJoin.Round };
             line.Freeze();
             var fillBrush = new LinearGradientBrush(Color.FromArgb(55, s.Color.R, s.Color.G, s.Color.B),
                                                     Color.FromArgb(4, s.Color.R, s.Color.G, s.Color.B), 90);
