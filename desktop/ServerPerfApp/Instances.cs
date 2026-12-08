@@ -243,7 +243,8 @@ namespace ServerPerf
             bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
             bool reporter = Json.Get(i, "reporter") is bool && (bool)Json.Get(i, "reporter");
             bool winVm = Json.Str(i, "os") == "windows";
-            var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = true };
+            // Fixed height: the same with or without the tag, so cards with and without one line up.
+            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0), Height = 20, LastChildFill = true };
             if (noAgent)
             {
                 var tag = Badge(reporter ? "Windows reporter" : "No agent", reporter ? Theme.Teal : Theme.Yellow);
