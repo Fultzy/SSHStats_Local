@@ -324,13 +324,20 @@ namespace ServerPerf
 
             string ip = Json.Str(i, "ipv4");
             bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
+            bool reporter = Json.Get(i, "reporter") is bool && (bool)Json.Get(i, "reporter");
             if (!string.IsNullOrEmpty(ip) || noAgent)
             {
-                var t = Text((ip ?? "") + (noAgent ? (string.IsNullOrEmpty(ip) ? "" : "  ·  ") + "no agent inside: CPU and memory as the server sees them" : ""), 12, Theme.Dim);
+                string why = reporter ? "memory, processes and disk from the ServerPerf reporter inside Windows"
+                    : "no agent inside: CPU and memory as the server sees them";
+                var t = Text((ip ?? "") + (noAgent ? (string.IsNullOrEmpty(ip) ? "" : "  ·  ") + why : ""), 12, Theme.Dim);
                 t.TextWrapping = TextWrapping.Wrap;
                 t.Margin = new Thickness(0, 8, 0, 0);
-                if (noAgent) t.ToolTip = "The incus agent isn't running inside this VM, so it can't report its own numbers. CPU is the time the VM's "
-                    + "QEMU process uses on the server, and memory is how much of the server's RAM the VM holds (Windows often touches all of it).";
+                if (noAgent) t.ToolTip = reporter
+                    ? "The ServerPerf reporter inside Windows reports its own memory in use, process count and disk use. CPU is the time the "
+                      + "VM's QEMU process uses on the server, so it compares fairly with the other instances."
+                    : "The agent isn't running inside this VM, so it can't report its own numbers. CPU is the time the VM's "
+                      + "QEMU process uses on the server, and memory is how much of the server's RAM the VM holds (Windows often touches all of it). "
+                      + "Install agent fixes that.";
                 body.Children.Add(t);
             }
             var sl = SnapLine(i);

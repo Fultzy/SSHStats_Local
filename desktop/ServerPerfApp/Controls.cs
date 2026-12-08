@@ -64,7 +64,19 @@ namespace ServerPerf
                 dk.Click += (s, e) => OpenDesktop(name, Json.Str(i, "ipv4"), rdpUser);
                 row.Children.Add(dk);
             }
-            if (running)
+            bool isVm = source == "incus" && Json.Str(i, "type") == "vm";
+            bool winVm = Json.Str(i, "os") == "windows";
+            bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
+            bool noReporter = Json.Get(i, "reporter") is bool && !(bool)Json.Get(i, "reporter");
+            if (running && isVm && (winVm ? noReporter : noAgent))
+            {
+                var ag = SmallButton("Install agent", winVm
+                    ? "Install the ServerPerf reporter inside " + name + " so the card shows Windows' own memory, processes and disk use"
+                    : "Install the incus agent inside " + name + " for full stats and the Shell button");
+                ag.Click += (s, e) => ShowAgentSetup(name, winVm);
+                row.Children.Add(ag);
+            }
+            if (running && !(isVm && noAgent))
             {
                 var sh = SmallButton("Shell", "Open a terminal inside " + name);
                 sh.Click += (s, e) => OpenInstanceShell(name, source);

@@ -635,6 +635,22 @@ part of Windows 10 and 11. It uses the same server as the console view
   Windows incus agent doesn't report them either), so for such VMs the server
   shows its QEMU process's CPU time and resident memory instead, marked
   "no agent inside" on the card.
+- **Install agent** appears on a running VM that lacks one. On a Linux VM it
+  checks for the incus agent and, when it's missing, shows the one line to
+  paste in a terminal inside the VM (the agent can't be put in from outside):
+  it mounts the agent share Incus gives every VM and runs its `install.sh`.
+  After that the card has the VM's own numbers and the Shell button appears.
+  On a Windows VM it sets up the **ServerPerf reporter**: a small background
+  task (Task Scheduler, runs as SYSTEM at startup) that answers
+  `http://VM-IP:47391/` with Windows' own memory in use, process count and
+  disk use. The firewall rule only lets the local subnet in. When an incus
+  agent answers inside Windows, the reporter is installed through it;
+  otherwise the window shows a PowerShell script to paste into an
+  administrator PowerShell inside Windows (open it with the Desktop button,
+  which shares the clipboard). It also attaches the incus agent's drive;
+  after the VM's next restart the same script installs the Windows incus
+  agent from it too. Check again repeats the check. Server side:
+  `serverstat.py --agent-setup NAME`.
 - **More** on each instance: Force stop, Rename (stopped Incus instances),
   CPU, memory and disk (disk can only grow; a running VM picks up memory and
   disk after a restart), and Delete (stopped only; you type the name to confirm,
