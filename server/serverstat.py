@@ -527,6 +527,77 @@ def qemu_host_usage(pid):
     return cpu, rss
 
 
+_pool_cache = {}   # exe -> (time, {pool name: driver})
+
+
+def storage_driver(exe, inst):
+    """Storage driver (zfs, btrfs, lvm, dir, ...) of the pool holding an instance's root disk.
+    Matters for restores: ZFS can only go back to the newest snapshot."""
+    pool = ((inst.get("expanded_devices") or {}).get("root") or {}).get("pool")
+    if not pool:
+        return None
+    hit = _pool_cache.get(exe)
+    if not hit or time.time() - hit[0] > 300:
+        out, err = run_json([exe, "storage", "list", "--format", "json"], timeout=10)
+        pools = {}
+        try:
+            for p in json.loads(out or "[]") if not err else []:
+                if isinstance(p, dict) and p.get("name"):
+                    pools[p["name"]] = p.get("driver")
+        except ValueError:
+            pass
+        hit = _pool_cache[exe] = (time.time(), pools)
+    return hit[1].get(pool)
+
+
+def _snap_pattern_re(cfg):
+    """Regex for the names Incus/LXD gives automatic snapshots (snapshots.pattern, default snap%d)."""
+    pat = cfg.get("snapshots.pattern") or "snap%d"
+    parts = re.split(r"(%d|\{\{.*?\}\})", pat)
+    rx = "".join(r"\d+" if x == "%d" else ".+" if x.startswith("{{") else re.escape(x) for x in parts if x)
+    try:
+        return re.compile("^" + rx + "$")
+    except re.error:
+        return re.compile(r"^snap\d+$")
+
+
+def snapshot_list(inst, cfg):
+    """Snapshots of one Incus/LXD instance: name, created, when Incus deletes it (expires, epoch or
+    None) and whether the schedule took it (auto)."""
+    auto = _snap_pattern_re(cfg)
+    res = []
+    for sn in inst.get("snapshots") or []:
+        if not isinstance(sn, dict) or not sn.get("name"):
+            continue
+        exp = sn.get("expires_at") or ""
+        exp_t = None if exp.startswith("0001-") else _iso_epoch(exp)
+        res.append({"name": sn.get("name"), "created": sn.get("created_at"), "expires": exp_t,
+                    "auto": bool(auto.match(sn["name"])), "stateful": bool(sn.get("stateful"))})
+    return res
+
+
+_cron_next_cache = {}   # (expr, minute) -> next epoch
+
+
+def snap_schedule_info(cfg, status):
+    """The instance's automatic snapshot settings in plain words, or None when it has none."""
+    sch = (cfg.get("snapshots.schedule") or "").strip()
+    if not sch:
+        return None
+    is_cron = len(sch.split()) == 5 or sch in CRON_AT
+    when_stopped = str(cfg.get("snapshots.schedule.stopped", "false")).lower() == "true"
+    nxt = None
+    if is_cron and (status == "running" or when_stopped):
+        key = (sch, int(time.time() // 60))
+        if key not in _cron_next_cache:
+            if len(_cron_next_cache) > 200:
+                _cron_next_cache.clear()
+            _cron_next_cache[key] = cron_next(sch)
+        nxt = _cron_next_cache[key]
+    return {"schedule_raw": sch, "text": cron_text(sch) if is_cron else sch, "expiry": cfg.get("snapshots.expiry") or "",
+            "snapshots_when_stopped": when_stopped, "paused": status != "running" and not when_stopped, "next": nxt}
+
+
 def instance_os(cfg):
     """"windows" when the instance is marked or reported as Windows, else None."""
     for k in ("user.serverperf.os", "image.os", "image.description"):
@@ -626,8 +697,9 @@ def incus_like_instances(exe, source, group):
             "os": instance_os(cfg),
             "limits": {"cpu": cfg.get("limits.cpu") or "", "memory": cfg.get("limits.memory") or "",
                        "disk": ((inst.get("expanded_devices") or {}).get("root") or {}).get("size") or ""},
-            "snapshots": [{"name": sn.get("name"), "created": sn.get("created_at")}
-                          for sn in (inst.get("snapshots") or []) if isinstance(sn, dict)],
+            "snapshots": snapshot_list(inst, cfg),
+            "snap_schedule": snap_schedule_info(cfg, status),
+            "storage_driver": storage_driver(exe, inst),
             "_cpu_ns": cpu_ns,
             "_rx": rx, "_tx": tx,
         })
@@ -2537,7 +2609,9 @@ def instance_action(action, name, source="incus", arg=None):
             snap = arg or time.strftime("snap-%Y%m%d-%H%M%S")
             if not NAME_RE.match(snap) or "/" in snap:
                 return {"ok": False, "message": "bad snapshot name"}
-            cmd = ([exe, "snapshot", inst, snap] if source == "lxd" else [exe, "snapshot", "create", inst, snap]) + pa
+            # --no-expiry: a snapshot taken by hand stays until it is deleted by hand, even when the
+            # instance has snapshots.expiry for its automatic ones (Incus would otherwise expire it too).
+            cmd = ([exe, "snapshot", inst, snap] if source == "lxd" else [exe, "snapshot", "create", inst, snap]) + pa + ["--no-expiry"]
         else:  # delete-snapshot / restore-snapshot
             if not arg or not NAME_RE.match(arg) or "/" in arg:
                 return {"ok": False, "message": "bad snapshot name"}
@@ -2547,9 +2621,13 @@ def instance_action(action, name, source="incus", arg=None):
                 cmd = [exe, "snapshot", "delete" if action == "delete-snapshot" else "restore", inst, arg] + pa
     wait = 600 if action == "restore-snapshot" else 150
     out, err = run_json(cmd, timeout=wait)
+    if err and action == "snapshot" and "no-expiry" in err:
+        # Very old client without --no-expiry: take it anyway.
+        cmd = cmd[:-1]
+        out, err = run_json(cmd, timeout=wait)
     if err and action in ("snapshot", "delete-snapshot", "restore-snapshot") and "unknown command" in err.lower():
         # Older incus: "incus snapshot NAME SNAP" / "incus delete NAME/SNAP" / "incus restore NAME SNAP"
-        cmd = ([exe, "snapshot", inst, cmd[4]] if action == "snapshot" else
+        cmd = ([exe, "snapshot", inst, snap] if action == "snapshot" else
                [exe, "restore", inst, arg] if action == "restore-snapshot" else
                [exe, "delete", "%s/%s" % (inst, arg)]) + pa
         out, err = run_json(cmd, timeout=wait)
@@ -3344,10 +3422,11 @@ def record(interval, path, alerts_path=None):
     engine = AlertEngine(alerts_path or DEFAULT_ALERTS_FILE)
     discord = DiscordNotifier(quiet=still_open)
     discord.started(last)
+    weekly = WeeklyReporter(discord)
     s = Sampler(InstanceWatcher(max(5.0, interval)).start(), SystemWatcher().start())
     time.sleep(min(interval, 1.0))
     try:
-        record_loop(db, engine, s, interval, discord)
+        record_loop(db, engine, s, interval, discord, weekly)
     finally:
         discord.stopping()
         # Stopped (service stop, shutdown): alerts can't be watched any more.
@@ -3358,7 +3437,7 @@ def record(interval, path, alerts_path=None):
             pass
 
 
-def record_loop(db, engine, s, interval, discord=None):
+def record_loop(db, engine, s, interval, discord=None, weekly=None):
     last_prune = 0
     while True:
         start = time.time()
@@ -3377,6 +3456,8 @@ def record_loop(db, engine, s, interval, discord=None):
             if start - last_prune > 3600:
                 prune(db, start)
                 last_prune = start
+            if weekly:
+                weekly.tick(db, start)
         except sqlite3.Error as e:
             sys.stderr.write("serverstat: database error: %s\n" % e)
         time.sleep(max(0.0, interval - (time.time() - start)))
@@ -4051,6 +4132,434 @@ class DiscordNotifier:
             self.host, "restarting" if reboot else "shutting down", int(time.time())), timeout=5)
 
 
+# ---------------------------------------------------------------- weekly health report
+# Once a week the recorder posts a summary to the same Discord webhook as the
+# alerts: disk growth, RAID and drive (SMART) trends, the hottest readings,
+# updates waiting and uptime. The day, time and time zone are kept in
+# ~/serverperf/weekly.json; what the last report saw of each drive is kept in
+# ~/serverperf/weekly-state.json, so the next one can say what changed.
+
+WEEKLY_FILE = os.path.expanduser("~/serverperf/weekly.json")
+WEEKLY_STATE = os.path.expanduser("~/serverperf/weekly-state.json")
+WEEKLY_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]   # Python's weekday() order
+WEEKLY_DEFAULTS = {"enabled": True, "day": "mon", "time": "08:00", "tz": "America/Chicago"}
+WEEKLY_ZONES = [("", "Server's own clock"), ("America/New_York", "US Eastern"), ("America/Chicago", "US Central"),
+                ("America/Denver", "US Mountain"), ("America/Phoenix", "Arizona"), ("America/Los_Angeles", "US Pacific"),
+                ("America/Anchorage", "Alaska"), ("Pacific/Honolulu", "Hawaii"), ("UTC", "UTC"),
+                ("Europe/London", "UK"), ("Europe/Berlin", "Central Europe")]
+WEEKLY_TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+WEEKLY_LATE = 12 * 3600   # a report missed by more than this (server off) waits for next week
+
+
+def _zone(name):
+    """A tzinfo for an IANA zone name, or None for the server's own clock (or no zoneinfo, Python < 3.9)."""
+    if not name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        return None
+
+
+def load_weekly(path=WEEKLY_FILE):
+    cfg = dict(WEEKLY_DEFAULTS)
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return cfg
+    if isinstance(data, dict):
+        if isinstance(data.get("enabled"), bool):
+            cfg["enabled"] = data["enabled"]
+        if data.get("day") in WEEKLY_DAYS:
+            cfg["day"] = data["day"]
+        if isinstance(data.get("time"), str) and WEEKLY_TIME_RE.match(data["time"]):
+            cfg["time"] = data["time"]
+        if isinstance(data.get("tz"), str) and (data["tz"] == "" or _zone(data["tz"])):
+            cfg["tz"] = data["tz"]
+    return cfg
+
+
+def weekly_due(cfg, now, step=0):
+    """The last scheduled time at or before now (step 0), or the next one after it (step 1), as epoch seconds."""
+    import datetime
+    z = _zone(cfg["tz"])
+    hh, mm = (int(x) for x in cfg["time"].split(":"))
+    here = datetime.datetime.fromtimestamp(now, z) if z else datetime.datetime.fromtimestamp(now)
+    d = here.date() - datetime.timedelta(days=(here.weekday() - WEEKLY_DAYS.index(cfg["day"])) % 7)
+    for _ in range(3):
+        t = datetime.datetime(d.year, d.month, d.day, hh, mm, tzinfo=z).timestamp()
+        if t <= now:
+            break
+        d -= datetime.timedelta(days=7)
+    if step:
+        d += datetime.timedelta(days=7)
+        t = datetime.datetime(d.year, d.month, d.day, hh, mm, tzinfo=z).timestamp()
+    return int(t)
+
+
+def _read_json(path, default):
+    try:
+        with open(path) as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path, data, mode=0o600):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def weekly_config(path=WEEKLY_FILE, state=WEEKLY_STATE):
+    cfg = load_weekly(path)
+    now = time.time()
+    cfg["next"] = weekly_due(cfg, now, 1)
+    cfg["last_sent"] = _read_json(state, {}).get("last_sent")
+    cfg["zones"] = [{"id": k, "label": v} for k, v in WEEKLY_ZONES]
+    cfg["zoneinfo"] = _zone("UTC") is not None
+    cfg["webhook_set"] = bool(load_discord()["webhook"])
+    return cfg
+
+
+def set_weekly_config(b64, path=WEEKLY_FILE):
+    import base64
+    data = json.loads(base64.b64decode(b64).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("settings must be an object")
+    cfg = dict(WEEKLY_DEFAULTS)
+    if "enabled" in data:
+        cfg["enabled"] = bool(data["enabled"])
+    if data.get("day") is not None:
+        if data["day"] not in WEEKLY_DAYS:
+            raise ValueError("day must be one of %s" % ", ".join(WEEKLY_DAYS))
+        cfg["day"] = data["day"]
+    if data.get("time") is not None:
+        if not WEEKLY_TIME_RE.match(str(data["time"])):
+            raise ValueError("time must look like 08:00")
+        cfg["time"] = data["time"]
+    if data.get("tz") is not None:
+        if data["tz"] and not _zone(data["tz"]):
+            raise ValueError("unknown time zone %r (or this server's Python has no zoneinfo)" % data["tz"])
+        cfg["tz"] = data["tz"]
+    _write_json(path, cfg, 0o644)
+    return weekly_config(path)
+
+
+def _week_rows(db, frm):
+    """Five-minute rollup rows since frm: [(t, {key: [avg, min, max]})]."""
+    return [(t, json.loads(data)) for t, data in db.execute("SELECT t, data FROM rollup WHERE t >= ? ORDER BY t", (frm,))]
+
+
+def _peak(rows, key):
+    """(max, when, average) of one key over the rows, or None."""
+    best, when, total, n = None, None, 0.0, 0
+    for t, d in rows:
+        v = d.get(key)
+        if not v:
+            continue
+        total += v[0]
+        n += 1
+        if best is None or v[2] > best:
+            best, when = v[2], t
+    return (best, when, total / n) if n else None
+
+
+def _when(t):
+    return "<t:%d:f>" % t
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def _drive_counters(d):
+    """The counters of one drive that should never go up."""
+    return {k: d.get(k) for k in ("media_errors", "other_errors", "predictive_failures", "reallocated",
+                                  "pending", "uncorrectable", "wear_percent") if d.get(k) is not None}
+
+
+DRIVE_COUNTER_WORDS = {"media_errors": "media errors", "other_errors": "other errors",
+                       "predictive_failures": "failure predictions", "reallocated": "reallocated sectors",
+                       "pending": "pending sectors", "uncorrectable": "uncorrectable sectors", "wear_percent": "% worn"}
+
+
+def weekly_report(db, now=None, prev_drives=None, health=None, uptime=None):
+    """Build the report. Returns (lines, drives) where drives is what to remember
+    for the next report's comparison."""
+    now = int(now or time.time())
+    frm = now - 7 * 86400
+    host = socket.gethostname()
+    rows = _week_rows(db, frm)
+    latest = db.execute("SELECT t, data FROM samples ORDER BY t DESC LIMIT 1").fetchone()
+    cur = json.loads(latest[1]) if latest else {}
+    if not cur and rows:
+        cur = {k: v[0] for k, v in rows[-1][1].items()}
+    attention = []
+    out = []
+
+    # Readings missing (server off or recorder stopped) and uptime.
+    up = uptime if uptime is not None else uptime_seconds()
+    gap, prev_t = 0, None
+    for t, _ in rows:
+        if prev_t is not None and t - prev_t > 900:
+            gap += t - prev_t - ROLLUP
+        prev_t = t
+    covered = (rows[-1][0] - rows[0][0] + ROLLUP) if rows else 0
+    line = "⏱ Up %s" % ago(up) if up else "⏱ Uptime unknown"
+    if rows and rows[0][0] - frm > 3600:
+        line += ". History only covers the last %s" % ago(covered)
+    if gap > 0:
+        line += ". No readings for %s this week (server off or recorder stopped)" % ago(gap)
+    out.append(line + ".")
+
+    # Alerts this week.
+    alerts = []
+    try:
+        alerts = db.execute("SELECT key, level, message, started, ended FROM alerts WHERE started >= ? OR ended IS NULL"
+                            " OR ended >= ? ORDER BY started", (frm, frm)).fetchall()
+    except sqlite3.Error:
+        pass
+    open_now = [a for a in alerts if a[4] is None]
+    crit = sum(1 for a in alerts if a[1] == "crit")
+    if alerts:
+        line = "\U0001F6A8 %s this week" % _plural(len(alerts), "alert")
+        if crit:
+            line += " (%d critical)" % crit
+        line += ", %d still open" % len(open_now) if open_now else ", all cleared"
+        out.append(line + ":")
+        seen = {}
+        for key, level, msg, a, b in alerts:
+            seen.setdefault(msg, [level, a, b, 0])[3] += 1
+        for msg, (level, a, b, n) in list(seen.items())[:6]:
+            out.append("  • %s %s%s, %s" % ("\U0001F534" if level == "crit" else "\U0001F7E1", msg,
+                                                 " (%d times)" % n if n > 1 else "",
+                                                 "since " + _when(a) if b is None else "%s, lasted %s" % (_when(a), ago(max(60, b - a)))))
+        if len(seen) > 6:
+            out.append("  • and %d more" % (len(seen) - 6))
+        if open_now:
+            attention.append(_plural(len(open_now), "open alert"))
+    else:
+        out.append("\U0001F6A8 No alerts this week.")
+
+    # Disk space and how fast it's growing.
+    disk_lines = []
+    for k in sorted(cur):
+        if not k.startswith("disk:"):
+            continue
+        mount = k[5:]
+        if mount in ("/boot/efi", "/efi", "/boot/firmware"):
+            continue
+        used_pct, free = cur.get(k), cur.get("disk_free:" + mount)
+        if used_pct is None or free is None:
+            continue
+        first = next(((t, d["disk_free:" + mount][0]) for t, d in rows if "disk_free:" + mount in d), None)
+        line = "  • `%s` %.0f%% used, %s free" % (mount, used_pct, human(free))
+        if first and (latest[0] if latest else now) - first[0] >= 86400:
+            span = (latest[0] if latest else now) - first[0]
+            grew = first[1] - free
+            if abs(grew) >= 1e6:
+                line += ", %s%s this week" % ("+" if grew > 0 else "-", human(abs(grew) * 7 * 86400 / span))
+            else:
+                line += ", no change this week"
+            if grew > 1e6:
+                weeks = free / (grew * 7 * 86400 / span)
+                if weeks < 104:
+                    line += ", full in about %s" % (_plural(int(weeks), "week") if weeks >= 2 else _plural(max(1, int(weeks * 7)), "day"))
+                    if weeks < 8:
+                        attention.append("`%s` fills up in %s" % (mount, _plural(max(1, int(weeks * 7)), "day")))
+        if used_pct >= 90:
+            attention.append("`%s` is %.0f%% full" % (mount, used_pct))
+        disk_lines.append(line)
+    if disk_lines:
+        out.append("\U0001F4BE **Disk space**")
+        out.extend(disk_lines)
+
+    # RAID controller, volumes and each drive (SMART), with what changed since the last report.
+    h = health if health is not None else read_health()
+    drives_now = {}
+    if h and (h.get("controllers") or h.get("drives")):
+        out.append("\U0001F5C4 **RAID and drives**")
+        for c in h.get("controllers") or []:
+            line = "  • %s: %s" % (c.get("model"), c.get("status"))
+            b = c.get("battery")
+            if b:
+                line += ", cache battery %s" % (b.get("state") or "?").lower()
+            out.append(line)
+            if c.get("ok") or (b and b.get("ok")):
+                attention.append("RAID controller")
+        for v in h.get("volumes") or []:
+            out.append("  • Volume %s (%s, %s): %s" % (v.get("name") or v["id"], v.get("raid"), v.get("size"), v.get("state")))
+            if v.get("ok"):
+                attention.append("RAID volume %s is %s" % (v.get("name") or v["id"], (v.get("state") or "?").lower()))
+        prev_drives = prev_drives or {}
+        for d in h.get("drives") or []:
+            slot = d["slot"]
+            key = norm_serial(d.get("serial")) or slot
+            counters = _drive_counters(d)
+            drives_now[key] = counters
+            pk = _peak(rows, "drive_temp:" + slot)
+            icon = {0: "✅", 1: "\U0001F7E1"}.get(d.get("ok", 0), "\U0001F534")
+            bits = []
+            if d.get("temp_c") is not None:
+                bits.append("%s°C%s" % (d["temp_c"], " (peak %.0f°C)" % pk[0] if pk and pk[0] > d["temp_c"] else ""))
+            before = prev_drives.get(key)
+            changed = []
+            for ck, v in counters.items():
+                was = (before or {}).get(ck)
+                if before is not None and was is not None and v > was and ck != "wear_percent":
+                    changed.append("%s %d → %d" % (DRIVE_COUNTER_WORDS[ck], was, v))
+            if changed:
+                if icon == "\u2705":
+                    icon = "\U0001F7E1"
+                bits.append("**up since last week: %s**" % ", ".join(changed))
+                attention.append("drive %s errors went up" % slot)
+            else:
+                bad = ["%d %s" % (v, DRIVE_COUNTER_WORDS[ck]) for ck, v in counters.items() if v and ck != "wear_percent"]
+                bits.append(", ".join(bad) if bad else "no errors")
+            if counters.get("wear_percent") is not None:
+                bits.append("%d%% worn" % counters["wear_percent"])
+            if d.get("power_on_hours"):
+                bits.append("%.1f years on" % (d["power_on_hours"] / 8766.0))
+            if d.get("problems"):
+                bits.append(", ".join(d["problems"]))
+            if d.get("ok") and not changed:
+                attention.append("drive %s %s" % (slot, (d.get("state") or "needs attention").lower()))
+            out.append("  %s %s %s: %s" % (icon, slot, d.get("model") or "?", "; ".join(bits)))
+        if h.get("age_seconds") and h["age_seconds"] > 3 * 3600:
+            out.append("  (the drive check last ran %s ago)" % ago(h["age_seconds"]))
+
+    # Hottest readings.
+    temp_lines = []
+    for k, name in [("cpu_temp", "CPU")] + [(k, metric_name(k).replace(" temperature", ""))
+                                             for k in sorted(cur) if k.startswith("gpu") and k.endswith("_temp")]:
+        pk = _peak(rows, k)
+        if pk:
+            temp_lines.append("  • %s peak %.0f°C at %s (average %.0f°C)" % (name, pk[0], _when(pk[1]), pk[2]))
+    others = []
+    for k in {k for _, d in rows for k in d if k.startswith("temp:") or k.startswith("ipmi_temp:")}:
+        pk = _peak(rows, k)
+        if pk:
+            others.append((pk[0], pk[1], metric_name(k).replace(" temperature", "")))
+    for v, t, name in sorted(others, reverse=True)[:3]:
+        temp_lines.append("  • %s peak %.0f°C at %s" % (name, v, _when(t)))
+    if temp_lines:
+        out.append("\U0001F321 **Hottest this week**")
+        out.extend(temp_lines)
+
+    # How busy it was.
+    busy = []
+    for k, name in (("cpu", "CPU"), ("mem", "Memory")):
+        pk = _peak(rows, k)
+        if pk:
+            busy.append("%s average %.0f%%, peak %.0f%%" % (name, pk[2], pk[0]))
+    if busy:
+        out.append("\U0001F4C8 " + "; ".join(busy) + ".")
+    if cur.get("inst_running") is not None:
+        out.append("\U0001F5A5 %s running now." % _plural(int(cur["inst_running"]), "VM or container").replace("VM or containers", "VMs and containers"))
+
+    # Updates waiting.
+    if cur.get("updates") is not None:
+        n, sec = int(cur["updates"]), int(cur.get("security_updates") or 0)
+        if n:
+            line = "\U0001F4E6 %s waiting" % _plural(n, "update")
+            if sec:
+                line += " (%d security)" % sec
+                attention.append(_plural(sec, "security update"))
+        else:
+            line = "\U0001F4E6 Packages are up to date"
+        if cur.get("reboot_required"):
+            line += ". A restart is needed to finish earlier updates"
+        out.append(line + ".")
+
+    head = "\U0001F4CB **%s weekly health report** (%s to %s)" % (host, "<t:%d:d>" % frm, "<t:%d:d>" % now)
+    verdict = ("⚠ **Needs a look:** " + "; ".join(dict.fromkeys(attention))) if attention else "✅ **All healthy.**"
+    return [head, verdict] + out, drives_now
+
+
+def weekly_chunks(lines, limit=1900):
+    """Split report lines into Discord-sized messages."""
+    msgs, cur = [], ""
+    for line in lines:
+        if cur and len(cur) + len(line) + 1 > limit:
+            msgs.append(cur)
+            cur = ""
+        cur = (cur + "\n" + line) if cur else line[:limit]
+    if cur:
+        msgs.append(cur)
+    return msgs
+
+
+def weekly_preview(db_path, send=False, state=WEEKLY_STATE):
+    db = open_db(db_path)
+    if db is None:
+        return {"ok": False, "message": "no history yet: the recorder is not installed or has not run"}
+    lines, _ = weekly_report(db, prev_drives=_read_json(state, {}).get("drives"))
+    db.close()
+    if not send:
+        return {"ok": True, "text": "\n".join(lines)}
+    hook = load_discord()["webhook"]
+    if not hook:
+        return {"ok": False, "message": "No Discord webhook saved yet"}
+    for m in weekly_chunks(lines):
+        ok, msg = discord_post(hook, m)
+        if not ok:
+            return {"ok": False, "message": msg}
+        time.sleep(1.0)
+    return {"ok": True, "message": "Report sent"}
+
+
+class WeeklyReporter:
+    """Checked from the recorder loop once a minute; sends the report when it's due."""
+
+    def __init__(self, discord, path=WEEKLY_FILE, state=WEEKLY_STATE):
+        self.discord, self.path, self.state = discord, path, state
+        self.checked = 0
+
+    def tick(self, db, now):
+        if now - self.checked < 60:
+            return
+        self.checked = now
+        cfg = load_weekly(self.path)
+        if not cfg["enabled"]:
+            return
+        self.discord.reload()
+        if not self.discord.cfg["webhook"]:
+            return
+        st = _read_json(self.state, {})
+        due = weekly_due(cfg, now)
+        if not st.get("last_sent"):
+            # First run: start with the next scheduled time, not one already past.
+            st["last_sent"] = int(now)
+            self.save(st)
+            return
+        if st["last_sent"] >= due or now - due > WEEKLY_LATE:
+            return
+        try:
+            lines, drives = weekly_report(db, now, st.get("drives"))
+        except Exception as e:  # never stop the readings
+            sys.stderr.write("serverstat: weekly report: %s\n" % e)
+            lines, drives = None, st.get("drives")
+        st.update(last_sent=int(now), drives=drives)
+        self.save(st)
+        for m in weekly_chunks(lines or []):
+            self.discord.send(m)
+
+    def save(self, st):
+        try:
+            _write_json(self.state, st)
+        except OSError as e:
+            sys.stderr.write("serverstat: weekly report state: %s\n" % e)
+
+
 # How sizes and clock times are written (Discord alerts, alert messages, --text, the web page).
 # The desktop app's Settings page saves this on every server; edit by hand with --set-display.
 DISPLAY_FILE = os.path.expanduser("~/serverperf/display.json")
@@ -4416,6 +4925,10 @@ def main():
     ap.add_argument("--discord-config", action="store_true", help="print the Discord alert settings as one JSON line (for the desktop app)")
     ap.add_argument("--set-discord-config", metavar="B64", help="save Discord alert settings (base64 JSON) from the desktop app")
     ap.add_argument("--discord-test", action="store_true", help="send a test message to the Discord webhook now")
+    ap.add_argument("--weekly-config", action="store_true", help="print the weekly Discord report settings as one JSON line")
+    ap.add_argument("--set-weekly-config", metavar="B64", help="save weekly report settings (base64 JSON) from the desktop app")
+    ap.add_argument("--weekly-report", action="store_true", help="print this week's health report (what Discord would get)")
+    ap.add_argument("--weekly-send", action="store_true", help="send this week's health report to Discord now")
     ap.add_argument("--health", action="store_true", help="check RAID and drive health now and print it (run as root)")
     ap.add_argument("--health-write", metavar="FILE", nargs="?", const=HEALTH_FILE,
                     help="check RAID and drive health and save it for the readings (root timer; default %s)" % HEALTH_FILE)
@@ -4489,6 +5002,20 @@ def main():
         return
     if args.discord_test:
         print(json.dumps(discord_test(), separators=(",", ":")))
+        return
+    if args.weekly_config or args.set_weekly_config:
+        try:
+            out = set_weekly_config(args.set_weekly_config) if args.set_weekly_config else weekly_config()
+        except (ValueError, OSError) as e:
+            out = {"error": "could not save weekly report settings: %s" % e}
+        print(json.dumps(out, separators=(",", ":")))
+        return
+    if args.weekly_report:
+        r = weekly_preview(args.db)
+        print(r.get("text") or r.get("message"))
+        return
+    if args.weekly_send:
+        print(json.dumps(weekly_preview(args.db, send=True), separators=(",", ":")))
         return
     if args.incus_options:
         print(json.dumps(incus_options(), separators=(",", ":")))

@@ -39,6 +39,134 @@ namespace ServerPerf
             return m;
         }
 
+        /// <summary>One snapshot as the server reports it.</summary>
+        class Snap
+        {
+            public string Name;
+            public DateTime? Created, Expires;
+            public bool Auto;
+            public bool BeforeRestore { get { return Name.StartsWith("before-restore-"); } }
+            public string Kind { get { return BeforeRestore ? "before restore" : Auto ? "automatic" : "by hand"; } }
+        }
+
+        /// <summary>An instance's snapshots, newest first.</summary>
+        static List<Snap> SnapsOf(object inst)
+        {
+            Func<string, DateTime?> utc = v =>
+            {
+                DateTime t;
+                return DateTime.TryParse(v ?? "", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out t)
+                    ? t : (DateTime?)null;
+            };
+            return Json.Arr(inst, "snapshots")
+                .Where(sn => Json.Str(sn, "name") != null)
+                .Select(sn =>
+                {
+                    double? ex = Json.Num(sn, "expires");
+                    return new Snap
+                    {
+                        Name = Json.Str(sn, "name"), Created = utc(Json.Str(sn, "created")),
+                        Expires = ex > 0 ? DateTimeOffset.FromUnixTimeSeconds((long)ex.Value).UtcDateTime : (DateTime?)null,
+                        Auto = Json.Get(sn, "auto") is bool && (bool)Json.Get(sn, "auto"),
+                    };
+                })
+                .OrderByDescending(x => x.Created ?? DateTime.MinValue).ToList();
+        }
+
+        /// <summary>The snapshot "Roll back" goes to: the newest one that isn't a save made just before an earlier restore.</summary>
+        static Snap RollbackTarget(object inst)
+        {
+            return SnapsOf(inst).FirstOrDefault(x => !x.BeforeRestore);
+        }
+
+        static string SnapWhen(Snap x)
+        {
+            return x.Created == null ? "an unknown time" : x.Created.Value.ToLocalTime().ToString(Fmt.Tf("ddd yyyy-MM-dd HH:mm")) + " ("
+                + Fmt.Span(Math.Max(0, (DateTime.UtcNow - x.Created.Value).TotalSeconds)) + " ago)";
+        }
+
+        /// <summary>The instance's automatic snapshot schedule in a few words, e.g. "Every day at 02:00, kept 7 days".</summary>
+        static string ScheduleWords(object inst)
+        {
+            var sc = Json.Obj(inst, "snap_schedule");
+            if (sc == null) return null;
+            string exp = Json.Str(sc, "expiry");
+            return (Json.Str(sc, "text") ?? Json.Str(sc, "schedule_raw")) + ", kept " + (string.IsNullOrEmpty(exp) ? "forever" : KeepWords(exp));
+        }
+
+        static string KeepWords(string exp)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(exp ?? "", @"^(\d+)\s*([HdwMy])$");
+            if (!m.Success) return exp;
+            int n = int.Parse(m.Groups[1].Value);
+            string u = new Dictionary<string, string> { { "H", "hour" }, { "d", "day" }, { "w", "week" }, { "M", "month" }, { "y", "year" } }[m.Groups[2].Value];
+            return n + " " + u + (n == 1 ? "" : "s");
+        }
+
+        /// <summary>Restore an instance to one of its snapshots, with the confirms that go with it.
+        /// act(action, snapshot) runs one --instance call and reports whether it worked; say shows progress.</summary>
+        async Task<bool> RestoreFlow(string name, Snap snap, object inst, Window owner,
+            Func<string, string, Task<bool>> act, Action<string, Color> say, bool quick = false)
+        {
+            var all = SnapsOf(inst);
+            var newer = all.Where(x => x.Created != null && snap.Created != null && x.Created > snap.Created).ToList();
+            bool zfs = Json.Str(inst, "storage_driver") == "zfs";
+            if (zfs && newer.Count > 0)
+            {
+                Tell(name + "'s storage is ZFS, which can only go back to its newest snapshot. " + snap.Name + " has " + newer.Count
+                    + " newer snapshot" + (newer.Count == 1 ? "" : "s") + " (" + string.Join(", ", newer.Take(5).Select(x => x.Name)) + (newer.Count > 5 ? ", ..." : "")
+                    + ").\n\nDelete those first in the Snapshots window, then restore.", "Can't restore that far back", owner);
+                return false;
+            }
+            bool running = Json.Str(inst, "status") == "running";
+            string q = (quick ? "Roll " + name + " back to its last snapshot?\n\n" : "Restore " + name + " to this snapshot?\n\n")
+                + snap.Name + ", " + snap.Kind + ", taken " + SnapWhen(snap) + ".\n\n"
+                + "Everything that changed in " + name + " since then (files, installed software, settings, data) is thrown away. "
+                + (running ? "It restarts as part of this." : "");
+            int choice;
+            if (zfs)
+            {
+                // A save-first snapshot would itself be newer than the target, which ZFS then refuses to go past.
+                choice = DarkWindow.Ask(owner ?? this, q + "\n\nThis can't be undone: on ZFS storage a save of the current state would block the restore.",
+                    "ServerPerf - Roll back " + name, true, "Restore", "Cancel") == 0 ? 1 : -1;
+            }
+            else
+            {
+                choice = DarkWindow.Ask(owner ?? this, q + "\n\nSave the current state as a snapshot first, so you can come back to it?",
+                    "ServerPerf - Roll back " + name, true, "Save, then restore", "Restore without saving", "Cancel");
+            }
+            if (choice != 0 && choice != 1) return false;
+            if (choice == 0)
+            {
+                say("Saving " + name + "'s current state first ...", Theme.Yellow);
+                if (!await act("snapshot", "before-restore-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"))) return false;
+            }
+            say("Restoring " + name + " to " + snap.Name + " ... (this can take a few minutes)", Theme.Yellow);
+            return await act("restore-snapshot", snap.Name);
+        }
+
+        /// <summary>The Roll back item on an instance's More menu: restore its last snapshot, progress on the card.</summary>
+        async void QuickRollback(object inst)
+        {
+            string name = Json.Str(inst, "name"), source = Json.Str(inst, "source") ?? "incus", srv = server;
+            var snap = RollbackTarget(inst);
+            if (snap == null || !SafeName.IsMatch(name ?? "")) return;
+            Action<string, Color> say = (t, c) =>
+            {
+                instNotes[name] = Tuple.Create(t, c, c == Theme.Yellow ? DateTime.MaxValue : DateTime.Now.AddSeconds(c == Theme.Green ? 20 : 90));
+                if (lastSample != null && srv == server) RenderInstances(lastSample);
+            };
+            Func<string, string, Task<bool>> act = async (action, arg) =>
+            {
+                var r = await InstanceCall(srv, action, name, arg, source);
+                bool ok = IsOk(r);
+                if (!ok) { say(SnapMessage(r), Theme.Red); Tell(SnapMessage(r), "Roll back " + name); }
+                else if (action == "restore-snapshot") say(Json.Str(r, "message") ?? "restored", Theme.Green);
+                return ok;
+            };
+            await RestoreFlow(name, snap, inst, this, act, say, true);
+        }
+
         void ShowSnapshots(string name, string source = "incus")
         {
             if (!SafeName.IsMatch(name ?? "")) return;
@@ -51,15 +179,29 @@ namespace ServerPerf
 
             var dock = new DockPanel { Margin = new Thickness(18) };
             var bar = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var take = SmallButton("Take snapshot now");
+            var take = SmallButton("Take snapshot now", "Kept until you delete it, even when automatic ones expire");
             take.Tag = "on";
             DockPanel.SetDock(take, Dock.Right);
             bar.Children.Add(take);
+            var back = SmallButton("Roll back to last snapshot");
+            DockPanel.SetDock(back, Dock.Right);
+            bar.Children.Add(back);
             var head = Text(name, 15, Theme.Text, FontWeights.SemiBold);
             head.VerticalAlignment = VerticalAlignment.Center;
             bar.Children.Add(head);
             DockPanel.SetDock(bar, Dock.Top);
             dock.Children.Add(bar);
+            // Automatic snapshot schedule, with a button to change it.
+            var sched = new DockPanel { Margin = new Thickness(0, 4, 0, 8) };
+            var schedBtn = SmallButton("Change schedule...", "How often Incus takes a snapshot by itself, and how long it keeps each");
+            DockPanel.SetDock(schedBtn, Dock.Right);
+            sched.Children.Add(schedBtn);
+            var schedText = Text("", 13, Theme.Text);
+            schedText.TextWrapping = TextWrapping.Wrap;
+            schedText.VerticalAlignment = VerticalAlignment.Center;
+            sched.Children.Add(schedText);
+            DockPanel.SetDock(sched, Dock.Top);
+            dock.Children.Add(sched);
             var status = Text("Restore puts the instance back exactly as it was when the snapshot was taken.", 13, Theme.Dim);
             status.TextWrapping = TextWrapping.Wrap;
             status.Margin = new Thickness(0, 0, 0, 12);
@@ -88,17 +230,21 @@ namespace ServerPerf
             draw = () =>
             {
                 var inst = Json.Arr(lastSample, "instances").FirstOrDefault(x => Json.Str(x, "name") == name);
-                var snaps = Json.Arr(inst, "snapshots")
-                    .Select(sn =>
-                    {
-                        DateTime t;
-                        bool has = DateTime.TryParse(Json.Str(sn, "created") ?? "", CultureInfo.InvariantCulture,
-                            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out t);
-                        return Tuple.Create(Json.Str(sn, "name"), has ? t : (DateTime?)null);
-                    })
-                    .Where(x => x.Item1 != null)
-                    .OrderByDescending(x => x.Item2 ?? DateTime.MinValue).ToList();
-                string sig = (busy ? "busy|" : "") + string.Join("|", snaps.Select(x => x.Item1));
+                var snaps = SnapsOf(inst);
+                var target = RollbackTarget(inst);
+                var sc = Json.Obj(inst, "snap_schedule");
+                string words = ScheduleWords(inst);
+                double? next = Json.Num(sc, "next");
+                schedText.Text = inst == null ? "" : words == null
+                    ? "No automatic snapshots. Set a schedule and Incus takes them by itself, and deletes old ones."
+                    : "Automatic: " + words + "." + (next > 0 ? "  Next " + Fmt.Local(next.Value).ToString(Fmt.Tf("ddd HH:mm")) + "." : "")
+                      + (Flag(sc, "paused") ? "  Paused while " + name + " is stopped." : "");
+                schedText.Foreground = words == null ? Theme.Dim : Theme.Text;
+                schedBtn.Content = words == null ? "Set a schedule..." : "Change schedule...";
+                schedBtn.IsEnabled = !busy && inst != null;
+                back.IsEnabled = !busy && target != null;
+                back.ToolTip = target == null ? "No snapshot to go back to yet" : "Put " + name + " back to " + target.Name + ", taken " + SnapWhen(target);
+                string sig = (busy ? "busy|" : "") + string.Join("|", snaps.Select(x => x.Name + (x.Expires == null ? "" : "e")));
                 take.IsEnabled = !busy;
                 if (sig == drawn) return;
                 drawn = sig;
@@ -107,16 +253,22 @@ namespace ServerPerf
                 if (snaps.Count == 0) list.Children.Add(Text("No snapshots yet. Take one before you change something risky.", 13, Theme.Dim));
                 foreach (var x in snaps)
                 {
-                    string snap = x.Item1;
+                    string snap = x.Name;
                     var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var nameCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                     var n = Text(snap, 13.5, Theme.Title, FontWeights.SemiBold);
-                    n.VerticalAlignment = VerticalAlignment.Center;
                     n.TextTrimming = TextTrimming.CharacterEllipsis;
-                    var when = Text(x.Item2 == null ? "" : x.Item2.Value.ToLocalTime().ToString(Fmt.Tf("yyyy-MM-dd HH:mm")) + "  (" +
-                        Fmt.Span(Math.Max(0, (DateTime.UtcNow - x.Item2.Value).TotalSeconds)) + " ago)", 13, Theme.Dim);
+                    n.ToolTip = snap;
+                    nameCol.Children.Add(n);
+                    var kind = Text(x.Kind + (x.Expires == null ? ", kept until deleted" : ", deleted by Incus in "
+                        + Fmt.Span(Math.Max(0, (x.Expires.Value - DateTime.UtcNow).TotalSeconds))), 11.5, x.Auto ? Theme.B(Theme.Teal) : Theme.Dim);
+                    if (x.Expires != null) kind.ToolTip = "Expires " + x.Expires.Value.ToLocalTime().ToString(Fmt.Tf("ddd yyyy-MM-dd HH:mm"));
+                    nameCol.Children.Add(kind);
+                    var when = Text(x.Created == null ? "" : x.Created.Value.ToLocalTime().ToString(Fmt.Tf("yyyy-MM-dd HH:mm")) + "  (" +
+                        Fmt.Span(Math.Max(0, (DateTime.UtcNow - x.Created.Value).TotalSeconds)) + " ago)", 13, Theme.Dim);
                     when.VerticalAlignment = VerticalAlignment.Center;
                     Grid.SetColumn(when, 1);
                     var btns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -127,27 +279,12 @@ namespace ServerPerf
                     restore.IsEnabled = del.IsEnabled = !busy;
                     btns.Children.Add(restore);
                     btns.Children.Add(del);
-                    row.Children.Add(n);
+                    row.Children.Add(nameCol);
                     row.Children.Add(when);
                     row.Children.Add(btns);
                     list.Children.Add(row);
 
-                    restore.Click += async (s, e) =>
-                    {
-                        if (!Confirm("Restore " + name + " to snapshot " + snap + "?\n\nEverything that changed in " + name + " since then "
-                            + "(files, installed software, settings, data) is thrown away and can't be brought back. "
-                            + "If it is running, it restarts.", "Restore snapshot", win)) return;
-                        int first = DarkWindow.Ask(win, "Take a snapshot of " + name + " as it is right now first, so you can come back to it?",
-                            "ServerPerf - Save current state first?", "Snapshot, then restore", "Restore without saving", "Cancel");
-                        if (first != 0 && first != 1) return;
-                        if (first == 0)
-                        {
-                            say("Saving the current state first ...", Theme.Yellow);
-                            if (!await act("snapshot", "before-restore-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"))) return;
-                        }
-                        say("Restoring " + name + " to " + snap + " ... (this can take a few minutes)", Theme.Yellow);
-                        await act("restore-snapshot", snap);
-                    };
+                    restore.Click += async (s, e) => await RestoreFlow(name, x, inst, win, act, say);
                     del.Click += async (s, e) =>
                     {
                         if (!Confirm("Delete snapshot " + snap + " of " + name + "?\n\nYou can't restore to it afterwards.", "Delete snapshot", win)) return;
@@ -157,6 +294,17 @@ namespace ServerPerf
                 }
             };
 
+            back.Click += async (s, e) =>
+            {
+                var inst = Json.Arr(lastSample, "instances").FirstOrDefault(x => Json.Str(x, "name") == name);
+                var target = RollbackTarget(inst);
+                if (target != null) await RestoreFlow(name, target, inst, win, act, say, true);
+            };
+            schedBtn.Click += (s, e) =>
+            {
+                var inst = Json.Arr(lastSample, "instances").FirstOrDefault(x => Json.Str(x, "name") == name);
+                EditSnapshotSchedule(name, source, Json.Obj(inst, "snap_schedule"), null, win);
+            };
             take.Click += async (s, e) =>
             {
                 say("Taking a snapshot of " + name + " ...", Theme.Yellow);

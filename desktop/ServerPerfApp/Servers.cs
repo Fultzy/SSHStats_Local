@@ -107,6 +107,7 @@ namespace ServerPerf
             lastSample = null;
             alertsLoaded = false;
             discordLoaded = false;
+            weeklyLoaded = false;
             instHistory.Children.Clear();
             historyCards.Children.Clear();
             Connect();

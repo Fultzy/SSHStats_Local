@@ -282,6 +282,7 @@ namespace ServerPerf
             FlowPanel.SetWide(alerts, true);
             settingsCards.Children.Add(alerts);
             settingsCards.Children.Add(BuildDiscordCard());
+            settingsCards.Children.Add(BuildWeeklyCard());
             settingsCards.Children.Add(BuildUpsCard());
 
             // Hidden disks and sensors
@@ -333,6 +334,7 @@ namespace ServerPerf
             RenderVisibilityChecks();
             if (!alertsLoaded) LoadAlerts();
             if (!discordLoaded) LoadDiscord();
+            if (!weeklyLoaded) LoadWeekly();
             ShowUpsSettings();
         }
 
