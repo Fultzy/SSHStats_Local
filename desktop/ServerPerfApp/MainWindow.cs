@@ -603,31 +603,10 @@ namespace ServerPerf
             cards.Children.Add(RateCard("Disk activity", "rd", "Read", Theme.Accent, "wr", "Write", Theme.Purple,
                 string.Join(", ", Json.Arr(d, "disk_io").Select(x => Json.Str(x, "name")))));
 
-            // Storage
-            double tot = disks.Sum(k => Json.Num(k, "total_bytes") ?? 0), used = disks.Sum(k => Json.Num(k, "used_bytes") ?? 0);
-            cards.Children.Add(TitledCard("Storage", null, Theme.Green, out body,
-                string.Format("{0} used of {1} on {2} filesystems", Fmt.Bytes(used), Fmt.Bytes(tot), disks.Length)));
-            foreach (var k in disks)
-            {
-                string mount = Json.Str(k, "mount");
-                double? dp = Json.Num(k, "used_percent");
-                var row = new StackPanel { Margin = new Thickness(0, 4, 0, 6), ToolTip = mount + "  (" + Json.Str(k, "device") + ", " + Json.Str(k, "fs") + ")" };
-                var top = new DockPanel();
-                var pct = Text(Fmt.Num(dp, "0") + "%", 14, Theme.B(Theme.PctColor(dp ?? 0)), FontWeights.SemiBold);
-                pct.Width = 46; pct.TextAlignment = TextAlignment.Right;
-                DockPanel.SetDock(pct, Dock.Right);
-                top.Children.Add(pct);
-                var size = Text(Fmt.Bytes(Json.Num(k, "used_bytes")) + " / " + Fmt.Bytes(Json.Num(k, "total_bytes")), 12, Theme.Dim);
-                size.Margin = new Thickness(8, 0, 4, 0);
-                DockPanel.SetDock(size, Dock.Right);
-                top.Children.Add(size);
-                top.Children.Add(Text(Names.Mount(mount), 14, Theme.Text));
-                row.Children.Add(top);
-                var b = MakeBar(dp, 7);
-                b.Margin = new Thickness(0, 5, 0, 0);
-                row.Children.Add(b);
-                body.Children.Add(row);
-            }
+            // Storage: filesystems, with Incus storage pools nested under the filesystem
+            // they live on (or on their own when they have a disk of their own), and each
+            // pool's containers and VMs nested under the pool.
+            cards.Children.Add(StorageCard(disks, Json.Arr(d, "storage_pools")));
 
             // Disk health (once the server's health check is set up)
             var health = Json.Obj(d, "disk_health");
@@ -711,6 +690,103 @@ namespace ServerPerf
         static string TempWord(double c)
         {
             return c >= 88 ? "very hot" : c >= 75 ? "hot" : c >= 65 ? "warm" : "cool";
+        }
+
+        static readonly Brush TreeLine = new SolidColorBrush(Color.FromRgb(0x3a, 0x40, 0x4b));
+
+        Border StorageCard(object[] disks, object[] pools)
+        {
+            // Container filesystems that belong to a pool show up under the pool instead.
+            var top = pools.Length > 0 ? disks.Where(k => Json.Str(k, "pool") == null).ToArray() : disks;
+            var topPools = pools.Where(p => Json.Str(p, "parent_mount") == null || !top.Any(k => Json.Str(k, "mount") == Json.Str(p, "parent_mount"))).ToArray();
+            double tot = top.Sum(k => Json.Num(k, "total_bytes") ?? 0) + topPools.Sum(p => Json.Num(p, "total_bytes") ?? 0);
+            double used = top.Sum(k => Json.Num(k, "used_bytes") ?? 0) + topPools.Sum(p => Json.Num(p, "used_bytes") ?? 0);
+            StackPanel body;
+            string note = string.Format("{0} used of {1} on {2} filesystem{3}", Fmt.Bytes(used), Fmt.Bytes(tot), top.Length, top.Length == 1 ? "" : "s");
+            if (pools.Length > 0) note += string.Format(" and {0} storage pool{1}", pools.Length, pools.Length == 1 ? "" : "s");
+            var card = TitledCard("Storage", null, Theme.Green, out body, note);
+            foreach (var k in top)
+            {
+                string mount = Json.Str(k, "mount");
+                body.Children.Add(StorageRow(Names.Mount(mount), null, Json.Num(k, "used_bytes"), Json.Num(k, "total_bytes"),
+                    Json.Num(k, "used_percent"), mount + "  (" + Json.Str(k, "device") + ", " + Json.Str(k, "fs") + ")", false, false));
+                var inside = pools.Where(p => Json.Str(p, "parent_mount") == mount).ToArray();
+                if (inside.Length > 0)
+                {
+                    var nest = Nest();
+                    foreach (var p in inside) PoolRows(p, (StackPanel)nest.Child, true);
+                    body.Children.Add(nest);
+                }
+            }
+            foreach (var p in topPools) PoolRows(p, body, false);
+            return card;
+        }
+
+        /// <summary>A pool row, then its containers and VMs indented under a tree line.</summary>
+        void PoolRows(object p, StackPanel into, bool nested)
+        {
+            string name = Json.Str(p, "name"), driver = (Json.Str(p, "driver") ?? "").ToUpperInvariant();
+            string backing = Json.Str(p, "backing");
+            into.Children.Add(StorageRow(name, "POOL" + (driver.Length > 0 ? " · " + driver : ""), Json.Num(p, "used_bytes"), Json.Num(p, "total_bytes"),
+                Json.Num(p, "used_percent"), (Json.Str(p, "source") == "lxd" ? "LXD" : "Incus") + " storage pool " + name + " (" + Json.Str(p, "driver") +
+                (string.IsNullOrEmpty(backing) ? "" : ", on " + backing) + ")" + (nested ? "\nIts space is shared with the filesystem above." : ""), nested, false));
+            var kids = Json.Arr(p, "instances");
+            if (kids.Length == 0) return;
+            var nest = Nest();
+            var list = (StackPanel)nest.Child;
+            foreach (var i in kids)
+            {
+                string iname = Json.Str(i, "name"), type = Json.Str(i, "type") == "vm" ? "VM" : "CT", status = Json.Str(i, "status") ?? "";
+                bool running = status == "running";
+                string mount = Json.Str(i, "mount");
+                if (mount != null && DiskHidden(mount)) continue;
+                list.Children.Add(StorageRow(iname, type, Json.Num(i, "used_bytes"), Json.Num(i, "total_bytes"), Json.Num(i, "used_percent"),
+                    (type == "VM" ? "Virtual machine " : "Container ") + iname + " (" + status + "), disk on pool " + Json.Str(p, "name") +
+                    (mount != null ? "\n" + mount : ""), true, !running));
+            }
+            if (list.Children.Count > 0) into.Children.Add(nest);
+        }
+
+        static Border Nest()
+        {
+            return new Border
+            {
+                BorderBrush = TreeLine, BorderThickness = new Thickness(2, 0, 0, 0),
+                Margin = new Thickness(6, 0, 0, 4), Padding = new Thickness(14, 0, 0, 0), Child = new StackPanel(),
+            };
+        }
+
+        static StackPanel StorageRow(string name, string tag, double? usedB, double? totalB, double? pct, string tip, bool small, bool dim)
+        {
+            var row = new StackPanel { Margin = new Thickness(0, small ? 2 : 4, 0, small ? 4 : 6), ToolTip = tip };
+            if (dim) row.Opacity = 0.55;
+            var top = new DockPanel();
+            var pt = Text(Fmt.Num(pct, "0") + "%", small ? 13 : 14, Theme.B(Theme.PctColor(pct ?? 0)), FontWeights.SemiBold);
+            pt.Width = 46; pt.TextAlignment = TextAlignment.Right;
+            DockPanel.SetDock(pt, Dock.Right);
+            top.Children.Add(pt);
+            var size = Text(totalB != null ? Fmt.Bytes(usedB) + " / " + Fmt.Bytes(totalB) : usedB != null ? Fmt.Bytes(usedB) + " used" : "", 12, Theme.Dim);
+            size.Margin = new Thickness(8, 0, 4, 0);
+            DockPanel.SetDock(size, Dock.Right);
+            top.Children.Add(size);
+            var names = new StackPanel { Orientation = Orientation.Horizontal };
+            names.Children.Add(Text(name, small ? 13 : 14, Theme.Text));
+            if (tag != null)
+            {
+                var badge = new Border
+                {
+                    BorderBrush = Theme.CardEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 0, 5, 1), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+                    Child = Text(tag, 10, tag == "VM" ? Theme.B(Theme.Purple) : tag == "CT" ? Theme.B(Theme.Accent) : Theme.Dim, FontWeights.SemiBold),
+                };
+                names.Children.Add(badge);
+            }
+            top.Children.Add(names);
+            row.Children.Add(top);
+            var b = MakeBar(pct, small ? 5 : 7);
+            b.Margin = new Thickness(0, small ? 4 : 5, 0, 0);
+            row.Children.Add(b);
+            return row;
         }
 
         static string MaxTempText(Dictionary<string, object> temps)
