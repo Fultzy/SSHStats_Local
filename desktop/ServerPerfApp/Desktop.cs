@@ -12,8 +12,9 @@ using System.Windows;
 
 namespace ServerPerf
 {
-    /// <summary>Open desktop: Windows Remote Desktop (mstsc) to xrdp (Linux) or Windows' own Remote Desktop inside a VM, through an SSH tunnel
-    /// from this PC to the server. Nothing new is opened on the network; the tunnel closes with the window.</summary>
+    /// <summary>Open desktop: Windows Remote Desktop (mstsc) to xrdp (Linux) or Windows' own Remote Desktop inside a VM. Goes straight to the
+    /// VM when this PC has a route to the VM network (faster, can use UDP), otherwise through an SSH tunnel from this PC to the server that
+    /// closes with the window. Nothing new is opened on the network either way.</summary>
     partial class MainWindow
     {
         readonly List<Process> tunnels = new List<Process>();
@@ -58,6 +59,29 @@ namespace ServerPerf
             if (choice == "fit") yield return "winposstr:s:0,1," + work.Left + "," + work.Top + "," + (work.Left + work.Width) + "," + (work.Top + work.Height);
         }
 
+        /// <summary>Speed settings for the .rdp file. Neither the server nor the VMs have a GPU, so everything on screen is drawn and
+        /// encoded by the CPU: fewer effects means fewer changed pixels to send. Fixed "LAN" quality skips the slow network probe.</summary>
+        static IEnumerable<string> RdpSpeedLines()
+        {
+            yield return "session bpp:i:32";               // needed for the GFX/H.264 mode Windows VMs use; xrdp handles it fine
+            yield return "connection type:i:6";            // LAN
+            yield return "networkautodetect:i:0";
+            yield return "bandwidthautodetect:i:1";
+            yield return "compression:i:1";
+            yield return "bitmapcachepersistenable:i:1";
+            yield return "disable wallpaper:i:1";
+            yield return "disable full window drag:i:1";   // outline while dragging windows instead of redrawing them
+            yield return "disable menu anims:i:1";
+            yield return "disable cursor setting:i:0";
+            yield return "allow font smoothing:i:1";
+            yield return "videoplaybackmode:i:1";
+            yield return "audiocapturemode:i:0";
+            yield return "redirectprinters:i:0";
+            yield return "redirectcomports:i:0";
+            yield return "redirectsmartcards:i:0";
+            yield return "autoreconnection enabled:i:1";
+        }
+
         static int FreePort()
         {
             var l = new TcpListener(IPAddress.Loopback, 0);
@@ -65,6 +89,23 @@ namespace ServerPerf
             int port = ((IPEndPoint)l.LocalEndpoint).Port;
             l.Stop();
             return port;
+        }
+
+        /// <summary>True when this PC can open a TCP connection straight to the VM's Remote Desktop port (a route to the VM network exists).</summary>
+        static Task<bool> CanReachDirect(string ip)
+        {
+            return Task.Run(() =>
+            {
+                try
+                {
+                    using (var c = new TcpClient())
+                    {
+                        var t = c.ConnectAsync(ip, 3389);
+                        return t.Wait(800) && c.Connected;
+                    }
+                }
+                catch (Exception) { return false; }
+            });
         }
 
         async void OpenDesktop(string name, string ip, string user)
@@ -76,45 +117,57 @@ namespace ServerPerf
                     + "address from the network's DHCP list, which can take a minute after boot.)", "Open desktop");
                 return;
             }
-            int port = FreePort();
-            var psi = new ProcessStartInfo(Config.SshPath,
-                "-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ConnectTimeout=10 -p " + Config.Port
-                + " -L 127.0.0.1:" + port + ":" + ip + ":3389 \"" + srv.Replace("\"", "") + "\"")
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, RedirectStandardInput = true,
-            };
-            Process tunnel;
-            try { tunnel = Process.Start(psi); }
-            catch (Exception e) { Tell("Could not start ssh: " + e.Message, "Open desktop"); return; }
-            lock (tunnels) tunnels.Add(tunnel);
-            var err = tunnel.StandardError.ReadToEndAsync();
 
-            // Wait for the tunnel to listen.
-            bool up = await Task.Run(() =>
+            // Direct: when this PC has a route to the VM network, Remote Desktop goes straight to the VM and can use UDP, which is
+            // much smoother than RDP squeezed through an SSH tunnel (TCP only). Otherwise fall back to the tunnel.
+            bool direct = (settings == null || settings.RdpRoute != "tunnel") && await CanReachDirect(ip);
+            Process tunnel = null;
+            string address = ip;
+            if (!direct)
             {
-                for (int i = 0; i < 60 && !tunnel.HasExited; i++)
+                int port = FreePort();
+                address = "127.0.0.1:" + port;
+                var psi = new ProcessStartInfo(Config.SshPath,
+                    "-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ConnectTimeout=10 -o IPQoS=lowdelay -p " + Config.Port
+                    + " -L 127.0.0.1:" + port + ":" + ip + ":3389 \"" + srv.Replace("\"", "") + "\"")
                 {
-                    try { using (var c = new TcpClient()) { c.Connect(IPAddress.Loopback, port); return true; } }
-                    catch (SocketException) { Thread.Sleep(250); }
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, RedirectStandardInput = true,
+                };
+                try { tunnel = Process.Start(psi); }
+                catch (Exception e) { Tell("Could not start ssh: " + e.Message, "Open desktop"); return; }
+                var t0 = tunnel;
+                lock (tunnels) tunnels.Add(t0);
+                var err = t0.StandardError.ReadToEndAsync();
+
+                // Wait for the tunnel to listen.
+                bool up = await Task.Run(() =>
+                {
+                    for (int i = 0; i < 60 && !t0.HasExited; i++)
+                    {
+                        try { using (var c = new TcpClient()) { c.Connect(IPAddress.Loopback, port); return true; } }
+                        catch (SocketException) { Thread.Sleep(250); }
+                    }
+                    return false;
+                });
+                if (!up)
+                {
+                    try { if (!t0.HasExited) t0.Kill(); } catch (Exception) { }
+                    string why = err.Wait(2000) ? err.Result.Trim() : "";
+                    Tell("Could not open the tunnel to " + name + ". " + (why.Length > 0 ? why : "ssh gave no reason."), "Open desktop");
+                    return;
                 }
-                return false;
-            });
-            if (!up)
-            {
-                try { if (!tunnel.HasExited) tunnel.Kill(); } catch (Exception) { }
-                string why = err.Wait(2000) ? err.Result.Trim() : "";
-                Tell("Could not open the tunnel to " + name + ". " + (why.Length > 0 ? why : "ssh gave no reason."), "Open desktop");
-                return;
             }
 
-            // A small .rdp file: localhost tunnel, user name filled in, fits the screen.
+            // A small .rdp file: the VM (or the local tunnel end), user name filled in, fits the screen, speed settings.
             string rdp = Path.Combine(Config.Dir, "desktop-" + Regex.Replace(name, "[^A-Za-z0-9-]", "_") + ".rdp");
             var sb = new StringBuilder();
-            sb.AppendLine("full address:s:127.0.0.1:" + port);
+            sb.AppendLine("full address:s:" + address);
             if (!string.IsNullOrEmpty(user)) sb.AppendLine("username:s:" + user);
             foreach (var l in RdpSizeLines()) sb.AppendLine(l);
-            sb.AppendLine("session bpp:i:32");
-            sb.AppendLine("authentication level:i:0");   // xrdp's and Windows' certificates are self-signed; the SSH tunnel is what protects the link
+            foreach (var l in RdpSpeedLines()) sb.AppendLine(l);
+            // xrdp's and Windows' certificates are self-signed. Through the tunnel SSH protects the link, so don't ask. Direct, warn about
+            // the certificate (tick "Don't ask me again" the first time) so a different machine answering on that address gets noticed.
+            sb.AppendLine("authentication level:i:" + (direct ? 2 : 0));
             sb.AppendLine("prompt for credentials:i:1");
             sb.AppendLine("redirectclipboard:i:1");      // copy and paste both ways
             sb.AppendLine("keyboardhook:i:1");           // Windows key, Alt+Tab and other combos go to the VM, also in a window
@@ -127,13 +180,13 @@ namespace ServerPerf
             try { mstsc = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "mstsc.exe"), "\"" + rdp + "\"") { UseShellExecute = false }); }
             catch (Exception e)
             {
-                try { tunnel.Kill(); } catch (Exception) { }
+                try { if (tunnel != null) tunnel.Kill(); } catch (Exception) { }
                 Tell("Could not start Remote Desktop (mstsc): " + e.Message, "Open desktop");
                 return;
             }
             // Close the tunnel when Remote Desktop closes (if mstsc hands off and exits right away, keep it until the app exits).
             await Task.Run(() => { try { mstsc.WaitForExit(); } catch (Exception) { } });
-            if ((DateTime.Now - started).TotalSeconds > 15)
+            if (tunnel != null && (DateTime.Now - started).TotalSeconds > 15)
             {
                 try { if (!tunnel.HasExited) tunnel.Kill(); } catch (Exception) { }
                 lock (tunnels) tunnels.Remove(tunnel);

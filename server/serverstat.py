@@ -1889,6 +1889,14 @@ printf '%s\n' 'polkit.addRule(function(action, subject) {' \
   '  if ((action.id.indexOf("org.freedesktop.color-manager.") == 0 ||' \
   '       action.id == "org.freedesktop.packagekit.system-sources-refresh") && subject.isInGroup("sudo")) {' \
   '    return polkit.Result.YES;' '  }' '});' > /etc/polkit-1/rules.d/45-serverperf-rdp.rules
+# Speed: no GPU in the VM, so window effects are drawn by the CPU and every changed pixel goes over Remote Desktop.
+# XFCE: turn off its compositor (shadows, fades) at sign-in. GNOME: turn off animations for this user.
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=ServerPerf: no compositor over Remote Desktop' \
+  'Exec=sh -c "xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null || true"' \
+  'OnlyShowIn=XFCE;' 'NoDisplay=true' > /etc/xdg/autostart/serverperf-xfwm-no-compositor.desktop
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=ServerPerf: no animations over Remote Desktop' \
+  'Exec=sh -c "gsettings set org.gnome.desktop.interface enable-animations false 2>/dev/null || true"' \
+  'OnlyShowIn=GNOME;' 'NoDisplay=true' > /etc/xdg/autostart/serverperf-gnome-no-animations.desktop
 systemctl enable xrdp >/dev/null 2>&1 || true
 systemctl restart xrdp
 echo "Remote Desktop is ready: sign in as $U"
