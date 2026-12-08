@@ -56,7 +56,9 @@ jobs:
           exe=desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
           extra=""
-          [ "$GITHUB_REF_NAME" = main ] || extra="--prerelease"
-          gh release create "$tag" "$exe" --target "$GITHUB_SHA" $extra \
+          shots=""
+          # Branch builds also carry the History pictures, to look at before merging.
+          [ "$GITHUB_REF_NAME" = main ] || { extra="--prerelease"; shots=$(ls shots/*.png 2>/dev/null || true); }
+          gh release create "$tag" "$exe" $shots --target "$GITHUB_SHA" $extra \
             --title "Desktop app ($GITHUB_REF_NAME)" \
             --notes "ServerPerfApp.exe built from $GITHUB_SHA. Install or update with windows/install.ps1."
