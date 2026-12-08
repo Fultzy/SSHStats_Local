@@ -3951,7 +3951,8 @@ def history(path, span, points=120, keys=None):
         "times": times,
         "series": series,
         # Only where a point covers several readings; otherwise the band is the line itself.
-        "bands": {k: {"lo": lows[k], "hi": highs[k]} for k in lows} if step > (RECORD_INTERVAL if use_raw else ROLLUP) else {},
+        "bands": {k: {"lo": [None if v is None else round(v, 2) for v in lows[k]],
+                      "hi": [None if v is None else round(v, 2) for v in highs[k]]} for k in lows} if step > (RECORD_INTERVAL if use_raw else ROLLUP) else {},
         "alerts": alerts,
         "stats": {k: {"max": round(v[0], 2), "min": round(v[1], 2), "avg": round(v[2] / v[3], 2)} for k, v in stats.items()},
     }

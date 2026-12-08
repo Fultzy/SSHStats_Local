@@ -98,6 +98,18 @@ main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(sa
 .big { font-size: 22px; font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin: 2px 0 6px; }
 .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.legend i.band { height: 9px; background: color-mix(in srgb, var(--c) 30%, transparent) !important; border-top: 2px solid var(--c); border-radius: 2px; }
+.legend [data-i] { cursor: default; border-radius: 5px; padding: 1px 4px; margin: 0 -4px; }
+.legend [data-i]:hover { background: #262a31; }
+.legend .grp { cursor: pointer; }
+.legend .chev { color: var(--dim); font-weight: normal; margin-left: 6px; }
+.legend .members { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 14px; padding-left: 16px; font-size: 12px; }
+.legend .members.hidden { display: none; }
+.card .note { font-size: 12px; color: var(--dim); margin: -4px 0 6px; }
+.chart .ser.ghost { display: none; }
+.chart svg.focus .ser { opacity: .25; }
+.chart svg.focus .ser.on { opacity: 1; display: inline; }
+.chart svg.focus .ser.on .ln { stroke-width: 2.6; }
 .pill { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--btn-edge); color: var(--dim); white-space: nowrap; }
 .pill.good { color: #7fdc8c; border-color: #2c5a33; } .pill.warn { color: #ffd27a; border-color: #6a5420; }
 .pill.crit { color: #ffb3b8; border-color: #7a3036; } .pill.info { color: #9fdcfa; border-color: #24526c; }
@@ -574,7 +586,10 @@ $("#spans").addEventListener("click", e => {
 });
 async function loadHistory() {
   $("#histNote").textContent = "Loading…";
-  const pts = Math.min(600, Math.max(120, Math.round(($("#histCharts").clientWidth || 900) / 3)));
+  // About one point per 3 pixels of a chart (most cards are a third or half of the row): finer only draws noise,
+  // and the server keeps each point's short peaks as a shaded band.
+  const cw = $("#histCharts").clientWidth || 900, cols = Math.max(1, Math.floor(cw / 430));
+  const pts = Math.min(600, Math.max(100, Math.round(cw / cols / 3)));
   try { hist = await api("/api/history?span=" + span + "&points=" + pts); }
   catch (e) { $("#histNote").textContent = ""; if (e.message !== "login") $("#histCharts").innerHTML = `<div class="empty wide">${esc(e.message)}</div>`; return; }
   if (hist.error) { $("#histNote").textContent = ""; $("#histCharts").innerHTML = `<div class="empty wide">${esc(hist.error)}</div>`; return; }
@@ -587,7 +602,11 @@ function group(prefix, label) { const out = []; for (const k in hist.series) if 
 function drawHistory() {
   const S = hist.series, charts = [];
   const has = k => S[k] && S[k].some(v => v != null);
-  const add = (title, unit, list, opts) => { list = list.filter(s => has(s.key)); if (list.length) charts.push(Object.assign({ title, unit, list }, opts || {})); };
+  const add = (title, unit, list, opts) => {
+    list = list.map(s => s.members ? Object.assign({}, s, { members: s.members.filter(m => has(m.key)) }) : s)
+      .filter(s => s.members ? s.members.length : has(s.key)).map(s => s.members && s.members.length === 1 ? s.members[0] : s);
+    if (list.length) charts.push(Object.assign({ title, unit, list }, opts || {}));
+  };
   const gpuKeys = Object.keys(S).filter(k => /^gpu\d+$/.test(k));
   add("CPU and GPU busy", "pct", [{ key: "cpu", name: "CPU" }].concat(gpuKeys.map(k => ({ key: k, name: "GPU " + k.slice(3) }))), { max: 100 });
   add("Memory", "pct", [{ key: "mem", name: "Memory" }, { key: "swap", name: "Swap" }].concat(Object.keys(S).filter(k => /^gpu\d+_vram$/.test(k)).map(k => ({ key: k, name: "GPU " + k.slice(3, -5) + " memory" }))), { max: 100 });
@@ -600,77 +619,180 @@ function drawHistory() {
   add("UPS battery", "pct", group("ups_charge:"), { max: 100 });
   add("UPS load", "pct", group("ups_load:"), { max: 100 });
   add("Fans", "rpm", group("fan:"));
-  add("Sensor temperatures", "deg", group("temp:").concat(group("ipmi_temp:")));
-  add("Drive temperatures", "deg", group("drive_temp:"));
+  add("Temperatures", "deg", fold(sensorEntries()), { note: "Shading shows the highs and lows. Point at a name to pick out its line." });
+  add("iDRAC temperatures", "deg", group("ipmi_temp:"));
+  const drv = driveEntries();
+  add("Drive temperatures", "deg", drv.length >= 3 ? [{ name: "All drives", detail: drv.length + " drives", members: drv }] : drv,
+    { note: drv.length >= 3 ? "Shaded from the coolest to the hottest drive. Open the row to see each bay." : "" });
   add("Instances CPU", "pct", group("inst_cpu:"));
   add("Instances memory", "bytes", group("inst_mem:"));
   $("#histAlerts").innerHTML = (hist.alerts || []).length ? `<div class="card"><h3>Alerts in this period <span>${hist.alerts.length}</span></h3>${hist.alerts.slice(-12).reverse().map(a =>
     `<div class="row"><span><span class="pill ${a.level === "crit" ? "crit" : "warn"}">${a.level === "crit" ? "critical" : "warning"}</span> ${esc(a.message)}</span>
      <span class="dim num" style="white-space:nowrap">${when(a.started)}${a.ended ? " – " + when(a.ended) : " · still on"}</span></div>`).join("")}</div>` : "";
-  $("#histCharts").innerHTML = charts.length ? charts.map((c, i) => `<div class="card${c.list.length > 4 ? " wide" : ""}" id="hc${i}"><h3>${esc(c.title)}<span class="stats"></span></h3><div class="legend"></div><div class="chart"></div></div>`).join("")
+  $("#histCharts").innerHTML = charts.length ? charts.map((c, i) => `<div class="card${c.list.length > 4 ? " wide" : ""}" id="hc${i}"><h3>${esc(c.title)}<span class="stats"></span></h3>${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}<div class="legend"></div><div class="chart"></div></div>`).join("")
     : '<div class="empty wide">No history yet. The recorder saves a reading every 15 s.</div>';
   charts.forEach((c, i) => lineChart($("#hc" + i), c));
 }
 
+/* Friendly sensor names, as in the desktop app: jc42 x4 -> RAM 1..4, pch_* -> Chipset. */
+function sensorBase(chip, label) {
+  const l = (label || "").toLowerCase();
+  if (chip === "coretemp") { if (l.startsWith("package")) return "CPU package"; if (l.startsWith("core ")) return "CPU core " + label.slice(5).trim(); }
+  if (chip === "k10temp" || chip === "zenpower") return l === "tctl" || l === "tdie" ? "CPU" : "CPU " + label;
+  if (chip === "jc42") return "RAM";
+  if (chip.startsWith("pch_")) return "Chipset";
+  if (chip === "acpitz") return "Board";
+  if (chip === "nvme") return l === "composite" ? "NVMe" : "NVMe " + label;
+  if (chip === "drivetemp") return "Drive";
+  if (chip.startsWith("iwlwifi")) return "Wi-Fi";
+  if (l.startsWith("temp")) return chip;
+  return chip + " " + label;
+}
+function sensorEntries() {
+  const keys = Object.keys(hist.series).filter(k => k.startsWith("temp:") && !k.startsWith("temp:coretemp/Core"));
+  const bases = keys.map(k => { const r = k.slice(5), i = r.indexOf("/"); return i < 0 ? sensorBase(r, "") : sensorBase(r.slice(0, i), r.slice(i + 1)); });
+  const tot = {}, n = {}; bases.forEach(b => tot[b] = (tot[b] || 0) + 1);
+  const list = keys.map((k, i) => { const b = bases[i]; n[b] = (n[b] || 0) + 1; return { key: k, name: tot[b] > 1 ? b + " " + n[b] : b }; });
+  return list.sort((a, b) => (a.name.startsWith("CPU") ? 0 : 1) - (b.name.startsWith("CPU") ? 0 : 1) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+/* "RAM 1", "RAM 2" ... (two or more) become one shaded group "RAM". */
+function fold(list) {
+  const re = /^(.*\S)\s+(\d+)$/, cnt = {};
+  list.forEach(e => { const m = re.exec(e.name); if (m) cnt[m[1]] = (cnt[m[1]] || 0) + 1; });
+  const out = [], groups = {};
+  for (const e of list) {
+    const m = re.exec(e.name);
+    if (!m || cnt[m[1]] < 2) { out.push(e); continue; }
+    if (!groups[m[1]]) out.push(groups[m[1]] = { name: m[1], detail: cnt[m[1]] + (m[1] === "RAM" ? " modules" : " sensors"), members: [] });
+    groups[m[1]].members.push(e);
+  }
+  return out;
+}
+/* "drive_temp:32:4" -> "Bay 4", with the RAID controller's model and size. */
+function driveEntries() {
+  const info = {}; ((last && last.disk_health && last.disk_health.drives) || []).forEach(d => info[d.slot] = d);
+  const keys = Object.keys(hist.series).filter(k => k.startsWith("drive_temp:")), slot = k => k.slice(11), bay = s => s.slice(s.lastIndexOf(":") + 1);
+  const unique = new Set(keys.map(k => bay(slot(k)))).size === keys.length;
+  const short = sz => { const m = /^([\d.]+)\s*([KMGTP]i?B)$/i.exec((sz || "").trim()); return m ? (+m[1] >= 10 ? Math.round(+m[1]) : Math.round(+m[1] * 10) / 10) + " " + m[2].toUpperCase() : sz; };
+  return keys.sort((a, b) => unique ? (+bay(slot(a)) - +bay(slot(b))) || a.localeCompare(b) : a.localeCompare(b, undefined, { numeric: true })).map(k => {
+    const d = info[slot(k)], parts = [];
+    if (d) { if (d.model) parts.push(d.model); const sm = [short(d.size), d.media].filter(Boolean).join(" "); if (sm) parts.push(sm); }
+    return { key: k, name: "Bay " + (unique ? bay(slot(k)) : slot(k)), detail: parts.join(" · ") };
+  });
+}
+const openGroups = new Set();
+
 function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
+/* Temperatures: a scale around the data in steps of 5, at least 20 tall, an even number of steps. */
+function fitScale(mn, mx, st, span) {
+  if (mx - mn > 25) st *= 2;   // wide ranges read better in tens
+  let lo = Math.floor((mn - st / 2) / st) * st, hi = Math.ceil((mx + st / 2) / st) * st, down = true;
+  if (mn >= 0 && lo < 0) lo = 0;
+  while (hi - lo < span) { if (down && lo - st >= 0) lo -= st; else hi += st; down = !down; }
+  if (Math.round((hi - lo) / st) % 2) { if (lo - st >= 0 && (lo / st) % 2) lo -= st; else hi += st; }
+  return [lo, hi];
+}
 function lineChart(card, c) {
-  const S = hist.series, T = hist.times, step = hist.step, fmt = fmtFor[c.unit];
+  const S = hist.series, T = hist.times, step = hist.step, fmt = fmtFor[c.unit], B_ = hist.bands || {};
+  const stat = s => s.members ? (() => { const st = s.members.map(m => hist.stats[m.key] || {});
+      return { min: Math.min(...st.map(x => x.min ?? Infinity)), max: Math.max(...st.map(x => x.max ?? -Infinity)), avg: st.reduce((a, x) => a + (x.avg || 0), 0) / st.length }; })()
+    : hist.stats[s.key] || {};
   // Most important series first; past eight, keep the busiest seven.
-  let list = c.list.map(s => Object.assign({}, s, { stat: hist.stats[s.key] || {} }));
+  let list = c.list.map(s => Object.assign({}, s, { stat: stat(s) }));
   let hidden = 0;
   if (list.length > 8) { list.sort((a, b) => (b.stat.max || 0) - (a.stat.max || 0)); hidden = list.length - 7; list = list.slice(0, 7); list.sort((a, b) => a.name.localeCompare(b.name)); }
-  list.forEach((s, i) => s.color = PALETTE[i]);
+  list.forEach((s, i) => {
+    s.color = PALETTE[i];
+    if (s.members) {
+      // A group: the range across its members at each point, the hottest as the line.
+      const n = T.length; s.lo = []; s.hi = []; s.top = [];
+      s.members = s.members.map((m, j) => Object.assign({}, m, { color: PALETTE[(i + 1 + j % (PALETTE.length - 1)) % PALETTE.length], stat: hist.stats[m.key] || {} }));
+      for (let k = 0; k < n; k++) { let lo = null, hi = null, top = -1;
+        s.members.forEach((m, j) => { const v = S[m.key][k]; if (v == null) return; if (lo == null || v < lo) lo = v; if (hi == null || v > hi) { hi = v; top = j; } });
+        s.lo.push(lo); s.hi.push(hi); s.top.push(top); }
+      s.vals = s.hi;
+    } else { s.vals = S[s.key]; const b = B_[s.key]; if (b && b.lo && b.lo.length === s.vals.length) { s.lo = b.lo; s.hi = b.hi; } }
+  });
   const legend = card.querySelector(".legend"), box = card.querySelector(".chart");
-  if (list.length > 1 || hidden) legend.innerHTML = list.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)} <span class="faint">max ${fmt(s.stat.max)}</span></span>`).join("")
+  const lrow = (s, i, mi) => `<span class="${mi != null ? "member" : ""}${s.members ? " grp" : ""}" data-i="${mi != null ? i + "." + mi : i}"><i class="${s.members ? "band" : ""}" style="background:${s.color};${s.members ? "--c:" + s.color : ""}"></i>${esc(s.name)}`
+    + `${s.detail ? ` <span class="faint">${esc(s.detail)}</span>` : ""} <span class="faint">max ${fmt(s.stat.max)}</span>${s.members ? `<b class="chev">${openGroups.has(c.title + "/" + s.name) ? "▾" : "▸"}</b>` : ""}</span>`;
+  if (list.length > 1 || hidden || list[0].members) legend.innerHTML = list.map((s, i) => lrow(s, i)
+      + (s.members ? `<div class="members${openGroups.has(c.title + "/" + s.name) ? "" : " hidden"}">${s.members.map((m, j) => lrow(m, i, j)).join("")}</div>` : "")).join("")
     + (hidden ? `<span class="faint">+${hidden} quieter not shown</span>` : "");
   else { legend.remove(); const st = list[0].stat; card.querySelector(".stats").textContent = `avg ${fmt(st.avg)} · max ${fmt(st.max)}`; }
   const W = Math.max(280, box.clientWidth), H = 170, R = 10, Tp = 8, B = 22;
-  let top;
-  if (c.max) { const m = Math.max(...list.map(s => s.stat.max || 0)); top = m < 50 && !c.title.startsWith("Disk") ? niceMax(Math.max(10, m * 1.15)) : c.max; }
-  else { top = 0; list.forEach(s => S[s.key].forEach(v => { if (v != null && v > top) top = v; })); top = niceMax(top * 1.08 || 1); }
-  let bottom = 0;
-  if (c.unit === "deg") { let lo = Infinity; list.forEach(s => S[s.key].forEach(v => { if (v != null && v < lo) lo = v; })); bottom = Math.max(0, Math.floor((lo - 5) / 10) * 10); }
-  if (top !== 100 || !c.max) {
-    // Byte rates step in whole KB / MB / GB so the axis reads 2 MB/s, 4 MB/s ...
-    const base = (c.unit === "rate" || c.unit === "bytes") ? Math.pow(unitStep(), Math.max(0, Math.floor(Math.log(top || 1) / Math.log(unitStep())))) : 1;
-    top = bottom + 4 * niceMax((top - bottom) / 4 / base) * base;
+  let top, bottom = 0;
+  if (c.unit === "deg") {
+    let mn = Infinity, mx = -Infinity;
+    list.forEach(s => [s.vals, s.lo, s.hi].forEach(a => (a || []).forEach(v => { if (v != null) { if (v < mn) mn = v; if (v > mx) mx = v; } })));
+    [bottom, top] = mn <= mx ? fitScale(mn, mx, 5, 20) : [0, 100];
+  } else {
+    if (c.max) { const m = Math.max(...list.map(s => s.stat.max || 0)); top = m < 50 && !c.title.startsWith("Disk") ? niceMax(Math.max(10, m * 1.15)) : c.max; }
+    else { top = 0; list.forEach(s => [s.vals, s.hi].forEach(a => (a || []).forEach(v => { if (v != null && v > top) top = v; }))); top = niceMax(top * 1.08 || 1); }
+    if (top !== 100 || !c.max) {
+      // Byte rates step in whole KB / MB / GB so the axis reads 2 MB/s, 4 MB/s ...
+      const base = (c.unit === "rate" || c.unit === "bytes") ? Math.pow(unitStep(), Math.max(0, Math.floor(Math.log(top || 1) / Math.log(unitStep())))) : 1;
+      top = bottom + 4 * niceMax((top - bottom) / 4 / base) * base;
+    }
   }
   let maxLab = 0; for (let k = 0; k <= 4; k++) maxLab = Math.max(maxLab, fmt(bottom + (top - bottom) * k / 4).length);
   const L = Math.max(40, maxLab * 6.6 + 12);
-  const x = i => L + (W - L - R) * (i / Math.max(1, T.length - 1)), y = v => Tp + (H - Tp - B) * (1 - (v - bottom) / ((top - bottom) || 1));
+  const x = i => L + (W - L - R) * (i / Math.max(1, T.length - 1)), y = v => Tp + (H - Tp - B) * (1 - Math.max(0, Math.min(1, (v - bottom) / ((top - bottom) || 1))));
   let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(c.title)} chart">`;
   for (let k = 0; k <= 4; k++) { const v = bottom + (top - bottom) * k / 4, yy = y(v);
-    svg += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#2a2e36" stroke-width="1"/><text class="axis" x="${L - 6}" y="${yy + 4}" text-anchor="end">${fmt(v)}</text>`; }
+    svg += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#2a2e36" stroke-width="1"/><text class="axis" x="${L - 6}" y="${yy + 4}" text-anchor="end">${k % 2 && c.unit === "deg" ? "" : fmt(v)}</text>`; }
   const spanS = T[T.length - 1] - T[0], ticks = Math.max(2, Math.floor((W - L - R) / 110));
   for (let k = 0; k <= ticks; k++) { const i = Math.round((T.length - 1) * k / ticks), d = new Date(T[i] * 1000);
     const lab = spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : hm(d);
     svg += `<text class="axis" x="${x(i)}" y="${H - 5}" text-anchor="${k === 0 ? "start" : k === ticks ? "end" : "middle"}">${lab}</text>`; }
-  for (const s of list) {
-    let d = "", pen = false; const vals = S[s.key];
-    vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1); pen = true; });
-    if (list.length === 1) { let a = ""; let run = []; const flush = () => { if (run.length > 1) a += `M${x(run[0][0]).toFixed(1)},${y(bottom)}` + run.map(p => `L${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("") + `L${x(run[run.length - 1][0]).toFixed(1)},${y(bottom)}Z`; run = []; };
-      vals.forEach((v, i) => { if (v == null) flush(); else run.push([i, v]); }); flush(); svg += `<path d="${a}" fill="${s.color}" opacity=".12"/>`; }
-    svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
-  }
+  const linePath = vals => { let d = "", pen = false; vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1); pen = true; }); return d; };
+  const bandPath = (lo, hi) => { let a = "", run = []; const flush = () => { if (run.length > 1) a += "M" + run.map(i => x(i).toFixed(1) + "," + y(hi[i]).toFixed(1)).join("L")
+      + "L" + run.slice().reverse().map(i => x(i).toFixed(1) + "," + y(lo[i]).toFixed(1)).join("L") + "Z"; run = []; };
+    lo.forEach((v, i) => { if (v == null || hi[i] == null) flush(); else run.push(i); }); flush(); return a; };
+  const draw = (s, id, ghost) => {
+    let g = `<g class="ser${ghost ? " ghost" : ""}" data-s="${id}">`;
+    if (s.lo) g += `<path d="${bandPath(s.lo, s.hi)}" fill="${s.color}" opacity=".2"/>`;
+    else if (list.length === 1 && !ghost) { let a = "", run = []; const flush = () => { if (run.length > 1) a += `M${x(run[0][0]).toFixed(1)},${y(bottom)}` + run.map(p => `L${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("") + `L${x(run[run.length - 1][0]).toFixed(1)},${y(bottom)}Z`; run = []; };
+      s.vals.forEach((v, i) => { if (v == null) flush(); else run.push([i, v]); }); flush(); g += `<path d="${a}" fill="${s.color}" opacity=".12"/>`; }
+    return g + `<path class="ln" d="${linePath(s.vals)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></g>`;
+  };
+  list.slice().reverse().forEach(s => { const i = list.indexOf(s); svg += draw(s, i); });
+  list.forEach((s, i) => (s.members || []).forEach((m, j) => { m.vals = S[m.key]; svg += draw(m, i + "." + j, true); }));
   svg += `<line class="cross" x1="0" x2="0" y1="${Tp}" y2="${H - B}" stroke="#8b939e" stroke-width="1" visibility="hidden"/><g class="marks"></g>`;
   svg += `<rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent" class="hit"/></svg>`;
   box.innerHTML = svg + '<div class="tip hidden"></div>';
   const tip = box.querySelector(".tip"), cross = box.querySelector(".cross"), marks = box.querySelector(".marks"), hit = box.querySelector(".hit");
   const move = ev => {
     const rect = box.querySelector("svg").getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
-    const i = Math.max(0, Math.min(T.length - 1, Math.round((px - L) / (W - L - R) * (T.length - 1))));
+    const i = Math.max(0, Math.min(T.length - 1, Math.round((px / rect.width * W - L) / (W - L - R) * (T.length - 1))));
     const xx = x(i); cross.setAttribute("x1", xx); cross.setAttribute("x2", xx); cross.setAttribute("visibility", "visible");
-    marks.innerHTML = list.map(s => S[s.key][i] == null ? "" : `<circle cx="${xx}" cy="${y(S[s.key][i])}" r="4" fill="${s.color}" stroke="#1e2127" stroke-width="2"/>`).join("");
+    marks.innerHTML = list.map(s => s.vals[i] == null ? "" : `<circle cx="${xx}" cy="${y(s.vals[i])}" r="4" fill="${s.color}" stroke="#1e2127" stroke-width="2"/>`).join("");
     const t0 = new Date(T[i] * 1000), t1 = new Date((T[i] + step) * 1000);
     const tf = d => spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + hm(d) : hm(d);
-    const rows = list.map(s => ({ s, v: S[s.key][i] })).sort((a, b) => (b.v || -1) - (a.v || -1));
-    tip.innerHTML = `<div class="t">${tf(t0)} – ${tf(t1)}</div>` + rows.map(o => `<div><i style="background:${o.s.color}"></i>${esc(o.s.name)} <b class="num">${fmt(o.v)}</b></div>`).join("");
+    const text = s => { const v = s.vals[i];
+      if (s.members) return v == null ? fmt(null) : (fmt(s.lo[i]) === fmt(v) ? fmt(v) : `${fmt(s.lo[i])} – ${fmt(v)}`) + (s.top[i] >= 0 && fmt(s.lo[i]) !== fmt(v) ? ` <span class="faint">hottest ${esc(s.members[s.top[i]].name)}</span>` : "");
+      return fmt(v) + (s.hi && s.hi[i] != null && fmt(s.hi[i]) !== fmt(v) ? ` <span class="faint">peak ${fmt(s.hi[i])}</span>` : ""); };
+    const rows = list.map(s => ({ s, v: s.vals[i] })).sort((a, b) => (b.v || -1) - (a.v || -1));
+    tip.innerHTML = `<div class="t">${tf(t0)} – ${tf(t1)}</div>` + rows.map(o => `<div><i style="background:${o.s.color}"></i>${esc(o.s.name)} <b class="num">${text(o.s)}</b></div>`).join("");
     tip.classList.remove("hidden");
-    const tw = tip.offsetWidth; tip.style.left = (xx / W * rect.width + 14 + tw > rect.width ? xx / W * rect.width - tw - 14 : xx / W * rect.width + 14) + "px"; tip.style.top = "4px";
+    const tw = tip.offsetWidth, px2 = xx / W * rect.width; tip.style.left = (px2 + 14 + tw > rect.width ? px2 - tw - 14 : px2 + 14) + "px"; tip.style.top = "4px";
   };
   const leave = () => { tip.classList.add("hidden"); cross.setAttribute("visibility", "hidden"); marks.innerHTML = ""; };
   hit.addEventListener("mousemove", move); hit.addEventListener("touchstart", move, { passive: true }); hit.addEventListener("touchmove", move, { passive: true });
   hit.addEventListener("mouseleave", leave); hit.addEventListener("touchend", () => setTimeout(leave, 1500));
+  // Pointing at a legend entry brings its line forward and fades the rest; a group's entry opens its list.
+  const svgEl = box.querySelector("svg");
+  if (legend.isConnected) {
+    legend.querySelectorAll("[data-i]").forEach(el => {
+      el.addEventListener("mouseenter", () => { svgEl.classList.add("focus"); const g = svgEl.querySelector(`[data-s="${el.dataset.i}"]`); if (g) { g.classList.add("on"); g.parentNode.insertBefore(g, cross); } });
+      el.addEventListener("mouseleave", () => { svgEl.classList.remove("focus"); svgEl.querySelectorAll(".ser.on").forEach(g => g.classList.remove("on")); });
+      if (el.classList.contains("grp")) el.addEventListener("click", () => {
+        const s = list[+el.dataset.i], id = c.title + "/" + s.name, open = !openGroups.has(id);
+        if (open) openGroups.add(id); else openGroups.delete(id);
+        el.nextElementSibling.classList.toggle("hidden", !open); el.querySelector(".chev").textContent = open ? "▾" : "▸";
+      });
+    });
+  }
 }
 let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (tab === "history" && hist && !hist.error) drawHistory(); }, 200); });
 setInterval(() => { if (tab === "history" && !document.hidden && (span === "1h" || span === "6h")) loadHistory(); }, 60000);
