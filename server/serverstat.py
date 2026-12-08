@@ -527,6 +527,42 @@ def qemu_host_usage(pid):
     return cpu, rss
 
 
+# ---------------------------------------------------------------- guest agent and Windows reporter
+# The Incus agent inside a VM lets the server run commands in it ("incus exec"), which is what the
+# Shell button and in-guest stats need. Linux images from images: ship it; VMs installed from an
+# ISO don't. Windows gets real numbers from a small ServerPerf reporter instead: a PowerShell
+# service inside Windows that answers http://VM-IP:47391/ with its own CPU, memory, processes and
+# disk use. It needs no agent (Incus 6.0 has no Windows agent) and only answers the local subnet.
+WIN_REPORTER_PORT = 47391
+_guest_cache = {}   # ipv4 -> (time, result)
+
+
+def has_agent_drive(inst):
+    return any(isinstance(d, dict) and d.get("type") == "disk" and d.get("source") == "agent:config"
+               for d in (inst.get("expanded_devices") or {}).values())
+
+
+def guest_report(ipv4):
+    """The Windows reporter's numbers for a VM, cached; None when it doesn't answer."""
+    if not ipv4:
+        return None
+    hit = _guest_cache.get(ipv4)
+    # Ask every poll while it answers; otherwise once a minute, so a VM without it costs nothing.
+    if hit and time.time() - hit[0] < (4 if hit[1] else 60):
+        return hit[1]
+    res = None
+    try:
+        import urllib.request
+        with urllib.request.urlopen("http://%s:%d/" % (ipv4, WIN_REPORTER_PORT), timeout=2) as r:
+            res = json.loads(r.read(65536).decode("utf-8", "replace").lstrip("\ufeff"))
+        if not isinstance(res, dict) or res.get("app") != "serverperf-reporter":
+            res = None
+    except Exception:
+        res = None
+    _guest_cache[ipv4] = (time.time(), res)
+    return res
+
+
 def instance_os(cfg):
     """"windows" when the instance is marked or reported as Windows, else None."""
     for k in ("user.serverperf.os", "image.os", "image.description"):
@@ -602,13 +638,31 @@ def incus_like_instances(exe, source, group):
         # A VM whose agent isn't running (Windows, say) reports processes -1 and no CPU or memory use.
         # Fall back to what the server sees of its QEMU process: CPU time and resident memory.
         agentless = status == "running" and inst.get("type") == "virtual-machine" and (procs is None or procs < 0)
+        agent = None
+        reporter = None
         if agentless:
             procs = None
+            agent = False
             hc, hm = qemu_host_usage(st.get("pid"))
             if hc is not None:
                 cpu_ns = hc
             if hm:
                 mem_used = hm
+        if status == "running" and inst.get("type") == "virtual-machine" and instance_os(cfg) == "windows":
+            rep = guest_report(ipv4)
+            reporter = bool(rep)
+            if rep:
+                # Real numbers from inside Windows. CPU stays the QEMU process's share of the
+                # server, so it matches every other instance and the history charts.
+                used, total = rep.get("mem_used_bytes"), rep.get("mem_total_bytes")
+                if isinstance(used, (int, float)) and used > 0:
+                    mem_used = int(used)
+                if isinstance(total, (int, float)) and total > 0 and not limit:
+                    limit = total
+                if isinstance(rep.get("processes"), int):
+                    procs = rep["processes"]
+                if isinstance(rep.get("disk_used_bytes"), (int, float)) and not disk:
+                    disk = int(rep["disk_used_bytes"])
         res.append({
             "source": source,
             "name": name if not project or project == "default" else "%s/%s" % (project, name),
@@ -620,7 +674,9 @@ def incus_like_instances(exe, source, group):
             "mem_limit_bytes": int(limit) if limit else None,
             "disk_used_bytes": disk or None,
             "processes": procs,
-            "agent": False if agentless else None,
+            "agent": agent,
+            "reporter": reporter,
+            "agent_drive": has_agent_drive(inst) if inst.get("type") == "virtual-machine" else None,
             "ipv4": ipv4,
             "rdp_user": cfg.get("user.serverperf.rdp_user") or None,
             "os": instance_os(cfg),
@@ -1615,6 +1671,176 @@ def desktop_setup_windows(exe, name, u):
         return {"ok": True, "rdp_user": u, "message": "%s is ready. Open desktop signs in as %s with your Windows password" % (name, u)}
     return {"ok": True, "rdp_user": u, "message": "Saved. Inside Windows on %s, open Settings > System > Remote Desktop and turn it on "
             "(needs Windows Pro, Enterprise or Education). Then Open desktop signs in as %s" % (name, u)}
+
+
+# ---------------------------------------------------------------- install agent / reporter
+LINUX_AGENT_CMD = ("sudo mkdir -p /mnt/incus-agent && "
+                   "(sudo mount -t 9p config /mnt/incus-agent 2>/dev/null || sudo mount -t virtiofs config /mnt/incus-agent) && "
+                   "cd /mnt/incus-agent && sudo ./install.sh && cd / && sudo umount /mnt/incus-agent && "
+                   "sudo systemctl start incus-agent && echo 'The incus agent is running.'")
+
+# The reporter itself: a tiny web service inside Windows, run by Task Scheduler as SYSTEM at startup.
+WIN_REPORTER_PS = r"""# ServerPerf reporter: answers http://THIS-VM:__PORT__/ with this VM's own CPU, memory, processes and disk use.
+$ErrorActionPreference = 'Continue'
+$epoch = [datetime]'1970-01-01'
+$l = New-Object System.Net.HttpListener
+$l.Prefixes.Add('http://+:__PORT__/')
+$l.Start()
+while ($l.IsListening) {
+  $ctx = $l.GetContext()
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cpu = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
+    $used = 0; $size = 0
+    foreach ($k in (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')) { $size += [double]$k.Size; $used += [double]$k.Size - [double]$k.FreeSpace }
+    $o = [ordered]@{
+      app = 'serverperf-reporter'; version = 1
+      time = [int64]((Get-Date).ToUniversalTime() - $epoch).TotalSeconds
+      cpu_percent = [double]$cpu
+      mem_total_bytes = [int64]$os.TotalVisibleMemorySize * 1024
+      mem_used_bytes = ([int64]$os.TotalVisibleMemorySize - [int64]$os.FreePhysicalMemory) * 1024
+      processes = [int]$os.NumberOfProcesses
+      disk_used_bytes = [int64]$used; disk_total_bytes = [int64]$size
+      uptime_s = [int64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+      computer = $env:COMPUTERNAME; windows = [string]$os.Caption
+    }
+    $b = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Compress))
+    $ctx.Response.ContentType = 'application/json'
+    $ctx.Response.ContentLength64 = $b.Length
+    $ctx.Response.OutputStream.Write($b, 0, $b.Length)
+  } catch { } finally { $ctx.Response.Close() }
+}
+"""
+
+# Installs (or updates) the reporter. Wrapped in & { } so pasting it into a PowerShell window runs it
+# as one block. The here-string markers must stay at the start of their lines.
+WIN_REPORTER_INSTALL_PS = r"""& {
+$ErrorActionPreference = 'Stop'
+$p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Host 'Run this in PowerShell as administrator (right-click Start > Terminal (Admin)).' -ForegroundColor Red; return }
+$dir = Join-Path $env:ProgramData 'ServerPerf'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$script = @'
+__REPORTER__
+'@
+Set-Content -Path (Join-Path $dir 'reporter.ps1') -Value $script -Encoding UTF8
+$act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $dir 'reporter.ps1') + '"')
+$set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'ServerPerf reporter' -Action $act -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+Get-NetFirewallRule -DisplayName 'ServerPerf reporter' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName 'ServerPerf reporter' -Direction Inbound -Protocol TCP -LocalPort __PORT__ -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
+Stop-ScheduledTask -TaskName 'ServerPerf reporter' -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName 'ServerPerf reporter'
+Write-Host 'ServerPerf reporter installed. The app shows real numbers within a minute.' -ForegroundColor Green
+# The incus agent too, when the server has attached its drive (it shows up after a restart of the VM).
+$v = Get-Volume | Where-Object { $_.FileSystemLabel -eq 'incus-agent' -and $_.DriveLetter } | Select-Object -First 1
+if ($v -and -not (Get-Service incus-agent -ErrorAction SilentlyContinue) -and (Test-Path "$($v.DriveLetter):\install.ps1")) {
+  Write-Host 'Installing the incus agent from the incus-agent drive ...'
+  try {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$($v.DriveLetter):\install.ps1"
+    Set-Service incus-agent -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service incus-agent -ErrorAction SilentlyContinue
+  } catch { Write-Host ('The incus agent did not install: ' + $_) -ForegroundColor Yellow }
+}
+}"""
+
+
+def win_reporter_install_ps():
+    rep = WIN_REPORTER_PS.replace("__PORT__", str(WIN_REPORTER_PORT)).strip()
+    return WIN_REPORTER_INSTALL_PS.replace("__REPORTER__", rep).replace("__PORT__", str(WIN_REPORTER_PORT))
+
+
+def agent_setup(name):
+    """The Install agent button. Linux VMs: check the incus agent; if it's missing, hand back the one
+    line to run inside the VM (the agent can't be put in from outside without it). Windows VMs: check
+    the ServerPerf reporter; if missing, install it through the incus agent when one answers,
+    otherwise hand back the PowerShell to paste inside Windows. Safe to run again (Check again)."""
+    exe = find_exe("incus")
+    if not exe:
+        return {"ok": False, "message": "incus is not installed"}
+    if not NAME_RE.match(name or ""):
+        return {"ok": False, "message": "bad instance name"}
+    proj, _, inst = name.rpartition("/")
+    pa = ["--project", proj] if proj else []
+    out, err = run_json([exe, "list", "^%s$" % re.escape(inst), "--format", "json"] + pa, timeout=30)
+    try:
+        info = next((x for x in json.loads(out or "[]") if x.get("name") == inst), None) if not err else None
+    except ValueError:
+        info = None
+    if not info:
+        return {"ok": False, "message": err or "%s not found" % name}
+    if info.get("type") != "virtual-machine":
+        return {"ok": False, "message": "%s is a container; containers don't need an agent" % name}
+    if (info.get("status") or "").lower() != "running":
+        return {"ok": False, "message": "start %s first" % name}
+    cfg = info.get("expanded_config") or info.get("config") or {}
+    windows = instance_os(cfg) == "windows"
+
+    def exec_ok(args, timeout=20):
+        try:
+            p = subprocess.run([exe, "exec", inst] + pa + ["-T", "--"] + args, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, timeout=timeout)
+            return p.returncode == 0, (p.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            return False, str(e)
+
+    if not windows:
+        emit({"line": "Checking for the incus agent inside %s ..." % name, "step": "Checking %s" % name})
+        ok, txt = exec_ok(["true"])
+        if ok:
+            return {"ok": True, "agent": True, "message": "The incus agent runs inside %s: full stats and the Shell button work." % name}
+        emit({"line": txt or "no answer"})
+        return {"ok": True, "agent": False, "os": "linux", "commands": LINUX_AGENT_CMD,
+                "message": "The agent has to be installed from inside %s. Open a terminal there (Desktop button, SSH or the console), "
+                           "paste the line below and type your password if asked. Then press Check again." % name}
+
+    # Windows
+    _guest_cache.clear()
+    ipv4 = None
+    for nic in ((info.get("state") or {}).get("network") or {}).values():
+        for a in (nic or {}).get("addresses") or []:
+            if ipv4 is None and a.get("family") == "inet" and a.get("scope") == "global":
+                ipv4 = a.get("address")
+    ipv4 = ipv4 or lease_ipv4(exe, info, cfg)
+    emit({"line": "Asking the ServerPerf reporter inside %s (%s port %d) ..." % (name, ipv4 or "no address yet", WIN_REPORTER_PORT),
+          "step": "Checking %s" % name})
+    rep = guest_report(ipv4)
+    if rep:
+        return {"ok": True, "reporter": True, "message": "The ServerPerf reporter answers inside %s (%s): the card shows Windows' own memory, "
+                "processes and disk use." % (name, rep.get("windows") or "Windows")}
+    script = win_reporter_install_ps()
+    emit({"line": "No answer. Checking for an incus agent to install it through ..."})
+    ok, txt = exec_ok(["cmd", "/c", "ver"], timeout=15)
+    if ok and "windows" in txt.lower():
+        import base64
+        emit({"line": txt})
+        emit({"line": "Installing the reporter through the agent ...", "step": "Installing the reporter"})
+        enc = base64.b64encode(script.encode("utf-16-le")).decode()
+        code = stream_cmd([exe, "exec", inst] + pa + ["-T", "--", "powershell", "-NoProfile", "-NonInteractive",
+                                                      "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc])
+        for _ in range(10):
+            time.sleep(2)
+            _guest_cache.clear()
+            rep = guest_report(ipv4)
+            if rep:
+                return {"ok": True, "reporter": True, "message": "Installed. The reporter answers inside %s." % name}
+        emit({"line": "Exit code %d, and the reporter doesn't answer yet." % code})
+    else:
+        emit({"line": "No incus agent answers inside %s, so the reporter is installed from inside Windows." % name})
+    extra = ""
+    if not has_agent_drive(info):
+        # The incus agent's drive, for the Shell button. Windows sees it after the VM restarts;
+        # the script below installs the agent from it when it's there.
+        _, derr = run_json([exe, "config", "device", "add", inst, "agent", "disk", "source=agent:config"] + pa, timeout=60)
+        emit({"line": "Attached the incus agent drive to %s%s" % (name, (": " + derr) if derr else ".")})
+        if not derr:
+            extra = (" The incus agent's drive is now attached too: after %s's next restart, running the script again also installs "
+                     "the incus agent, so the server can run commands inside Windows (Set up desktop uses it)." % name)
+    elif not ok:
+        extra = " The incus agent's drive is attached; if Windows can't see it yet, restart %s and run the script again." % name
+    return {"ok": True, "reporter": False, "os": "windows", "commands": script,
+            "message": "Inside %s, open PowerShell as administrator (right-click Start > Terminal (Admin)), paste the script below "
+                       "and press Enter. The Desktop button's remote desktop shares the clipboard. Then press Check again.%s" % (name, extra)}
 
 
 # ---------------------------------------------------------------- instance controls
@@ -4106,6 +4332,7 @@ def main():
     ap.add_argument("--upgradable", action="store_true", help="list packages waiting to be updated as JSON (for the desktop app)")
     ap.add_argument("--incus-options", action="store_true", help="storage pools, profiles and image presets as JSON (for the desktop app)")
     ap.add_argument("--desktop-setup", metavar="NAME", help="install remote desktop in a VM; user and password as JSON on stdin (for the desktop app)")
+    ap.add_argument("--agent-setup", metavar="NAME", help="check or set up the incus agent (Linux) or ServerPerf reporter (Windows) in a VM")
     ap.add_argument("--launch", action="store_true", help="create an instance from a JSON spec on stdin (for the desktop app)")
     ap.add_argument("--files", action="store_true", help="file browser action, as one JSON line on stdin (for the desktop app)")
     ap.add_argument("--recv", action="store_true", help="unpack a tar stream into a folder (header JSON line first; for the desktop app)")
@@ -4165,6 +4392,9 @@ def main():
         except ValueError:
             spec = None
         emit(desktop_setup(args.desktop_setup, spec) if isinstance(spec, dict) else {"ok": False, "message": "bad request"})
+        return
+    if args.agent_setup:
+        emit(agent_setup(args.agent_setup))
         return
     if args.launch:
         try:
