@@ -194,22 +194,76 @@ namespace ServerPerf
             }
         }
 
-        /// <summary>One line on an instance card about its snapshots: the automatic schedule and the newest one.</summary>
+        /// <summary>
+        /// One line on an instance card about its snapshots: how many, the automatic schedule and the
+        /// newest one. Always one line (trimmed, full text in the tooltip) so the cards line up; click
+        /// it to open Snapshots.
+        /// </summary>
         UIElement SnapLine(object i)
         {
-            string src = Json.Str(i, "source");
-            if (src != "incus" && src != "lxd") return null;
+            string src = Json.Str(i, "source"), name = Json.Str(i, "name");
+            if (src != "incus" && src != "lxd")
+            {
+                var none = Text("No snapshots for " + (src == "podman" ? "Podman" : "Docker") + " containers", 12, Theme.Dim);
+                none.Margin = new Thickness(0, 6, 0, 0);
+                return none;
+            }
             string words = ScheduleWords(i);
-            var last = SnapsOf(i).FirstOrDefault();
-            if (words == null && last == null) return null;
+            var all = SnapsOf(i);
+            var last = all.FirstOrDefault();
             string ago = last == null || last.Created == null ? null : Fmt.Span(Math.Max(0, (DateTime.UtcNow - last.Created.Value).TotalSeconds)) + " ago";
-            var t = Text((words == null ? "No automatic snapshots" : "Snapshots: " + words) + (ago == null ? "" : "  ·  last " + ago), 12,
-                words == null ? Theme.Dim : Theme.B(Theme.Teal));
-            t.TextWrapping = TextWrapping.Wrap;
-            t.Margin = new Thickness(0, 8, 0, 0);
-            if (Flag(Json.Obj(i, "snap_schedule"), "paused")) t.Text += "  ·  paused while stopped";
-            t.ToolTip = last == null ? "Open Snapshots to take one or roll back" : "Newest: " + last.Name + " (" + last.Kind + "), " + SnapWhen(last);
+            string count = all.Count == 0 ? "No snapshots" : all.Count == 1 ? "1 snapshot" : all.Count + " snapshots";
+            var sc = Json.Obj(i, "snap_schedule");
+            bool paused = Flag(sc, "paused");
+            string when = words == null ? "none automatic" : paused ? "automatic paused" : LowerFirst(Json.Str(sc, "text") ?? Json.Str(sc, "schedule_raw"));
+            string text = count + "  ·  " + when + (ago == null ? "" : "  ·  last " + ago);
+            var t = Text(text, 12, words == null ? Theme.Dim : Theme.B(Theme.Teal));
+            t.Margin = new Thickness(0, 6, 0, 0);
+            t.Cursor = System.Windows.Input.Cursors.Hand;
+            t.ToolTip = count + "\n" + (words == null ? "No automatic snapshots" : "Automatic: " + LowerFirst(words) + (paused ? " (paused while stopped)" : ""))
+                + (last == null ? "" : "\nNewest: " + last.Name + " (" + last.Kind + "), " + SnapWhen(last))
+                + "\n\nClick to take, restore or delete snapshots";
+            t.MouseLeftButtonUp += (s, e) => ShowSnapshots(name, src);
             return t;
+        }
+
+        static string LowerFirst(string s)
+        {
+            return string.IsNullOrEmpty(s) ? s : char.ToLowerInvariant(s[0]) + s.Substring(1);
+        }
+
+        /// <summary>
+        /// The line under the stats: the address on the left, and on the right a small tag when the
+        /// numbers come from outside the VM (no agent) or from the Windows reporter. One line always.
+        /// </summary>
+        UIElement AddressLine(object i)
+        {
+            string name = Json.Str(i, "name"), ip = Json.Str(i, "ipv4");
+            bool running = Json.Str(i, "status") == "running";
+            bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
+            bool reporter = Json.Get(i, "reporter") is bool && (bool)Json.Get(i, "reporter");
+            bool winVm = Json.Str(i, "os") == "windows";
+            // Fixed height: the same with or without the tag, so cards with and without one line up.
+            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0), Height = 20, LastChildFill = true };
+            if (noAgent)
+            {
+                var tag = Badge(reporter ? "Windows reporter" : "No agent", reporter ? Theme.Teal : Theme.Yellow);
+                tag.Margin = new Thickness(8, 0, 0, 0);
+                tag.ToolTip = reporter
+                    ? "The ServerPerf reporter inside Windows reports its own memory in use, process count and disk use. CPU is the time the "
+                      + "VM's QEMU process uses on the server, so it compares fairly with the other instances."
+                    : "No agent inside, so CPU and memory are as the server sees them: CPU is the time the VM's QEMU process uses on the "
+                      + "server, and memory is how much of the server's RAM the VM holds (Windows often touches all of it).\n\nClick to install the agent.";
+                if (!reporter && running)
+                {
+                    tag.Cursor = System.Windows.Input.Cursors.Hand;
+                    tag.MouseLeftButtonUp += (s, e) => ShowAgentSetup(name, winVm);
+                }
+                DockPanel.SetDock(tag, Dock.Right);
+                row.Children.Add(tag);
+            }
+            row.Children.Add(Text(string.IsNullOrEmpty(ip) ? "No address" : ip, 12, Theme.Dim));
+            return row;
         }
 
         Border StoppedCard(object i)
@@ -263,8 +317,7 @@ namespace ServerPerf
                 S("Disk", string.IsNullOrEmpty(ld) ? "Default" : ld),
                 S("Snapshots", snaps.ToString())));
             body.Children.Add(info);
-            var sl = SnapLine(i);
-            if (sl != null) body.Children.Add(sl);
+            body.Children.Add(SnapLine(i));
             body.Children.Add(InstanceButtons(i));
             return Card(body, new Thickness(16, 12, 16, 14));
         }
@@ -283,7 +336,9 @@ namespace ServerPerf
             var titles = new StackPanel();
             var line = new StackPanel { Orientation = Orientation.Horizontal };
             line.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Theme.B(Theme.Green), Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            line.Children.Add(Text(name, 16, Theme.Text, FontWeights.SemiBold));
+            var nameText = Text(name, 16, Theme.Text, FontWeights.SemiBold);
+            nameText.ToolTip = name;
+            line.Children.Add(nameText);
             titles.Children.Add(line);
             var sub = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
             sub.Children.Add(Badge(InstKind(type), KindColor(type)));
@@ -322,26 +377,8 @@ namespace ServerPerf
             if (procs != null) cells.Add(S("Procs", Fmt.Num(procs, "0")));
             body.Children.Add(Stats(cells.ToArray()));
 
-            string ip = Json.Str(i, "ipv4");
-            bool noAgent = Json.Get(i, "agent") is bool && !(bool)Json.Get(i, "agent");
-            bool reporter = Json.Get(i, "reporter") is bool && (bool)Json.Get(i, "reporter");
-            if (!string.IsNullOrEmpty(ip) || noAgent)
-            {
-                string why = reporter ? "memory, processes and disk from the ServerPerf reporter inside Windows"
-                    : "no agent inside: CPU and memory as the server sees them";
-                var t = Text((ip ?? "") + (noAgent ? (string.IsNullOrEmpty(ip) ? "" : "  ·  ") + why : ""), 12, Theme.Dim);
-                t.TextWrapping = TextWrapping.Wrap;
-                t.Margin = new Thickness(0, 8, 0, 0);
-                if (noAgent) t.ToolTip = reporter
-                    ? "The ServerPerf reporter inside Windows reports its own memory in use, process count and disk use. CPU is the time the "
-                      + "VM's QEMU process uses on the server, so it compares fairly with the other instances."
-                    : "The agent isn't running inside this VM, so it can't report its own numbers. CPU is the time the VM's "
-                      + "QEMU process uses on the server, and memory is how much of the server's RAM the VM holds (Windows often touches all of it). "
-                      + "Install agent fixes that.";
-                body.Children.Add(t);
-            }
-            var sl = SnapLine(i);
-            if (sl != null) body.Children.Add(sl);
+            body.Children.Add(AddressLine(i));
+            body.Children.Add(SnapLine(i));
             body.Children.Add(InstanceButtons(i));
             return Card(body, new Thickness(16, 12, 16, 14));
         }

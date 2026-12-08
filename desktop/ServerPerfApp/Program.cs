@@ -21,6 +21,12 @@ namespace ServerPerf
                 Environment.ExitCode = Orders.RunHeadless(args[1]);
                 return;
             }
+            // "--preview-instances SAMPLES OUTDIR [WIDTHS]": draw the Instances tab to PNGs (Preview.cs).
+            if (args.Length >= 3 && args[0].Equals("--preview-instances", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = MainWindow.RenderPreview(args[1], args[2], args.Length > 3 ? args[3] : null);
+                return;
+            }
             // "--render-history history.json sample.json out.png ...": a picture of History cards (Shots.cs).
             if (args.Length >= 4 && args[0].Equals("--render-history", StringComparison.OrdinalIgnoreCase))
             {
