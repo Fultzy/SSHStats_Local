@@ -282,6 +282,29 @@ connects out to Discord, so no ports are opened. The token lives in
 Discord account use it too), `--off` (forget the token), and `--preview status`
 (print an answer without Discord). Logs: `journalctl -u serverperf-discord -n 30`.
 
+### Weekly health report (Discord)
+
+Once a week the recorder service also posts a health summary to the same Discord
+webhook: a one-line verdict ("All healthy" or what needs a look), uptime and any
+gaps in the readings, the week's alerts, each disk's free space and how fast it
+grew (with a rough "full in" estimate), the RAID controller, volumes and every
+drive's SMART counters (with what went up since last week's report), the
+hottest CPU, GPU and sensor readings and when they happened, average and peak
+CPU and memory, and updates waiting.
+
+It goes out on **Monday at 8:00 US Central** unless you pick another day, time or
+time zone in the desktop app (**Settings** > **Weekly health report**), where
+**Save and send one now** sends one straight away. If the server is off at report
+time, the report goes out when it's back (up to 12 hours late); otherwise it waits
+for the next week. The first report after installing waits for the next
+scheduled time.
+
+Without the app: `python3 ~/serverperf/serverstat.py --weekly-report` prints
+the report, `python3 ~/serverperf/serverstat.py --weekly-send` sends it now, and
+the settings live in `~/serverperf/weekly.json`, for example
+`{"enabled": true, "day": "mon", "time": "08:00", "tz": "America/Chicago"}`
+(`"tz": ""` uses the server's own clock).
+
 ## VMs and containers
 
 When `incus` or `docker` is on the server, each reading also lists their
@@ -576,9 +599,17 @@ part of Windows 10 and 11. It uses the same server as the console view
   Buttons on each one start, stop or restart it (stop and restart ask
   first; a stop that hangs offers a force stop) and **Shell** opens a terminal
   inside it (Windows Terminal if installed). **Snapshots** (Incus) lists its
-  snapshots with Take snapshot now, Restore and Delete. Restore warns that
-  later changes are lost and offers to snapshot the current state first. On
-  ZFS storage Incus can only restore the newest snapshot.
+  snapshots with Take snapshot now, Restore and Delete, and marks each as
+  automatic, by hand or before-restore, with when Incus will delete it.
+  Snapshots you take by hand are never expired by the schedule. Its
+  **Change schedule...** button (also **More > Automatic snapshots...**) sets
+  how often Incus snapshots the instance and how long it keeps each one; the
+  card shows the schedule and the age of the newest snapshot.
+  **Roll back to last snapshot** (in the Snapshots window, or on the **More**
+  menu) undoes everything since the newest snapshot in one step. Restore warns
+  that later changes are lost and offers to snapshot the current state first. On
+  ZFS storage Incus can only restore the newest snapshot, so the app says which
+  newer ones are in the way and doesn't offer the save-first step.
 - **New VM or container** (on the Instances tab) creates an Incus instance:
   pick a preset or type any image (like `images:debian/12`), container or VM,
   name, CPU, memory, disk size and storage pool, and watch it launch. The
