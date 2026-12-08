@@ -304,7 +304,7 @@ namespace ServerPerf
         }
 
         /// <summary>Automatic snapshot settings for one instance (Incus / LXD).</summary>
-        void EditSnapshotSchedule(string inst, string src, object current, IEnumerable<string> choices = null)
+        void EditSnapshotSchedule(string inst, string src, object current, IEnumerable<string> choices = null, Window owner = null)
         {
             ComboBox pick = null;
             if (choices != null)
@@ -349,7 +349,7 @@ namespace ServerPerf
                 arg = "schedule=" + sched + ",keep=" + keeps[Math.Max(0, keepBox.SelectedIndex)] + ",stopped=" + ((stopped.IsChecked ?? false) ? "1" : "0");
                 if (pick != null) target = pick.SelectedItem as string;
                 return target == null ? "Pick an instance." : null;
-            }, null, "Save", 560);
+            }, owner, "Save", 560);
             if (!ok || arg == null) return;
             string source = src;
             if (pick != null)
@@ -357,14 +357,14 @@ namespace ServerPerf
                 var hit = Json.Arr(lastSample, "instances").FirstOrDefault(x => Json.Str(x, "name") == target);
                 source = Json.Str(hit, "source") ?? "incus";
             }
-            SaveSnapshotSchedule(target, source, arg);
+            SaveSnapshotSchedule(target, source, arg, owner);
         }
 
-        async void SaveSnapshotSchedule(string inst, string source, string arg)
+        async void SaveSnapshotSchedule(string inst, string source, string arg, Window owner = null)
         {
             string srv = server;
             var r = await InstanceCall(srv, "snap-schedule", inst, arg, source);
-            if (!IsOk(r)) Tell(SnapMessage(r), "Automatic snapshots");
+            if (!IsOk(r)) Tell(SnapMessage(r), "Automatic snapshots", owner);
             if (srv == server) LoadBackups();
         }
     }
