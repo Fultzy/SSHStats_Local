@@ -53,6 +53,8 @@ jobs:
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
           extra=""
           [ "$GITHUB_REF_NAME" = main ] || extra="--prerelease"
-          gh release create "$tag" "$exe" --target "$GITHUB_SHA" $extra \
+          # Branch builds also carry the Instances preview pictures, to look at before merging.
+          [ "$GITHUB_REF_NAME" = main ] || exe="$exe $(ls preview/*.png 2>/dev/null | tr '\n' ' ')"
+          gh release create "$tag" $exe --target "$GITHUB_SHA" $extra \
             --title "Desktop app ($GITHUB_REF_NAME)" \
             --notes "ServerPerfApp.exe built from $GITHUB_SHA. Install or update with windows/install.ps1."
