@@ -800,10 +800,8 @@ namespace ServerPerf
                     if (!now.ContainsKey(kv.Key))
                         Notify(host + ": back to normal", "Cleared: " + Json.Str(kv.Value, "message"), false);
             knownAlerts = now;
-            foreach (var m in Json.Arr(d, "muted_alerts").OfType<Dictionary<string, object>>())
-                alertPanel.Children.Add(Pill(Color.FromRgb(0x8b, 0x93, 0x9e), Json.Str(m, "message"),
-                    "muted since " + Fmt.Local(Json.Num(m, "since") ?? 0).ToString(Fmt.Tf("ddd HH:mm")) + " (speaks up again if it gets worse)",
-                    MuteButton(Json.Str(m, "key"), "off", null, false)));
+            // Muted alerts stay out of the banner; Settings > Muted alerts lists them.
+            SetMuted(Json.Arr(d, "muted_alerts").OfType<Dictionary<string, object>>().ToList());
 
             bool anyCrit = now.Values.Any(a => Json.Str(a, "level") == "crit");
             string tip = now.Count == 0 ? host + ": all good" : string.Format("{0}: {1} alert{2}", host, now.Count, now.Count > 1 ? "s" : "");

@@ -283,6 +283,7 @@ namespace ServerPerf
             settingsCards.Children.Add(alerts);
             settingsCards.Children.Add(BuildDiscordCard());
             settingsCards.Children.Add(BuildWeeklyCard());
+            settingsCards.Children.Add(BuildMutedCard());
             settingsCards.Children.Add(BuildUpsCard());
 
             // Hidden disks and sensors

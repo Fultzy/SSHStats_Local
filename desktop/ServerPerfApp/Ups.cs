@@ -156,6 +156,52 @@ namespace ServerPerf
             return b;
         }
 
+        // ------------------------------------------------------------ Settings: Muted alerts
+        readonly StackPanel mutedRows = new StackPanel();
+        string mutedSig;
+
+        Border BuildMutedCard()
+        {
+            StackPanel body;
+            var card = TitledCard("Muted alerts", null, Theme.Green, out body,
+                "Known problems you muted. They stay quiet until they get worse or are fixed. Saved on the server.");
+            body.Children.Add(mutedRows);
+            SetMuted(new List<Dictionary<string, object>>());
+            FlowPanel.SetWide(card, true);
+            return card;
+        }
+
+        /// <summary>Redraws the Muted alerts card when the list changes (not on every reading, so clicks aren't lost).</summary>
+        void SetMuted(List<Dictionary<string, object>> muted)
+        {
+            string sig = string.Join("\n", muted.Select(m => Json.Str(m, "key") + "|" + Json.Str(m, "level") + "|" + Json.Str(m, "message")));
+            if (sig == mutedSig) return;
+            mutedSig = sig;
+            mutedRows.Children.Clear();
+            if (muted.Count == 0)
+            {
+                mutedRows.Children.Add(Text("Nothing is muted. Use the Mute button on an alert at the top of the Overview.", 13, Theme.Dim));
+                return;
+            }
+            foreach (var m in muted)
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+                var b = MuteButton(Json.Str(m, "key"), "off", null, false);
+                DockPanel.SetDock(b, Dock.Right);
+                row.Children.Add(b);
+                bool crit = Json.Str(m, "level") == "crit";
+                var dot = SevDot(crit ? 2 : 1, 10);
+                DockPanel.SetDock(dot, Dock.Left);
+                row.Children.Add(dot);
+                var tb = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+                tb.Inlines.Add(new System.Windows.Documents.Run(Json.Str(m, "message") ?? Json.Str(m, "key")) { FontSize = 14, Foreground = Theme.Text });
+                tb.Inlines.Add(new System.Windows.Documents.Run("   " + (crit ? "critical" : "warning") + ", muted since "
+                    + Fmt.Local(Json.Num(m, "since") ?? 0).ToString(Fmt.Tf("ddd HH:mm"))) { FontSize = 12, Foreground = Theme.Dim });
+                row.Children.Add(tb);
+                mutedRows.Children.Add(row);
+            }
+        }
+
         // ------------------------------------------------------------ Settings: UPS and safe shutdown
         readonly TextBlock upsState = Text("", 13, Theme.Dim);
         readonly TextBlock upsNote = Text("", 13, Theme.Dim);
