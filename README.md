@@ -245,6 +245,29 @@ server that dies with the PC off only shows up once it boots again.
 If messages arrive in Discord but your phone stays quiet, set that channel's
 notifications to **All Messages** (long-press the channel > Notifications).
 
+### Weekly health report (Discord)
+
+Once a week the recorder service also posts a health summary to the same Discord
+webhook: a one-line verdict ("All healthy" or what needs a look), uptime and any
+gaps in the readings, the week's alerts, each disk's free space and how fast it
+grew (with a rough "full in" estimate), the RAID controller, volumes and every
+drive's SMART counters (with what went up since last week's report), the
+hottest CPU, GPU and sensor readings and when they happened, average and peak
+CPU and memory, and updates waiting.
+
+It goes out on **Monday at 8:00 US Central** unless you pick another day, time or
+time zone in the desktop app (**Settings** > **Weekly health report**), where
+**Save and send one now** sends one straight away. If the server is off at report
+time, the report goes out when it's back (up to 12 hours late); otherwise it waits
+for the next week. The first report after installing waits for the next
+scheduled time.
+
+Without the app: `python3 ~/serverperf/serverstat.py --weekly-report` prints
+the report, `python3 ~/serverperf/serverstat.py --weekly-send` sends it now, and
+the settings live in `~/serverperf/weekly.json`, for example
+`{"enabled": true, "day": "mon", "time": "08:00", "tz": "America/Chicago"}`
+(`"tz": ""` uses the server's own clock).
+
 ## VMs and containers
 
 When `incus` or `docker` is on the server, each reading also lists their
