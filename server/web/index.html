@@ -2,11 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#14161a">
+<meta name="theme-color" content="#111317">
 <title>ServerPerf</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ServerPerf">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
 :root {
   --back: #14161a; --card: #1e2127; --edge: #2a2e36; --hover: #2a2f38;
@@ -18,10 +24,11 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--back); color: var(--text);
-  font: 14px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, Ubuntu, sans-serif; }
+  font: 14px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, Ubuntu, sans-serif;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
 button { font: inherit; color: var(--text); background: var(--btn); border: 1px solid var(--btn-edge);
-  border-radius: 6px; padding: 5px 12px; cursor: pointer; }
-button:hover { background: #313844; border-color: #5a6576; }
+  border-radius: 6px; padding: 5px 12px; cursor: pointer; touch-action: manipulation; }
+@media (hover: hover) { button:hover { background: #313844; border-color: #5a6576; } }
 button.on { background: #1d4258; border-color: var(--accent); }
 .hidden { display: none !important; }
 .dim { color: var(--dim); } .faint { color: var(--faint); }
@@ -29,7 +36,14 @@ button.on { background: #1d4258; border-color: var(--accent); }
 
 /* header */
 header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
-  padding: 10px 18px; background: linear-gradient(#111317, #14161a); border-bottom: 1px solid var(--edge); }
+  padding: max(10px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 10px max(18px, env(safe-area-inset-left));
+  background: linear-gradient(#111317, #14161a); border-bottom: 1px solid var(--edge); }
+.brand > div:last-child { min-width: 0; }
+.host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hdrBtns { display: flex; gap: 6px; align-items: center; }
+.iconBtn { display: inline-flex; align-items: center; gap: 6px; }
+.iconBtn svg, nav svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+nav svg { display: none; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .logo { display: flex; align-items: flex-end; gap: 3px; height: 22px; }
 .logo i { width: 5px; border-radius: 2px; background: var(--accent); }
@@ -40,14 +54,19 @@ header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; a
 nav { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
 nav button { background: transparent; border-color: transparent; color: var(--dim); }
 nav button.on { color: var(--text); background: var(--btn); border-color: var(--btn-edge); }
-main { padding: 16px 18px 40px; max-width: 1500px; margin: 0 auto; }
+main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(safe-area-inset-left)); max-width: 1500px; margin: 0 auto; }
+.tip-install { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin-bottom: 14px; border-radius: 8px;
+  background: #16242d; border: 1px solid #24526c; font-size: 13px; }
+.tip-install img { width: 32px; height: 32px; border-radius: 7px; flex: none; }
+.tip-install span { flex: 1; }
+.tip-install button { background: transparent; border-color: transparent; color: var(--dim); padding: 4px 8px; }
 
 /* cards */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; align-items: start; }
 .card { background: var(--card); border: 1px solid var(--edge); border-radius: 10px; padding: 14px 16px; min-width: 0; }
 .card h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
   display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.card h3 span { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.card h3 span { text-transform: none; letter-spacing: 0; font-weight: 400; text-align: right; min-width: 0; }
 .wide { grid-column: 1 / -1; }
 #histCharts { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
 @media (max-width: 600px) { #histCharts { grid-template-columns: 1fr; } }
@@ -78,7 +97,7 @@ main { padding: 16px 18px 40px; max-width: 1500px; margin: 0 auto; }
 
 /* alerts */
 .alerts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
-.alert { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 8px; border: 1px solid; }
+.alert { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 8px 12px; border-radius: 8px; border: 1px solid; }
 .alert.warn { background: #2b2414; border-color: #6a5420; }
 .alert.crit { background: #2e1619; border-color: #7a3036; }
 .alert b { font-size: 11px; letter-spacing: .06em; }
@@ -94,6 +113,8 @@ main { padding: 16px 18px 40px; max-width: 1500px; margin: 0 auto; }
 .tip i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 14px; }
 .toolbar .sp { flex: 1; }
+.spanBtns { display: flex; gap: 6px; }
+.spanBtns .sm { display: none; }
 .stats { font-size: 12px; color: var(--dim); }
 
 /* instances */
@@ -125,9 +146,56 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
 #login input:focus { border-color: var(--accent); }
 #login button { width: 100%; padding: 9px; background: #1d4258; border-color: #2f6e92; }
 #loginErr { color: #ff9aa0; min-height: 20px; font-size: 13px; }
+
+@media (max-width: 900px) { .hdrBtns .lbl { display: none; } .hdrBtns { margin-left: auto; } nav { margin-left: 0; } }
+
+/* touch screens: bigger targets, and text boxes at 16px so iPhones don't zoom in on them */
+@media (pointer: coarse) {
+  button { min-height: 40px; padding: 8px 14px; }
+  input { font-size: 16px !important; }
+}
+
+/* phones: tabs move to a bar along the bottom, within thumb reach */
 @media (max-width: 600px) {
-  main { padding: 12px 10px 30px; } header { padding: 8px 10px; }
-  .grid { grid-template-columns: 1fr; } nav { margin-left: 0; width: 100%; }
+  header { gap: 8px; padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    flex-wrap: nowrap; justify-content: space-between; }
+  .brand { min-width: 0; }
+  .host { font-size: 16px; }
+  .hdrBtns { margin-left: auto; }
+  .hdrBtns .lbl { display: none; }
+  .hdrBtns button { padding: 8px 10px; }
+  main { padding: 12px max(10px, env(safe-area-inset-right)) calc(84px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+  .grid, #histCharts { grid-template-columns: 1fr; gap: 10px; }
+  .card { padding: 12px 13px; }
+  nav { position: fixed; z-index: 6; left: 0; right: 0; bottom: 0; margin: 0; gap: 2px;
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+    padding: 5px max(6px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    background: rgba(17, 19, 23, .96); border-top: 1px solid var(--edge); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    min-height: 52px; padding: 5px 0; font-size: 11px; border-radius: 10px; min-width: 0; }
+  nav button.on { color: var(--accent); background: #1b2630; border-color: transparent; }
+  nav svg { display: block; width: 22px; height: 22px; }
+  .toolbar { flex-direction: column; align-items: stretch; }
+  .toolbar .sp { display: none; }
+  .spanBtns { gap: 0; border: 1px solid var(--btn-edge); border-radius: 8px; overflow: hidden; }
+  .spanBtns button { flex: 1; border: 0; border-radius: 0; padding-left: 0; padding-right: 0; background: var(--btn); }
+  .spanBtns button + button { border-left: 1px solid var(--btn-edge); }
+  .spanBtns button.on { background: #1d4258; }
+  .spanBtns .lg { display: none; } .spanBtns .sm { display: inline; }
+  #histNote { font-size: 12px; text-align: center; }
+  .disk .top { flex-wrap: wrap; } .disk .top > span:last-child { white-space: normal; }
+  .alert .sp { display: none; } .alert > span:last-child { width: 100%; font-size: 12px; }
+  .row { flex-wrap: wrap; column-gap: 12px; } .row > span:last-child { min-width: 0; margin-left: auto; }
+  /* tables become stacked rows */
+  table.net, table.net tbody { display: block; }
+  table.net tr.hd { display: none; }
+  table.net tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 8px 0; border-bottom: 1px solid var(--edge); }
+  table.net td { display: block; padding: 0; border: 0; }
+  table.net td.main { flex: 1 1 60%; min-width: 0; }
+  table.net td.r { text-align: left; }
+  table.net td[data-l]::before { content: attr(data-l) " "; color: var(--faint); }
+  #netFilter { min-width: 0 !important; flex-basis: 100% !important; }
+  [data-netshow] { flex: 1; padding-left: 4px; padding-right: 4px; }
 }
 </style>
 </head>
@@ -155,23 +223,29 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
       </div>
     </div>
     <nav id="tabs">
-      <button data-tab="overview" class="on">Overview</button>
-      <button data-tab="history">History</button>
-      <button data-tab="instances" id="instTab">Instances</button>
-      <button data-tab="network">Network</button>
-      <button data-tab="backups">Backups</button>
-      <button id="logout" title="Sign out">Sign out</button>
+      <button data-tab="overview" class="on"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Overview</button>
+      <button data-tab="history"><svg viewBox="0 0 24 24"><path d="M3.5 19.5h17"/><path d="M4 15l4.5-5 4 3.5L20 5.5"/></svg>History</button>
+      <button data-tab="instances" id="instTab"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7 7.25h.01M7 16.75h.01"/></svg>Instances</button>
+      <button data-tab="network"><svg viewBox="0 0 24 24"><path d="M8 20V5M4 9l4-4 4 4"/><path d="M16 4v15M12 15l4 4 4-4"/></svg>Network</button>
+      <button data-tab="backups"><svg viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4.5H8"/><path d="M12 8v4.5l3 2"/></svg>Backups</button>
     </nav>
+    <div class="hdrBtns">
+      <button id="installBtn" class="iconBtn hidden" title="Add ServerPerf to this device as an app"><svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/></svg><span class="lbl">Install</span></button>
+      <button id="logout" class="iconBtn" title="Sign out"><svg viewBox="0 0 24 24"><path d="M14 4.5h4a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-4"/><path d="M10 16.5 5.5 12 10 7.5M5.5 12H15"/></svg><span class="lbl">Sign out</span></button>
+    </div>
   </header>
   <main>
+    <div id="installTip" class="tip-install hidden"><img src="/icons/icon-192.png" alt=""><span id="installTipText"></span><button id="installTipClose" title="Don't show this again" aria-label="Dismiss">✕</button></div>
     <section id="overview">
       <div class="alerts" id="alerts"></div>
       <div class="grid" id="cards"></div>
     </section>
     <section id="history" class="hidden">
       <div class="toolbar" id="spans">
-        <button data-span="1h">1 hour</button><button data-span="6h">6 hours</button><button data-span="24h" class="on">24 hours</button>
-        <button data-span="7d">7 days</button><button data-span="30d">30 days</button><button data-span="1y">1 year</button>
+        <div class="spanBtns">
+        <button data-span="1h"><span class="lg">1 hour</span><span class="sm">1h</span></button><button data-span="6h"><span class="lg">6 hours</span><span class="sm">6h</span></button><button data-span="24h" class="on"><span class="lg">24 hours</span><span class="sm">24h</span></button>
+        <button data-span="7d"><span class="lg">7 days</span><span class="sm">7d</span></button><button data-span="30d"><span class="lg">30 days</span><span class="sm">30d</span></button><button data-span="1y"><span class="lg">1 year</span><span class="sm">1y</span></button>
+        </div>
         <span class="sp"></span><span class="dim" id="histNote"></span>
       </div>
       <div class="alerts" id="histAlerts"></div>
@@ -223,7 +297,7 @@ async function api(path, opts) {
 
 /* ---------- login ---------- */
 function showLogin(msg) {
-  stopLive(); $("#app").classList.add("hidden"); $("#login").classList.remove("hidden");
+  signedIn = false; stopLive(); $("#app").classList.add("hidden"); $("#login").classList.remove("hidden");
   $("#loginErr").textContent = msg || ""; setTimeout(() => $("#pw").focus(), 50);
 }
 $("#loginForm").addEventListener("submit", async e => {
@@ -245,6 +319,7 @@ $("#tabs").addEventListener("click", e => {
   if (tab === "network") loadNetwork();
   if (tab === "backups") loadBackups();
   if (tab === "overview" || tab === "instances") render();
+  if (window.scrollY > 0) window.scrollTo(0, 0);
 });
 
 /* ---------- small SVG pieces ---------- */
@@ -609,11 +684,11 @@ function drawNetwork(n) {
   const keepFocus = document.activeElement && document.activeElement.id === "netFilter";
   const f = netFilter.toLowerCase();
   const match = x => !f || [x.remote, x.name, x.instance, x.inside, x.process, x.rport, x.lport, x.note].some(v => v != null && String(v).toLowerCase().includes(f));
-  const ifs = (n.interfaces || []).map(i => `<tr${i.counted ? "" : ' class="dim"'}><td><b>${esc(i.name)}</b>${i.master ? ` <span class="faint">in ${esc(i.master)}</span>` : ""}</td>
+  const ifs = (n.interfaces || []).map(i => `<tr${i.counted ? "" : ' class="dim"'}><td class="main"><b>${esc(i.name)}</b>${i.master ? ` <span class="faint">in ${esc(i.master)}</span>` : ""}</td>
       <td>${esc(KIND[i.kind] || i.kind)}${i.counted ? ' <span class="pill good" title="Part of the server total">total</span>' : ""}</td>
       <td class="num">${esc((i.addresses || []).join(", "))}</td>
       <td>${i.state === "up" ? "up" : `<span class="faint">${esc(i.state || "?")}</span>`}${i.speed_mbps ? ` <span class="faint">${i.speed_mbps >= 1000 ? i.speed_mbps / 1000 + " Gb/s" : i.speed_mbps + " Mb/s"}</span>` : ""}</td>
-      <td class="num r">${rate(i.rx_bps)}</td><td class="num r">${rate(i.tx_bps)}</td></tr>`).join("");
+      <td class="num r" data-l="↓">${rate(i.rx_bps)}</td><td class="num r" data-l="↑">${rate(i.tx_bps)}</td></tr>`).join("");
   const progs = (n.programs || []).slice(0, 12).map(g => `<div class="row"><span>${esc(g.process === "?" ? "unknown (another user)" : g.process)} <span class="faint">· ${g.connections}</span></span>
       <span class="num">↓ ${rate(g.rx_bps)} · ↑ ${rate(g.tx_bps)}</span></div>`).join("");
   let conns = (n.connections || []).filter(match);
@@ -621,15 +696,15 @@ function drawNetwork(n) {
   if (netShow === "out") conns = conns.filter(x => x.direction === "out");
   if (netShow === "internet") conns = conns.filter(x => x.where === "internet");
   const crow = x => `<tr><td>${x.direction === "in" ? '<span title="Incoming: something connected to this server">⇠ in</span>' : '<span title="Outgoing: this server connected out">⇢ out</span>'}</td>
-      <td>${peer(x)}${x.note ? ` <span class="pill warn">${esc(x.note)}</span>` : ""}</td>
-      <td class="num">${x.direction === "in" ? x.lport : x.rport} <span class="faint">${esc(x.proto)}</span></td>
+      <td class="main">${peer(x)}${x.note ? ` <span class="pill warn">${esc(x.note)}</span>` : ""}</td>
+      <td class="num" data-l="port">${x.direction === "in" ? x.lport : x.rport} <span class="faint">${esc(x.proto)}</span></td>
       <td>${esc(x.process || (n.root ? "kernel" : "–"))}${x.user ? ` <span class="faint">${esc(x.user)}</span>` : ""}</td>
-      <td class="num r">${rate(x.rx_bps)}</td><td class="num r">${rate(x.tx_bps)}</td>
+      <td class="num r" data-l="↓">${rate(x.rx_bps)}</td><td class="num r" data-l="↑">${rate(x.tx_bps)}</td>
       <td class="num r faint">${x.rx_bytes != null ? bytes(x.rx_bytes) + " / " + bytes(x.tx_bytes) : ""}</td></tr>`;
   const fw = (n.forwarded || []).filter(match);
-  const frow = x => `<tr><td>${x.direction === "in" ? "⇠ in" : "⇢ out"}</td><td><b>${esc(x.instance || x.inside)}</b></td><td>${peer(x)}</td>
-      <td class="num">${x.rport != null ? x.rport : ""} <span class="faint">${esc(x.proto)}</span></td>
-      <td class="num r">${rate(x.rx_bps)}</td><td class="num r">${rate(x.tx_bps)}</td></tr>`;
+  const frow = x => `<tr><td>${x.direction === "in" ? "⇠ in" : "⇢ out"}</td><td><b>${esc(x.instance || x.inside)}</b></td><td class="main">${peer(x)}</td>
+      <td class="num" data-l="port">${x.rport != null ? x.rport : ""} <span class="faint">${esc(x.proto)}</span></td>
+      <td class="num r" data-l="↓">${rate(x.rx_bps)}</td><td class="num r" data-l="↑">${rate(x.tx_bps)}</td></tr>`;
   const listen = (n.listening || []).map(l => `<span class="pill" title="${esc(l.address)}">${l.port}/${esc(l.proto)} ${esc(l.process || "")}</span>`).join(" ");
   const notes = (n.notes || []).map(k => NOTE[k]).filter(Boolean);
   if (n.conntrack === "acct_off") notes.push("VM/container connections are listed, but their speeds need byte counting turned on (Network tab in the desktop app, or: sudo sysctl net.netfilter.nf_conntrack_acct=1).");
@@ -638,17 +713,17 @@ function drawNetwork(n) {
     ${notes.length ? `<p class="dim" style="font-size:13px;margin-top:0">${notes.map(esc).join("<br>")}</p>` : ""}
     <div class="grid">
       <div class="card wide"><h3>Interfaces <span>the total on the Overview counts only the ones marked total</span></h3>
-        <table class="net"><tr><th>Name</th><th>Kind</th><th>Address</th><th>Link</th><th class="r">Down</th><th class="r">Up</th></tr>${ifs}</table></div>
+        <table class="net"><tr class="hd"><th>Name</th><th>Kind</th><th>Address</th><th>Link</th><th class="r">Down</th><th class="r">Up</th></tr>${ifs}</table></div>
       <div class="card"><h3>By program</h3>${progs || '<div class="dim">Nothing connected</div>'}</div>
       <div class="card"><h3>Listening for connections <span>${(n.listening || []).length}</span></h3><div style="display:flex;flex-wrap:wrap;gap:5px">${listen || '<span class="dim">Nothing</span>'}</div></div>
       <div class="card wide"><h3>Connections <span>${n.connections_total} open${n.time_wait ? ` · ${n.time_wait} closing` : ""}${n.loopback ? ` · ${n.loopback} inside the server not shown` : ""}</span></h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
           <input id="netFilter" placeholder="Filter by address, name, program or port" value="${esc(netFilter)}" style="flex:1;min-width:200px;padding:6px 9px;font:inherit;color:var(--text);background:#15181d;border:1px solid var(--btn-edge);border-radius:6px">
           ${["all", "in", "out", "internet"].map(k => `<button data-netshow="${k}" class="${netShow === k ? "on" : ""}">${{ all: "All", in: "Incoming", out: "Outgoing", internet: "Internet only" }[k]}</button>`).join("")}</div>
-        <table class="net"><tr><th></th><th>Other end</th><th>Port</th><th>Program</th><th class="r">Down</th><th class="r">Up</th><th class="r">Total down / up</th></tr>
+        <table class="net"><tr class="hd"><th></th><th>Other end</th><th>Port</th><th>Program</th><th class="r">Down</th><th class="r">Up</th><th class="r">Total down / up</th></tr>
         ${conns.map(crow).join("") || '<tr><td colspan="7" class="dim">None</td></tr>'}</table></div>
       ${n.forwarded != null && (fw.length || n.forwarded_total || n.root) ? `<div class="card wide"><h3>VMs and containers <span>${n.forwarded_total || 0} connections through this server</span></h3>
-        <table class="net"><tr><th></th><th>Instance</th><th>Other end</th><th>Port</th><th class="r">Down</th><th class="r">Up</th></tr>
+        <table class="net"><tr class="hd"><th></th><th>Instance</th><th>Other end</th><th>Port</th><th class="r">Down</th><th class="r">Up</th></tr>
         ${fw.map(frow).join("") || '<tr><td colspan="6" class="dim">None</td></tr>'}</table></div>` : ""}
     </div>`;
   const inp = $("#netFilter");
@@ -657,14 +732,49 @@ function drawNetwork(n) {
   document.querySelectorAll("[data-netshow]").forEach(b => b.onclick = () => { netShow = b.dataset.netshow; drawNetwork(n); });
 }
 
+/* ---------- phone: pause when hidden, home-screen app ---------- */
+// A phone keeps a backgrounded tab (or home-screen app) around; don't keep the server sampling for it.
+let signedIn = false;
+document.addEventListener("visibilitychange", () => {
+  if (!signedIn) return;
+  if (document.hidden) stopLive();
+  else if (!es) { startLive(); if (tab === "network") loadNetwork(); if (tab === "history" && (span === "1h" || span === "6h")) loadHistory(); }
+});
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+// Browsers only run the service worker (offline page, the Install button) over HTTPS; plain HTTP skips it.
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+let installEvt = null;
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; $("#installBtn").classList.remove("hidden"); $("#installTip").classList.add("hidden"); });
+window.addEventListener("appinstalled", () => { installEvt = null; $("#installBtn").classList.add("hidden"); });
+$("#installBtn").addEventListener("click", async () => {
+  if (!installEvt) return; installEvt.prompt();
+  try { await installEvt.userChoice; } catch (e) {} installEvt = null; $("#installBtn").classList.add("hidden");
+});
+function installTip() {
+  if (standalone || installEvt || localStorage.getItem("sp_tip_install") || !matchMedia("(pointer: coarse)").matches) return;
+  const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  $("#installTipText").textContent = ios ? "Add this to your home screen: tap Share, then Add to Home Screen."
+    : /Firefox/.test(ua) ? "Add this to your home screen: open the browser menu, then Install or Add to Home screen."
+    : "Add this to your home screen: open the browser menu (⋮), then Add to Home screen.";
+  $("#installTip").classList.remove("hidden");
+}
+$("#installTipClose").addEventListener("click", () => { localStorage.setItem("sp_tip_install", "1"); $("#installTip").classList.add("hidden"); });
+
 /* ---------- start ---------- */
 async function start() {
-  let me; try { me = await api("/api/me"); } catch (e) { setTimeout(start, 3000); return; }
+  let me; try { me = await api("/api/me"); }
+  catch (e) {
+    // Server away (or the phone is off the home Wi-Fi): say so instead of a blank page, and keep trying.
+    if (e.message !== "login" && $("#app").classList.contains("hidden")) {
+      $("#login").classList.remove("hidden"); $("#loginErr").textContent = "Can't reach the server. Trying again…";
+    }
+    setTimeout(start, 3000); return;
+  }
   if (me.display) DISPLAY = me.display;
   if (me.host) { $("#loginHost").textContent = "Sign in to see " + me.host + "."; $("#host").textContent = me.host; }
   if (!me.authed) { showLogin(me.has_password ? "" : "No password set yet. On the server run: python3 ~/serverperf/serverperf-web.py --set-password"); return; }
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
-  startLive();
+  signedIn = true; startLive(); installTip();
   const h = location.hash.slice(1); if (h) { const b = document.querySelector(`#tabs button[data-tab="${h}"]`); if (b) b.click(); }
 }
 start();
