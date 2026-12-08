@@ -15,6 +15,7 @@ namespace ServerPerf
         public Color Color;
         public double[] Lo, Hi;              // optional shaded range per point, drawn under the line
         public bool Ghost;                   // drawn only while highlighted (one member of a shaded group)
+        public bool BandOnHighlight;         // the shaded range shows only while highlighted (short peaks around an average)
         public Func<int, string> Readout;    // hover text for a point; null: name and value
         public Series(string name, double[] values, Color color) { Name = name; Values = values; Color = color; }
     }
@@ -292,7 +293,8 @@ namespace ServerPerf
             var v = s.Values;
             if (s.Lo != null && s.Hi != null)
             {
-                DrawBand(dc, s, r, n, step, lo, hi, (s.Ghost ? 0.12 : 0.2) * fade);
+                if (!s.BandOnHighlight || s == highlight)
+                    DrawBand(dc, s, r, n, step, lo, hi, (s.Ghost || s.BandOnHighlight ? 0.14 : 0.2) * fade);
                 fill = false;
             }
             var line = new Pen(new SolidColorBrush(Fade(s.Color, fade)), width) { LineJoin = PenLineJoin.Round };

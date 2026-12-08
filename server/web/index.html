@@ -110,6 +110,8 @@ main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(sa
 .chart svg.focus .ser { opacity: .25; }
 .chart svg.focus .ser.on { opacity: 1; display: inline; }
 .chart svg.focus .ser.on .ln { stroke-width: 2.6; }
+.chart .peak { display: none; }
+.chart svg.focus .ser.on .peak { display: inline; }
 .pill { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--btn-edge); color: var(--dim); white-space: nowrap; }
 .pill.good { color: #7fdc8c; border-color: #2c5a33; } .pill.warn { color: #ffd27a; border-color: #6a5420; }
 .pill.crit { color: #ffb3b8; border-color: #7a3036; } .pill.info { color: #9fdcfa; border-color: #24526c; }
@@ -627,7 +629,7 @@ function drawHistory() {
   add("UPS battery", "pct", group("ups_charge:"), { max: 100 });
   add("UPS load", "pct", group("ups_load:"), { max: 100 });
   add("Fans", "rpm", group("fan:"));
-  add("Temperatures", "deg", fold(sensorEntries()), { note: "Shading shows the highs and lows. Point at a name to pick out its line." });
+  add("Temperatures", "deg", fold(sensorEntries()), { note: "Point at a name to pick out its line and its short peaks." });
   add("iDRAC temperatures", "deg", group("ipmi_temp:"));
   const drv = driveEntries();
   add("Drive temperatures", "deg", drv.length >= 3 ? [{ name: "All drives", detail: drv.length + " drives", members: drv }] : drv,
@@ -759,7 +761,8 @@ function lineChart(card, c) {
     lo.forEach((v, i) => { if (v == null || hi[i] == null) flush(); else run.push(i); }); flush(); return a; };
   const draw = (s, id, ghost) => {
     let g = `<g class="ser${ghost ? " ghost" : ""}" data-s="${id}">`;
-    if (s.lo) g += `<path d="${bandPath(s.lo, s.hi)}" fill="${s.color}" opacity=".2"/>`;
+    // A group's range is always drawn; one line's peaks only while its legend entry is pointed at.
+    if (s.lo) g += `<path class="${s.members ? "" : "peak"}" d="${bandPath(s.lo, s.hi)}" fill="${s.color}" opacity="${s.members ? .2 : .14}"/>`;
     else if (list.length === 1 && !ghost) { let a = "", run = []; const flush = () => { if (run.length > 1) a += `M${x(run[0][0]).toFixed(1)},${y(bottom)}` + run.map(p => `L${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("") + `L${x(run[run.length - 1][0]).toFixed(1)},${y(bottom)}Z`; run = []; };
       s.vals.forEach((v, i) => { if (v == null) flush(); else run.push([i, v]); }); flush(); g += `<path d="${a}" fill="${s.color}" opacity=".12"/>`; }
     return g + `<path class="ln" d="${linePath(s.vals)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></g>`;
