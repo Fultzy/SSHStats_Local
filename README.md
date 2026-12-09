@@ -681,7 +681,10 @@ part of Windows 10 and 11. It uses the same server as the console view
   inside it (Windows Terminal if installed). **Snapshots** (Incus) lists its
   snapshots with Take snapshot now, Restore and Delete, and marks each as
   automatic, by hand or before-restore, with when Incus will delete it.
-  Snapshots you take by hand are never expired by the schedule. Its
+  Snapshots you take by hand are never expired by the schedule. **Take
+  snapshot now** asks for a name (like `before-update`), and **Rename / keep**
+  renames any snapshot; on an automatic one it can also clear its expiry so
+  Incus keeps it until you delete it (renaming alone never changes that). Its
   **Change schedule...** button (also **More > Automatic snapshots...**) sets
   how often Incus snapshots the instance and how long it keeps each one; the
   card shows the schedule and the age of the newest snapshot.
