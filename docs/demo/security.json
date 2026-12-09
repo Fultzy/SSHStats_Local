@@ -1,0 +1,373 @@
+{
+ "ok": true,
+ "message": "security status",
+ "firewall": {
+  "tool": "ufw",
+  "active": true,
+  "defaults": {
+   "incoming": "deny",
+   "outgoing": "allow",
+   "routed": "deny"
+  },
+  "rules": [
+   {
+    "action": "allow",
+    "text": "allow OpenSSH from anywhere",
+    "state": "ok",
+    "note": null,
+    "vm_network": false
+   },
+   {
+    "action": "allow",
+    "text": "allow port 445/tcp from anywhere",
+    "state": "ok",
+    "note": null,
+    "vm_network": false
+   },
+   {
+    "action": "allow",
+    "text": "allow port 8765/tcp from 10.0.0.0/24  # ServerPerf web",
+    "state": "ok",
+    "note": null,
+    "vm_network": false
+   },
+   {
+    "action": "allow",
+    "text": "allow port 32400/tcp from anywhere",
+    "state": "info",
+    "note": "nothing is listening on this port right now (left-over rule?)",
+    "vm_network": false
+   },
+   {
+    "action": "allow",
+    "text": "allow all ports from anywhere in on incusbr0",
+    "state": "ok",
+    "note": "VM / container network",
+    "vm_network": true
+   },
+   {
+    "action": "allow",
+    "text": "forward: allow all ports from anywhere in on incusbr0",
+    "state": "ok",
+    "note": "VM / container network forwarding",
+    "vm_network": true
+   },
+   {
+    "action": "allow",
+    "text": "forward: allow all ports from anywhere out on incusbr0",
+    "state": "ok",
+    "note": "VM / container network forwarding",
+    "vm_network": true
+   }
+  ],
+  "error": null
+ },
+ "nft": {
+  "tables": [
+   "inet incus",
+   "ip filter",
+   "ip6 filter"
+  ],
+  "input_drop": true
+ },
+ "listeners": [
+  {
+   "proto": "tcp",
+   "port": 22,
+   "process": "sshd",
+   "pid": 1022,
+   "processes": [
+    "sshd"
+   ],
+   "addrs": [
+    "0.0.0.0",
+    "::"
+   ],
+   "scope": "all",
+   "iface": null,
+   "name": "SSH",
+   "state": "ok",
+   "notes": [],
+   "verdict": "allowed",
+   "rule": "allow OpenSSH from anywhere"
+  },
+  {
+   "proto": "tcp",
+   "port": 445,
+   "process": "smbd",
+   "pid": 1445,
+   "processes": [
+    "smbd"
+   ],
+   "addrs": [
+    "0.0.0.0",
+    "::"
+   ],
+   "scope": "all",
+   "iface": null,
+   "name": null,
+   "state": "warn",
+   "notes": [
+    "Windows file sharing (SMB) is open to every machine that can reach the server; allow only the machines that need it"
+   ],
+   "verdict": "allowed",
+   "rule": "allow port 445/tcp from anywhere"
+  },
+  {
+   "proto": "tcp",
+   "port": 3306,
+   "process": "mariadbd",
+   "pid": 4306,
+   "processes": [
+    "mariadbd"
+   ],
+   "addrs": [
+    "0.0.0.0"
+   ],
+   "scope": "all",
+   "iface": null,
+   "name": null,
+   "state": "ok",
+   "notes": [
+    "listening, but the firewall blocks it"
+   ],
+   "verdict": "blocked",
+   "rule": "default: deny incoming"
+  },
+  {
+   "proto": "tcp",
+   "port": 8765,
+   "process": "python3",
+   "pid": 9765,
+   "processes": [
+    "python3"
+   ],
+   "addrs": [
+    "0.0.0.0"
+   ],
+   "scope": "all",
+   "iface": null,
+   "name": null,
+   "state": "ok",
+   "notes": [],
+   "verdict": "allowed-some",
+   "rule": "allow port 8765/tcp from 10.0.0.0/24"
+  },
+  {
+   "proto": "udp",
+   "port": 5353,
+   "process": "avahi-daemon",
+   "pid": 6353,
+   "processes": [
+    "avahi-daemon"
+   ],
+   "addrs": [
+    "0.0.0.0",
+    "::"
+   ],
+   "scope": "all",
+   "iface": null,
+   "name": "mDNS / Avahi",
+   "state": "ok",
+   "notes": [
+    "listening, but the firewall blocks it"
+   ],
+   "verdict": "blocked",
+   "rule": "default: deny incoming"
+  },
+  {
+   "proto": "tcp",
+   "port": 53,
+   "process": "dnsmasq",
+   "pid": 1053,
+   "processes": [
+    "dnsmasq"
+   ],
+   "addrs": [
+    "10.27.14.1",
+    "fd42:2c1::1"
+   ],
+   "scope": "bridge",
+   "iface": "incusbr0",
+   "name": "DNS",
+   "state": "ok",
+   "notes": [
+    "only VMs and containers on incusbr0 can connect"
+   ],
+   "verdict": "vm-network",
+   "rule": null
+  },
+  {
+   "proto": "udp",
+   "port": 67,
+   "process": "dnsmasq",
+   "pid": 1067,
+   "processes": [
+    "dnsmasq"
+   ],
+   "addrs": [
+    "0.0.0.0"
+   ],
+   "scope": "bridge",
+   "iface": "incusbr0",
+   "name": "DHCP",
+   "state": "ok",
+   "notes": [
+    "only VMs and containers on incusbr0 can connect"
+   ],
+   "verdict": "vm-network",
+   "rule": null
+  },
+  {
+   "proto": "tcp",
+   "port": 53,
+   "process": "systemd-resolve",
+   "pid": 1053,
+   "processes": [
+    "systemd-resolve"
+   ],
+   "addrs": [
+    "127.0.0.53",
+    "127.0.0.54"
+   ],
+   "scope": "local",
+   "iface": "lo",
+   "name": "DNS",
+   "state": "ok",
+   "notes": [
+    "only this server can connect"
+   ],
+   "verdict": "local",
+   "rule": null
+  },
+  {
+   "proto": "tcp",
+   "port": 3493,
+   "process": "upsd",
+   "pid": 4493,
+   "processes": [
+    "upsd"
+   ],
+   "addrs": [
+    "127.0.0.1",
+    "::1"
+   ],
+   "scope": "local",
+   "iface": "lo",
+   "name": "UPS (NUT)",
+   "state": "ok",
+   "notes": [
+    "only this server can connect"
+   ],
+   "verdict": "local",
+   "rule": null
+  }
+ ],
+ "ssh": {
+  "installed": true,
+  "user": "you",
+  "port": "22",
+  "listen": "[::]:22 0.0.0.0:22",
+  "allow_users": null,
+  "auth_methods": "any",
+  "include_ok": true,
+  "match_blocks": false,
+  "dropin": null,
+  "ours": [],
+  "keys": 1,
+  "key_files": [
+   {
+    "path": "/home/you/.ssh/authorized_keys",
+    "keys": 1
+   }
+  ],
+  "logins": {
+   "key_login": {
+    "when": "2026-12-08T20:11:02+00:00",
+    "from": "10.0.0.37"
+   },
+   "password_logins": 0,
+   "password_users": [],
+   "root_logins": 0,
+   "failed_24h": 3
+  },
+  "fail2ban": false,
+  "pending": null,
+  "checks": [
+   {
+    "id": "password",
+    "title": "Password logins",
+    "setting": "PasswordAuthentication",
+    "value": "PasswordAuthentication yes, KbdInteractiveAuthentication no",
+    "state": "warn",
+    "why": "Anyone who can reach port 22 can keep guessing passwords. With passwords off, only your SSH key gets in.",
+    "want": "PasswordAuthentication no / KbdInteractiveAuthentication no",
+    "ours": false,
+    "can_fix": true,
+    "blocked": null
+   },
+   {
+    "id": "root",
+    "title": "Root logins",
+    "setting": "PermitRootLogin",
+    "value": "PermitRootLogin without-password",
+    "state": "info",
+    "why": "root can log in with a key. You log in as you and use sudo, so root logins can be turned off.",
+    "want": "PermitRootLogin no",
+    "ours": false,
+    "can_fix": true,
+    "blocked": null
+   },
+   {
+    "id": "empty",
+    "title": "Empty passwords",
+    "setting": "PermitEmptyPasswords",
+    "value": "PermitEmptyPasswords no",
+    "state": "ok",
+    "why": "Accounts without a password can't log in.",
+    "want": "PermitEmptyPasswords no",
+    "ours": false,
+    "can_fix": false,
+    "blocked": null
+   },
+   {
+    "id": "pubkey",
+    "title": "Key logins",
+    "setting": "PubkeyAuthentication",
+    "value": "PubkeyAuthentication yes",
+    "state": "ok",
+    "why": "SSH keys work (that's how the app logs in).",
+    "want": "PubkeyAuthentication yes",
+    "ours": false,
+    "can_fix": false,
+    "blocked": null
+   },
+   {
+    "id": "tries",
+    "title": "Tries per connection",
+    "setting": "MaxAuthTries",
+    "value": "MaxAuthTries 6",
+    "state": "info",
+    "why": "Each connection may try 6 passwords or keys before it's cut off; 3 slows down guessing.",
+    "want": "MaxAuthTries 3",
+    "ours": false,
+    "can_fix": true,
+    "blocked": null
+   },
+   {
+    "id": "x11",
+    "title": "X11 forwarding",
+    "setting": "X11Forwarding",
+    "value": "X11Forwarding yes",
+    "state": "info",
+    "why": "Lets SSH show Linux windows on another screen. Rarely needed on a server.",
+    "want": "X11Forwarding no",
+    "ours": false,
+    "can_fix": true,
+    "blocked": null
+   }
+  ]
+ },
+ "docker": false,
+ "t": 1796788902
+}

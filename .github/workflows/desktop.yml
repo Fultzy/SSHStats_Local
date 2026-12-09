@@ -5,6 +5,7 @@ on:
     paths:
       - 'desktop/**'
       - 'docs/demo/make_instances_demo.py'
+      - 'docs/demo/security.json'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
@@ -62,6 +63,17 @@ jobs:
         with:
           name: instances-preview
           path: preview/*.png
+      # The Security window drawn from a made-up answer (docs/demo/security.json).
+      - name: Draw the Security preview
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force preview | Out-Null
+          $p = Start-Process desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe -ArgumentList '--preview-security','docs/demo/security.json','preview/security.png' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "security preview failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: security-preview
+          path: preview/security.png
       # Each branch gets a release tagged app-<branch> holding the latest .exe,
       # which windows/install.ps1 downloads (app-main for the main branch).
       - name: Publish the .exe

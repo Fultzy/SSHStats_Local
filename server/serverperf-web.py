@@ -27,6 +27,7 @@ import ipaddress
 import json
 import os
 import secrets
+import subprocess
 import socket
 import sys
 import threading
@@ -281,6 +282,26 @@ class Cached:
             return self.value
 
 
+def security_report():
+    """Firewall, open ports and SSH settings, read-only, from the root helper (the Security window's data)."""
+    helper = "/usr/local/lib/serverperf/serverperf-admin"
+    if not os.path.exists(helper):
+        return {"error": "Server controls aren't set up on this server (run the server update)."}
+    try:
+        p = subprocess.run(["sudo", "-n", helper, "security-status"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=90)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"error": "couldn't ask the helper: %s" % e}
+    line = next((l for l in reversed(p.stdout.splitlines()) if l.startswith("{")), None)
+    if line is None:
+        return {"error": (p.stderr.strip() or "no answer from the helper")[-300:]}
+    r = json.loads(line)
+    if not r.get("ok"):
+        m = r.get("message") or "the helper said no"
+        return {"error": "The ServerPerf helper is too old for this page. Run the server update." if "unknown action" in m else m}
+    return r
+
+
 # ---------------------------------------------------------------- web server
 class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
@@ -295,7 +316,7 @@ class Server(ThreadingMixIn, HTTPServer):
         super().handle_error(request, client_address)
 
 
-def make_handler(ss, live, guard, backups, page_path, net):
+def make_handler(ss, live, guard, backups, page_path, net, security=None):
     web_dir = os.path.dirname(page_path)
 
     class H(BaseHTTPRequestHandler):
@@ -412,6 +433,8 @@ def make_handler(ss, live, guard, backups, page_path, net):
                 return self.send(200, ss.history(ss.DEFAULT_DB, span, points))
             if u.path == "/api/backups":
                 return self.send(200, backups.get())
+            if u.path == "/api/security":
+                return self.send(200, security.get() if security else {"error": "not available"})
             if u.path == "/api/network":
                 r = net.get()
                 for _ in range(40):
@@ -579,7 +602,7 @@ def serve(args):
     httpd = None
     for attempt in range(30):   # at boot the network address can take a moment to appear
         try:
-            httpd = Server((host, port), make_handler(ss, live, LoginGuard(), backups, page, NetLive(ss)))
+            httpd = Server((host, port), make_handler(ss, live, LoginGuard(), backups, page, NetLive(ss), Cached(security_report, 60)))
             break
         except OSError as e:
             sys.stderr.write("serverperf-web: can't listen on %s:%d yet (%s)\n" % (host, port, e))

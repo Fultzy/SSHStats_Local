@@ -72,6 +72,7 @@ namespace ServerPerf
             tool("Updates on " + server + "...", ShowUpdates);
             tool("Housekeeping: free space, snapshots, big folders...", ShowHousekeeping);
             tool("Power: restart, shut down, power on...", ShowPower);
+            tool("Security: firewall, open ports, SSH logins...", ShowSecurity);
             tool("Server tools: install Incus, Docker, disk and GPU tools...", ShowTools);
             menu.Items.Add(new Separator());
             var add = new MenuItem { Header = "Add a server...", Foreground = Theme.Text };

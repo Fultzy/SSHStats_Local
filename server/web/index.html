@@ -250,6 +250,7 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
       <button data-tab="instances" id="instTab"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7 7.25h.01M7 16.75h.01"/></svg>Instances</button>
       <button data-tab="network"><svg viewBox="0 0 24 24"><path d="M8 20V5M4 9l4-4 4 4"/><path d="M16 4v15M12 15l4 4 4-4"/></svg>Network</button>
       <button data-tab="backups"><svg viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4.5H8"/><path d="M12 8v4.5l3 2"/></svg>Backups</button>
+      <button data-tab="security"><svg viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.7 7 9 4.1-1.3 7-4.8 7-9V6z"/><path d="m9 12 2 2 4-4"/></svg>Security</button>
     </nav>
     <div class="hdrBtns">
       <button id="installBtn" class="iconBtn hidden" title="Add ServerPerf to this device as an app"><svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/></svg><span class="lbl">Install</span></button>
@@ -276,6 +277,7 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
     <section id="instances" class="hidden"><div id="instBody"></div></section>
     <section id="network" class="hidden"><div id="netBody"><div class="empty">Loading connections…</div></div></section>
     <section id="backups" class="hidden"><div id="backBody"><div class="empty">Loading backups…</div></div></section>
+    <section id="security" class="hidden"><div id="secBody"><div class="empty">Reading the firewall, open ports and SSH settings…</div></div></section>
   </main>
 </div>
 
@@ -344,10 +346,11 @@ $("#tabs").addEventListener("click", e => {
   const b = e.target.closest("button[data-tab]"); if (!b) return;
   tab = b.dataset.tab; location.hash = tab === "overview" ? "" : tab;
   document.querySelectorAll("#tabs button[data-tab]").forEach(x => x.classList.toggle("on", x === b));
-  ["overview","history","instances","network","backups"].forEach(id => $("#" + id).classList.toggle("hidden", id !== tab));
+  ["overview","history","instances","network","backups","security"].forEach(id => $("#" + id).classList.toggle("hidden", id !== tab));
   if (tab === "history") loadHistory();
   if (tab === "network") loadNetwork();
   if (tab === "backups") loadBackups();
+  if (tab === "security") loadSecurity();
   if (tab === "overview" || tab === "instances") render();
   if (window.scrollY > 0) window.scrollTo(0, 0);
 });
@@ -859,6 +862,48 @@ async function loadBackups() {
   };
   $("#backBody").innerHTML = (jobs.length ? `<div class="grid">${jobs.map(card).join("")}</div>` : '<div class="empty">No backup jobs found on this server.</div>')
     + ((b.errors || []).length ? `<p class="dim" style="font-size:12px">${b.errors.map(esc).join("<br>")}</p>` : "");
+}
+
+/* ---------- security (read-only; changes are made in the desktop app) ---------- */
+let secLoaded = 0;
+const SEC_PILL = { crit: "crit", warn: "warn", info: "info", ok: "good" };
+const SEC_WORD = { crit: "fix this", warn: "look at this", info: "suggestion", ok: "ok" };
+const VERDICT = { allowed: "allowed from anywhere", "allowed-some": "allowed for some", blocked: "blocked", open: "open, no firewall",
+  unknown: "other firewall", local: "this server only", "vm-network": "VMs / containers" };
+async function loadSecurity() {
+  if (Date.now() - secLoaded < 30000) return;
+  let r; try { r = await api("/api/security"); } catch (e) { if (e.message !== "login") $("#secBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (r.error) { $("#secBody").innerHTML = `<div class="empty">${esc(r.error)}</div>`; return; }
+  secLoaded = Date.now();
+  const ssh = r.ssh || {}, fw = r.firewall, lg = ssh.logins || {}, kl = lg.key_login;
+  const pill = st => `<span class="pill ${SEC_PILL[st] || ""}">${SEC_WORD[st] || esc(st)}</span>`;
+  const checks = (ssh.checks || []).map(c => `<div class="row"><span><b>${esc(c.title)}</b> <span class="faint" style="font-family:Consolas,monospace;font-size:12px">${esc(c.value)}</span>
+      <br><span class="dim" style="font-size:12.5px">${esc(c.why)}${c.ours ? " (set by ServerPerf)" : ""}${c.can_fix && c.blocked ? `<br><span style="color:#ffd27a">Can't fix yet: ${esc(c.blocked)}.</span>` : ""}</span></span><span>${pill(c.state)}</span></div>`).join("");
+  const sshCard = ssh.error ? `<div class="card"><b>SSH logins</b><p class="dim">${esc(ssh.error)}</p></div>` : `<div class="card">
+    <div style="margin-bottom:6px"><b style="font-size:15px">SSH logins</b></div>
+    <div class="dim" style="font-size:13px;margin-bottom:8px">You log in as ${esc(ssh.user || "?")}, ${ssh.keys || 0} key(s) in authorized_keys${kl ? `; last key login from ${esc(kl.from)}` : "; no key login in the last 30 days of logs"}.
+      ${lg.failed_24h || 0} failed login attempt(s) in 24 h${ssh.fail2ban ? " (fail2ban is running)" : ""}.</div>
+    ${ssh.pending ? `<p style="color:#ffd27a;font-size:13px">An SSH change is waiting to be confirmed; it undoes itself in ${dur(ssh.pending.left || 0)}.</p>` : ""}
+    ${checks}<p class="faint" style="font-size:12px;margin:8px 0 0">Fix buttons are in the desktop app (server menu → Security), which checks that your login still works after each change.</p></div>`;
+  const d = (fw && fw.defaults) || {};
+  const fwHead = !fw ? `<span class="pill warn">ufw isn't installed</span>` : fw.active
+    ? `<span class="pill good">ufw is on</span> <span class="dim" style="font-size:13px">incoming: ${esc(d.incoming || "?")} unless a rule allows it · outgoing: ${esc(d.outgoing || "?")} · forwarding: ${esc(d.routed || "?")}</span>`
+    : `<span class="pill warn">ufw is off</span> <span class="dim" style="font-size:13px">every port below that listens on the network can be reached. To turn it on without cutting off SSH, run on the server: <code>sudo ufw allow OpenSSH</code> then <code>sudo ufw enable</code></span>`;
+  const ls = r.listeners || [], out = ls.filter(l => l.scope !== "local" && l.scope !== "bridge"), inner = ls.filter(l => l.scope === "local" || l.scope === "bridge");
+  const rank = s => ({ crit: 0, warn: 1, info: 2 }[s] ?? 3);
+  const addrs = l => (l.addrs || []).map(a => a === "0.0.0.0" || a === "*" ? "all IPv4" : a === "::" ? "all IPv6" : a).join(", ") + (l.iface && l.scope !== "all" ? ` (${l.iface})` : "");
+  const prow = l => `<tr><td style="white-space:nowrap"><b>${l.port}</b>/${esc(l.proto)}</td><td>${esc(l.process || "?")}${l.name ? ` <span class="faint">${esc(l.name)}</span>` : ""}</td><td class="dim">${esc(addrs(l))}</td>
+      <td title="${esc(l.rule || "")}">${esc(VERDICT[l.verdict] || l.verdict || "")}</td><td>${l.state !== "ok" ? pill(l.state) + " " : ""}<span class="dim">${esc((l.notes || []).join("; "))}</span></td></tr>`;
+  const table = rows => `<table class="net"><tr class="hd"><th>Port</th><th>Program</th><th>Listens on</th><th>Firewall</th><th>Notes</th></tr>${rows.map(prow).join("")}</table>`;
+  const rules = fw ? (fw.rules || []).map(x => `<div class="row"><span style="font-family:Consolas,monospace;font-size:12.5px${x.vm_network ? ";color:var(--dim)" : ""}">${esc(x.text)}</span><span class="dim" style="font-size:12.5px">${esc(x.note || "")}</span></div>`).join("") : "";
+  $("#secBody").innerHTML = `<div class="grid" style="grid-template-columns:1fr">${sshCard}
+    <div class="card"><div style="margin-bottom:8px"><b style="font-size:15px">Firewall</b></div>${fwHead}
+      ${r.docker ? `<p class="dim" style="font-size:12.5px">Docker is installed: ports it publishes skip ufw's rules.</p>` : ""}
+      <div style="margin:12px 0 4px"><b>Open ports</b> <span class="dim">(${out.length} reachable from the network)</span></div>
+      ${out.length ? table(out.slice().sort((a, b) => rank(a.state) - rank(b.state) || a.port - b.port)) : '<p class="dim">None.</p>'}
+      ${inner.length ? `<details style="margin-top:10px"><summary class="dim">${inner.length} more that only this server or its VMs and containers can reach</summary>${table(inner)}</details>` : ""}
+      ${fw ? `<div style="margin:14px 0 4px"><b>Rules</b> <span class="dim">(${(fw.rules || []).length})</span></div>${rules || '<p class="dim">No rules.</p>'}` : ""}
+    </div></div>`;
 }
 
 /* ---------- network ---------- */
