@@ -299,6 +299,14 @@ function pct(n) { return n == null ? "–" : (+n).toFixed(n < 10 ? 1 : 0) + "%";
 function deg(n) { return n == null ? "–" : Math.round(n) + "°C"; }
 function dur(s) { if (s == null) return "–"; s = Math.max(0, Math.round(s)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m ? m + "m" : s + "s"; }
+// An instance's snapshots, newest first: name, age, and whether Incus will delete it or it is kept.
+function snapList(i) {
+  const sn = (i.snapshots || []).filter(x => x && x.name).map(x => Object.assign({ t: Date.parse(x.created || "") / 1000 || 0 }, x))
+    .sort((a, b) => b.t - a.t);
+  if (!sn.length) return "";
+  return `<details class="snaps"><summary class="dim">Snapshot list</summary>${sn.map(x => `<div class="row"><span>${esc(x.name)}</span>
+    <span class="faint">${x.t ? ago(x.t) : ""} · ${x.expires ? "deleted by Incus " + ago(x.expires) : "kept"}</span></div>`).join("")}</details>`;
+}
 function ago(t) { if (!t) return "never"; const s = Date.now() / 1000 - t; return s < 0 ? "in " + dur(-s) : dur(s) + " ago"; }
 function when(t) { if (!t) return "–"; const d = new Date(t * 1000), now = new Date();
   const time = hm(d);
@@ -579,6 +587,7 @@ function renderInstances(r) {
       ${i.status === "running" && i.rx_bps != null ? `<dt>Network</dt><dd class="num">↓ ${rate(i.rx_bps)} · ↑ ${rate(i.tx_bps)}</dd>` : ""}
       ${i.processes != null ? `<dt>Processes</dt><dd class="num">${i.processes}</dd>` : ""}
       ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}</dl>
+    ${snapList(i)}
     </div>`;
   $("#instBody").innerHTML = (errs.length ? `<div class="alerts">${errs.map(e => `<div class="alert warn"><b>NOTE</b><span>${esc(e)}</span></div>`).join("")}</div>` : "")
     + (run.length ? `<h2 class="section" style="margin-top:0">Running (${run.length})</h2><div class="grid">${run.map(tile).join("")}</div>` : "")

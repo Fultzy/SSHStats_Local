@@ -31,7 +31,7 @@ namespace ServerPerf
         static string SnapMessage(Dictionary<string, object> r)
         {
             string m = Json.Str(r, "message") ?? "no answer";
-            if (m.Contains("invalid choice") || m.Contains("unrecognized arguments"))
+            if (m.Contains("invalid choice") || m.Contains("unrecognized arguments") || m.StartsWith("unknown action"))
                 return "The server script is too old for this. Update it with the server command.";
             if (m.Contains("subsequent snapshot") || m.Contains("remove_snapshots"))
                 return m + "\n\nThis instance's storage is ZFS, which can only go back to the newest snapshot. To restore an older one, "
@@ -167,13 +167,79 @@ namespace ServerPerf
             await RestoreFlow(name, snap, inst, this, act, say, true);
         }
 
+        static readonly System.Text.RegularExpressions.Regex SnapNameRe =
+            new System.Text.RegularExpressions.Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$");
+
+        static string CheckSnapName(string n, IEnumerable<Snap> existing, string except = null)
+        {
+            if (string.IsNullOrEmpty(n)) return "Type a name.";
+            if (!SnapNameRe.IsMatch(n)) return "Use letters, digits, dots, dashes and underscores (no spaces), up to 63 characters, starting with a letter or digit.";
+            if (n != except && existing.Any(x => x.Name == n)) return "There is already a snapshot called " + n + ".";
+            return null;
+        }
+
+        /// <summary>Name for a snapshot taken by hand; null if cancelled.</summary>
+        string AskSnapName(Window owner, string inst, List<Snap> existing)
+        {
+            var box = new TextBox { Text = "snap-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(4) };
+            var panel = new StackPanel();
+            panel.Children.Add(FormRow("Name", box, "For example before-update or clean-install. Spaces become dashes. "
+                + "Snapshots you take by hand are kept until you delete them; the automatic schedule never removes them."));
+            string result = null;
+            box.Loaded += (s, e) => { box.Focus(); box.SelectAll(); };
+            bool ok = FormDialog("Take snapshot - " + inst, panel, () =>
+            {
+                string n = (box.Text ?? "").Trim().Replace(' ', '-');
+                string err = CheckSnapName(n, existing);
+                if (err == null) result = n;
+                return err;
+            }, owner, "Take snapshot", 520);
+            return ok ? result : null;
+        }
+
+        /// <summary>Rename and/or keep one snapshot. Returns the --arg (OLD:NEW or OLD:NEW:keep), or null if cancelled or nothing changes.</summary>
+        string AskSnapRename(Window owner, string inst, Snap snap, List<Snap> existing)
+        {
+            var box = new TextBox { Text = snap.Name, Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(4) };
+            var panel = new StackPanel();
+            panel.Children.Add(FormRow("New name", box, "Letters, digits, dots, dashes and underscores. Spaces become dashes."));
+            CheckBox keep = null;
+            if (snap.Expires != null)
+            {
+                keep = new CheckBox { Content = "Keep it until I delete it", IsChecked = true };
+                panel.Children.Add(FormRow("", keep, "Incus would otherwise delete it in "
+                    + Fmt.Span(Math.Max(0, (snap.Expires.Value - DateTime.UtcNow).TotalSeconds)) + " with the other old automatic snapshots. "
+                    + "Renaming alone doesn't change that."));
+            }
+            else
+            {
+                var t = Text("This snapshot is already kept until you delete it; renaming doesn't change that.", 12, Theme.Dim);
+                t.TextWrapping = TextWrapping.Wrap;
+                t.Margin = new Thickness(0, 6, 0, 0);
+                panel.Children.Add(t);
+            }
+            string result = null;
+            box.Loaded += (s, e) => { box.Focus(); box.SelectAll(); };
+            bool ok = FormDialog("Rename snapshot - " + inst, panel, () =>
+            {
+                string n = (box.Text ?? "").Trim().Replace(' ', '-');
+                string err = CheckSnapName(n, existing, snap.Name);
+                if (err != null) return err;
+                bool k = keep != null && (keep.IsChecked ?? false);
+                if (n == snap.Name && !k) return "Type a new name" + (keep != null ? " or tick Keep." : ".");
+                result = snap.Name + ":" + n + (k ? ":keep" : "");
+                return null;
+            }, owner, "Save", 540);
+            return ok ? result : null;
+        }
+
         void ShowSnapshots(string name, string source = "incus")
         {
             if (!SafeName.IsMatch(name ?? "")) return;
             Window existing;
             if (snapWindows.TryGetValue(name, out existing)) { existing.Activate(); return; }
             string srv = server;
-            var win = ToolWindow("Snapshots - " + name + " on " + srv, 760, 560);
+            var win = ToolWindow("Snapshots - " + name + " on " + srv, 880, 560);
             snapWindows[name] = win;
             bool busy = false;
 
@@ -273,10 +339,13 @@ namespace ServerPerf
                     Grid.SetColumn(when, 1);
                     var btns = new StackPanel { Orientation = Orientation.Horizontal };
                     Grid.SetColumn(btns, 2);
+                    var ren = SmallButton(x.Expires == null ? "Rename" : "Rename / keep", x.Expires == null ? "Give " + snap + " a name you'll recognize"
+                        : "Give " + snap + " a name, and keep it so Incus doesn't delete it with the old automatic ones");
                     var restore = SmallButton("Restore", "Put " + name + " back to how it was at " + snap);
                     var del = SmallButton("Delete");
                     del.Tag = "danger";
-                    restore.IsEnabled = del.IsEnabled = !busy;
+                    ren.IsEnabled = restore.IsEnabled = del.IsEnabled = !busy;
+                    btns.Children.Add(ren);
                     btns.Children.Add(restore);
                     btns.Children.Add(del);
                     row.Children.Add(nameCol);
@@ -285,6 +354,13 @@ namespace ServerPerf
                     list.Children.Add(row);
 
                     restore.Click += async (s, e) => await RestoreFlow(name, x, inst, win, act, say);
+                    ren.Click += async (s, e) =>
+                    {
+                        string arg = AskSnapRename(win, name, x, snaps);
+                        if (arg == null) return;
+                        say("Saving " + snap + " ...", Theme.Yellow);
+                        await act("rename-snapshot", arg);
+                    };
                     del.Click += async (s, e) =>
                     {
                         if (!Confirm("Delete snapshot " + snap + " of " + name + "?\n\nYou can't restore to it afterwards.", "Delete snapshot", win)) return;
@@ -307,8 +383,11 @@ namespace ServerPerf
             };
             take.Click += async (s, e) =>
             {
-                say("Taking a snapshot of " + name + " ...", Theme.Yellow);
-                await act("snapshot", null);
+                var inst = Json.Arr(lastSample, "instances").FirstOrDefault(x => Json.Str(x, "name") == name);
+                string snapName = AskSnapName(win, name, SnapsOf(inst));
+                if (snapName == null) return;
+                say("Taking snapshot " + snapName + " of " + name + " ...", Theme.Yellow);
+                await act("snapshot", snapName);
             };
 
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };

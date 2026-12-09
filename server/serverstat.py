@@ -2228,7 +2228,7 @@ def agent_setup(name):
 # ---------------------------------------------------------------- instance controls
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$")
 INSTANCE_ACTIONS = ("start", "stop", "force-stop", "restart", "snapshot", "delete-snapshot", "restore-snapshot",
-                    "delete", "rename", "set-limits", "snap-schedule")
+                    "delete", "rename", "set-limits", "snap-schedule", "rename-snapshot", "keep-snapshot")
 LIMITS_RE = re.compile(r"^(cpu=\d{1,3})?(,?memory=\d{1,4})?(,?disk=\d{1,6})?$")
 
 
@@ -3006,6 +3006,8 @@ def instance_action(action, name, source="incus", arg=None):
             return set_limits(exe, inst, pa, name, arg)
         if action == "snap-schedule":
             return set_snap_schedule(exe, inst, pa, name, arg)
+        if action in ("rename-snapshot", "keep-snapshot"):
+            return rename_keep_snapshot(exe, source, inst, proj, name, action, arg)
         if action == "start":
             cmd = [exe, "start", inst] + pa
         elif action == "delete":
@@ -3054,6 +3056,44 @@ def instance_action(action, name, source="incus", arg=None):
             "restore-snapshot": "restored to snapshot %s" % arg, "delete": "deleted",
             "rename": "renamed to %s" % arg}[action]
     return {"ok": True, "message": "%s %s" % (name, done)}
+
+
+def _snap_keep(exe, inst, proj, snap):
+    """Clear a snapshot's expiry date, so Incus/LXD never deletes it on its own (the REST call
+    behind it: PUT /1.0/instances/INST/snapshots/SNAP with a zero expires_at)."""
+    url = "/1.0/instances/%s/snapshots/%s" % (inst, snap) + ("?project=" + proj if proj else "")
+    _, err = run_json([exe, "query", "-X", "PUT", "--wait", url, "--data", '{"expires_at": "0001-01-01T00:00:00Z"}'], timeout=60)
+    return err
+
+
+def rename_keep_snapshot(exe, source, inst, proj, name, action, arg):
+    """rename-snapshot OLD:NEW[:keep] renames a snapshot (and with keep also clears its expiry);
+    keep-snapshot SNAP only clears the expiry. Renaming alone never changes when Incus deletes it."""
+    parts = (arg or "").split(":")
+    if action == "keep-snapshot":
+        parts = [parts[0], "", "keep"]
+    if len(parts) < 2 or any(not NAME_RE.match(x) or "/" in x for x in parts[:2] if x or action == "rename-snapshot"):
+        return {"ok": False, "message": "bad snapshot name (letters, digits, dot, dash and underscore; up to 63)"}
+    old, new, keep = parts[0], parts[1], len(parts) > 2 and parts[2] == "keep"
+    pa = ["--project", proj] if proj else []
+    if new and new != old:
+        if source == "lxd":
+            cmd = [exe, "rename", "%s/%s" % (inst, old), "%s/%s" % (inst, new)] + pa
+        else:
+            cmd = [exe, "snapshot", "rename", inst, old, new] + pa
+        _, err = run_json(cmd, timeout=120)
+        if err and "unknown command" in err.lower():
+            _, err = run_json([exe, "rename", "%s/%s" % (inst, old), "%s/%s" % (inst, new)] + pa, timeout=120)
+        if err:
+            return {"ok": False, "message": err}
+    target = new or old
+    if keep:
+        err = _snap_keep(exe, inst, proj, target)
+        if err:
+            return {"ok": False, "message": ("renamed to %s, but " % target if new and new != old else "") + "couldn't keep it: " + err}
+    if new and new != old:
+        return {"ok": True, "message": "%s: snapshot %s renamed to %s%s" % (name, old, new, ", kept until you delete it" if keep else "")}
+    return {"ok": True, "message": "%s: snapshot %s is kept until you delete it" % (name, target)}
 
 
 SNAP_DAYS = {"mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6, "sun": 0}
