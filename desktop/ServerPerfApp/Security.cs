@@ -113,6 +113,7 @@ namespace ServerPerf
             var t = Text(s, size, b, w);
             t.TextWrapping = TextWrapping.Wrap;
             t.TextTrimming = TextTrimming.None;
+            t.VerticalAlignment = VerticalAlignment.Top;
             return t;
         }
 
@@ -195,7 +196,7 @@ namespace ServerPerf
                 Grid.SetRow(dot, row);
                 grid.Children.Add(dot);
 
-                var mid = new StackPanel { Margin = new Thickness(0, 0, 12, 12) };
+                var mid = new StackPanel { Margin = new Thickness(0, 0, 12, 8) };
                 var head = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13.5 };
                 head.Inlines.Add(new System.Windows.Documents.Run(Json.Str(c, "title")) { Foreground = Theme.Text, FontWeight = FontWeights.SemiBold });
                 head.Inlines.Add(new System.Windows.Documents.Run("    " + Json.Str(c, "value")) { Foreground = Theme.Dim, FontFamily = new FontFamily("Consolas"), FontSize = 12.5 });
@@ -204,6 +205,7 @@ namespace ServerPerf
                 if (canFix && blocked != null)
                     mid.Children.Add(Wrap("Can't fix from here yet: " + blocked + ".", 12.5, Theme.B(Theme.Yellow)));
                 var note = Note();
+                note.Margin = new Thickness(0, 2, 0, 0);
                 mid.Children.Add(note);
                 Grid.SetRow(mid, row);
                 Grid.SetColumn(mid, 1);
