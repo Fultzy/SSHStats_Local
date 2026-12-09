@@ -65,6 +65,7 @@ namespace ServerPerf
             RestorePlacement();
             TrackPlacement();
             Content = BuildLayout();
+            ShowPage(-1);   // the app opens on Home: one card per server
             BuildTray();
 
             Closing += (s, e) =>
@@ -255,6 +256,10 @@ namespace ServerPerf
             header.Children.Add(who);
             DockPanel.SetDock(header, Dock.Top);
             root.Children.Add(header);
+            serverHeader = header;
+            homeHeader = BuildHomeHeader();
+            DockPanel.SetDock(homeHeader, Dock.Top);
+            root.Children.Add(homeHeader);
             DockPanel.SetDock(alertPanel, Dock.Top);
             root.Children.Add(alertPanel);
             DockPanel.SetDock(otherAlertPanel, Dock.Top);
@@ -293,12 +298,23 @@ namespace ServerPerf
             pages.Children.Add(BuildBackupsPage());
             pages.Children.Add(BuildFilesPage());
             pages.Children.Add(BuildNetworkPage());
+            pages.Children.Add(BuildHomePage());
             root.Children.Add(pages);
             return WrapInChrome(root, nav);
         }
 
+        /// <summary>Show one of the open server's pages (0..6), or Home (-1): the card per server.</summary>
         void ShowPage(int page)
         {
+            onHome = page < 0;
+            homePage.Visibility = onHome ? Visibility.Visible : Visibility.Collapsed;
+            homeHeader.Visibility = onHome ? Visibility.Visible : Visibility.Collapsed;
+            serverHeader.Visibility = onHome ? Visibility.Collapsed : Visibility.Visible;
+            alertPanel.Visibility = onHome ? Visibility.Collapsed : Visibility.Visible;
+            otherAlertPanel.Visibility = onHome ? Visibility.Collapsed : Visibility.Visible;
+            SetHomeChrome(onHome);
+            if (onHome) { Title = "ServerPerf"; RenderHome(); }
+            else if (lastSample != null) Title = "ServerPerf - " + (Json.Str(lastSample, "host") ?? server);
             livePage.Visibility = page == 0 ? Visibility.Visible : Visibility.Collapsed;
             historyPage.Visibility = page == 1 ? Visibility.Visible : Visibility.Collapsed;
             instPage.Visibility = page == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -344,6 +360,7 @@ namespace ServerPerf
             instHistoryAt = DateTime.MinValue;
             hostText.Text = server;
             titleHost.Text = server + "  \u25BE";
+            activeSince = DateTime.Now;
             SetStatus(false, "Connecting to " + server + " ...");
             stream = new StatStream(server);
             stream.Line += line => Dispatcher.BeginInvoke(new Action(() => OnSample(line)));
@@ -407,6 +424,7 @@ namespace ServerPerf
         {
             SetStatus(false, msg);
             if (msg.StartsWith("Connection lost")) SetTrayState("lost", "ServerPerf: connection lost");
+            RefreshHome();
         }
 
         void Push(string key, double? v)
@@ -445,7 +463,7 @@ namespace ServerPerf
             ServerSeen(server, host);
             MaybeOfferTools(server);
             hostText.Text = host;
-            Title = "ServerPerf - " + host;
+            if (!onHome) Title = "ServerPerf - " + host;
             titleHost.Text = host + "  \u25BE";
             var up = TimeSpan.FromSeconds(Json.Num(d, "uptime_seconds") ?? 0);
             string upText = up.Days > 0 ? string.Format("{0}d {1}h", up.Days, up.Hours) : string.Format("{0}h {1:00}m", up.Hours, up.Minutes);
@@ -454,6 +472,8 @@ namespace ServerPerf
 
             UpdateAlerts(d, host);
             lastSample = d;
+            RememberSample(server, d);
+            RefreshHome();
             PushInstances(d);
             if (HoldRender()) { renderPending = true; return; }
             RedrawCards(d);
@@ -479,6 +499,9 @@ namespace ServerPerf
 
         void CatchUpRender()
         {
+            if (homePending)
+                Dispatcher.BeginInvoke(new Action(() => { if (homePending && !HoldRender()) RenderHome(); }),
+                    System.Windows.Threading.DispatcherPriority.Background);
             if (!renderPending || lastSample == null) return;
             Dispatcher.BeginInvoke(new Action(() => { if (renderPending && !HoldRender() && lastSample != null) RedrawCards(lastSample); }),
                 System.Windows.Threading.DispatcherPriority.Background);

@@ -35,7 +35,7 @@ namespace ServerPerf
             serverButton = new Button
             {
                 Content = titleHost, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(8, 3, 8, 4),
-                Margin = new Thickness(6, 0, 0, 0), ToolTip = "Switch server, services, updates and power", VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 0, 0), ToolTip = "Switch server, services, updates and power", VerticalAlignment = VerticalAlignment.Center,
             };
             System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(serverButton, true);
             serverButton.Click += (s, e) => ShowServerMenu();
@@ -174,6 +174,7 @@ namespace ServerPerf
                         Notify(w.Host + ": back to normal", "Cleared: " + Json.Str(kv.Value, "message"), false);
             w.Known = now;
             w.Alerts = now.Values.ToList();
+            RememberSample(w.Server, d);
             w.State = now.Values.Any(a => Json.Str(a, "level") == "crit") ? "crit" : now.Count > 0 ? "warn" : "ok";
             UpdateOtherAlerts();
         }
@@ -191,6 +192,7 @@ namespace ServerPerf
                     otherAlertPanel.Children.Add(OtherPill(Json.Str(a, "level") == "crit" ? Theme.Red : Theme.Yellow, w.Host + ": " + Json.Str(a, "message"), sv));
             }
             UpdateTray();
+            RefreshHome();
         }
 
         Border OtherPill(Color c, string text, string srv)

@@ -83,6 +83,96 @@ namespace ServerPerf
             return 0;
         }
 
+        /// <summary>
+        /// "--preview-home SAMPLE.json OUTDIR [WIDTHS]": draw Home with four made-up servers built
+        /// from one reading (busy, warning, critical, offline), plus the title-bar path on a server's
+        /// Overview, into PNGs.
+        /// </summary>
+        public static int RenderHomePreview(string sampleFile, string outDir, string widths)
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/ServerPerfApp;component/Theme.xaml", UriKind.Relative)
+            });
+            Directory.CreateDirectory(outDir);
+            string text = File.ReadAllText(sampleFile);
+            Func<Dictionary<string, object>> copy = () => Json.Parse(text);
+            Action<Dictionary<string, object>, string, string, object> set = (d, obj, key, v) =>
+            {
+                var o = obj == null ? d : Json.Obj(d, obj);
+                if (o != null) o[key] = v;
+            };
+            Func<string, string, string, Dictionary<string, object>> alert = (key, level, msg) =>
+                new Dictionary<string, object> { { "key", key }, { "level", level }, { "message", msg }, { "since", 0.0 } };
+
+            var homelab = copy();
+            set(homelab, null, "host", "homelab");
+
+            var nas = copy();
+            set(nas, null, "host", "nas");
+            set(nas, null, "uptime_seconds", 41.0 * 86400 + 5 * 3600);
+            set(nas, "cpu", "usage_percent", 6.0);
+            set(nas, "memory", "used_percent", 31.0);
+            set(nas, "temps", "cpu_celsius", 41.0);
+            set(nas, null, "instances", new object[0]);
+            set(nas, null, "gpus", new object[0]);
+            set(nas, null, "alerts", new object[] { alert("raid", "crit", "RAID volume degraded: 1 of 4 disks missing") });
+            foreach (var k in Json.Arr(nas, "disks").OfType<Dictionary<string, object>>()) k["used_percent"] = 61.0;
+
+            var media = copy();
+            set(media, null, "host", "media-box");
+            set(media, null, "uptime_seconds", 2.0 * 3600 + 14 * 60);
+            set(media, "cpu", "usage_percent", 78.0);
+            set(media, "memory", "used_percent", 86.0);
+            set(media, "temps", "cpu_celsius", 81.0);
+            set(media, null, "alerts", new object[] { alert("mem", "warn", "Memory 86% used (limit 85%)"), alert("temp", "warn", "CPU 81\u00b0C (limit 80\u00b0C)"), alert("disk", "warn", "Disk / 91% full (limit 90%)") });
+
+            var pi = copy();
+            set(pi, null, "host", "backup-pi");
+            set(pi, "cpu", "usage_percent", 3.0);
+            set(pi, "memory", "used_percent", 22.0);
+            set(pi, null, "instances", new object[0]);
+            set(pi, null, "gpus", new object[0]);
+            set(pi, null, "alerts", new object[0]);
+
+            var w = new MainWindow("you@homelab");
+            w.previewHome = new List<HomeEntry>
+            {
+                new HomeEntry { Server = "you@homelab", Sample = homelab, State = Json.Arr(homelab, "alerts").Length > 0 ? "warn" : "ok" },
+                new HomeEntry { Server = "you@nas.lan", Sample = nas, State = "crit" },
+                new HomeEntry { Server = "you@media-box", Sample = media, State = "warn" },
+                new HomeEntry { Server = "pi@backup-pi", Sample = pi, State = "lost", SeenAt = DateTime.Today.AddHours(21).AddMinutes(42) },
+                new HomeEntry { Server = "you@10.0.0.77", State = "lost" },
+            };
+            w.ShowPage(-1);
+            var root = (FrameworkElement)w.Content;
+            foreach (var ws in (widths ?? "1240,760,560").Split(','))
+            {
+                int width = int.Parse(ws.Trim());
+                w.RenderHome();
+                Save(root, width, 760, Path.Combine(outDir, "home-" + width + ".png"));
+            }
+
+            // A server's page with the path in the title bar (SERVERPERF > homelab).
+            w.lastSample = homelab;
+            w.hostText.Text = "homelab";
+            w.titleHost.Text = "homelab  \u25BE";
+            w.ShowPage(0);
+            w.RenderLive(homelab);
+            w.UpdateAlertsPreview(homelab);
+            Save(root, 1240, 420, Path.Combine(outDir, "server-path-1240.png"));
+            Save(root, 760, 420, Path.Combine(outDir, "server-path-760.png"));
+            return 0;
+        }
+
+        void UpdateAlertsPreview(Dictionary<string, object> d)
+        {
+            alertPanel.Children.Clear();
+            foreach (var a in Json.Arr(d, "alerts").OfType<Dictionary<string, object>>())
+                alertPanel.Children.Add(Pill(Json.Str(a, "level") == "crit" ? Theme.Red : Theme.Yellow, Json.Str(a, "message"), null));
+        }
+
         static void Save(FrameworkElement e, int width, int height, string path)
         {
             var size = new Size(width > 0 ? width : double.PositiveInfinity, height > 0 ? height : double.PositiveInfinity);

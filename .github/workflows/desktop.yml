@@ -63,6 +63,18 @@ jobs:
         with:
           name: instances-preview
           path: preview/*.png
+      # The Home screen (one card per server) drawn from made-up servers based on docs/demo/app/sample.json.
+      - name: Draw the Home preview
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force preview | Out-Null
+          $p = Start-Process desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe -ArgumentList '--preview-home','docs/demo/app/sample.json','preview','1240,760,560' -Wait -PassThru -NoNewWindow
+          Get-ChildItem preview
+          if ($p.ExitCode -ne 0) { throw "home preview failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: home-preview
+          path: preview/home-*.png
       # The Security window drawn from a made-up answer (docs/demo/security.json).
       - name: Draw the Security preview
         shell: pwsh
