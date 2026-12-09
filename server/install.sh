@@ -11,6 +11,11 @@
 # Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --no-controls
 #                                --no-web   --web-port N   --web-password (set a new one)   --no-discord-bot
 #                                --discord-bot-setup (paste a Discord bot token now)   --uninstall
+#
+# The desktop app's Update button runs this through the root helper
+# (serverperf-admin self-update), as root with SP_AS_USER set to your user:
+# then nothing asks for a password, files in your home are still written as
+# you, and the options you installed with last time are kept.
 set -euo pipefail
 
 BRANCH=main
@@ -24,22 +29,52 @@ WEB_NEWPW=0
 DBOT=1
 DBOT_SETUP=0
 UNINSTALL=0
+OPTS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --branch) BRANCH="$2"; shift 2 ;;
-        --no-recorder) RECORDER=0; shift ;;
-        --no-health) HEALTH=0; shift ;;
-        --no-ipmi) IPMI=0; shift ;;
-        --no-controls) CONTROLS=0; shift ;;
-        --no-web) WEB=0; shift ;;
+        --no-recorder) RECORDER=0; OPTS+=("--no-recorder"); shift ;;
+        --no-health) HEALTH=0; OPTS+=("--no-health"); shift ;;
+        --no-ipmi) IPMI=0; OPTS+=("--no-ipmi"); shift ;;
+        --no-controls) CONTROLS=0; OPTS+=("--no-controls"); shift ;;
+        --no-web) WEB=0; OPTS+=("--no-web"); shift ;;
         --web-port) WEB_PORT="$2"; shift 2 ;;
         --web-password) WEB_NEWPW=1; shift ;;
-        --no-discord-bot) DBOT=0; shift ;;
+        --no-discord-bot) DBOT=0; OPTS+=("--no-discord-bot"); shift ;;
         --discord-bot-setup) DBOT_SETUP=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
+
+# Root mode (from the app's Update button, through the helper): act for SP_AS_USER.
+NONINTERACTIVE=0
+if [ "$(id -u)" = 0 ] && [ -n "${SP_AS_USER:-}" ]; then
+    ME="$SP_AS_USER"
+    HOME="$(getent passwd "$ME" | cut -d: -f6)"
+    if [ -z "$HOME" ] || [ "$ME" = root ]; then echo "unknown user: $ME" >&2; exit 2; fi
+    USER="$ME"
+    export HOME USER
+    NONINTERACTIVE=1
+    PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+    sudo() { "$@"; }
+    asme() { runuser -u "$ME" -- "$@"; }
+    cd "$HOME"
+else
+    ME="$(id -un)"
+    asme() { "$@"; }
+fi
+
+# Pin everything to one commit, so the files all match and GitHub's raw cache
+# (a few minutes behind right after a merge) can't hand out old copies.
+COMMIT=""
+if [[ "$BRANCH" =~ ^[0-9a-f]{40}$ ]]; then
+    COMMIT="$BRANCH"
+else
+    COMMIT="$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/Fultzy/SSHStats_Local/commits/$BRANCH" 2>/dev/null || true)"
+    [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || COMMIT=""
+fi
+REF="${COMMIT:-$BRANCH}"
 
 DIR="$HOME/serverperf"
 UNIT=/etc/systemd/system/serverperf-recorder.service
@@ -47,15 +82,16 @@ HUNIT=/etc/systemd/system/serverperf-health.service
 HTIMER=/etc/systemd/system/serverperf-health.timer
 HLIB=/usr/local/lib/serverperf
 IUNIT=/etc/systemd/system/serverperf-ipmi.service
-URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverstat.py"
-ADMIN_URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server/serverperf-admin"
-RAW="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$BRANCH/server"
+URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$REF/server/serverstat.py"
+ADMIN_URL="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$REF/server/serverperf-admin"
+RAW="https://raw.githubusercontent.com/Fultzy/SSHStats_Local/$REF/server"
 WUNIT=/etc/systemd/system/serverperf-web.service
 DUNIT=/etc/systemd/system/serverperf-discord.service
 SUDOERS=/etc/sudoers.d/serverperf
 
+# Files in your home are always written as you (asme), also in root mode.
 fetch() {
-    if command -v curl >/dev/null; then curl -fsSL "$1" -o "$2"; else wget -qO "$2" "$1"; fi
+    if command -v curl >/dev/null; then asme curl -fsSL "$1" -o "$2"; else asme wget -qO "$2" "$1"; fi
 }
 
 if [ "$UNINSTALL" = 1 ]; then
@@ -72,15 +108,11 @@ if [ "$UNINSTALL" = 1 ]; then
     exit 0
 fi
 
-mkdir -p "$DIR"
-echo "Downloading serverstat.py ($BRANCH)"
-if command -v curl >/dev/null; then
-    curl -fsSL "$URL" -o "$DIR/serverstat.py.new"
-else
-    wget -qO "$DIR/serverstat.py.new" "$URL"
-fi
-mv "$DIR/serverstat.py.new" "$DIR/serverstat.py"
-python3 "$DIR/serverstat.py" --text >/dev/null
+asme mkdir -p "$DIR"
+echo "Downloading serverstat.py ($BRANCH${COMMIT:+, commit ${COMMIT:0:7}})"
+fetch "$URL" "$DIR/serverstat.py.new"
+asme mv "$DIR/serverstat.py.new" "$DIR/serverstat.py"
+asme python3 "$DIR/serverstat.py" --text >/dev/null
 echo "Collector OK: $DIR/serverstat.py"
 
 if [ "$RECORDER" = 1 ]; then
@@ -94,7 +126,7 @@ After=local-fs.target network-online.target
 Wants=network-online.target
 
 [Service]
-User=$USER
+User=$ME
 ExecStart=$PY $DIR/serverstat.py --record
 Restart=always
 RestartSec=10
@@ -150,7 +182,7 @@ UNITEOF
     sudo systemctl enable --now serverperf-health.timer >/dev/null 2>&1
     sudo systemctl start serverperf-health.service || true
     if [ -f /var/lib/serverperf/disk-health.json ]; then
-        python3 "$DIR/serverstat.py" --text | grep -E '^(RAID|VD |PD |HLTH)' || true
+        asme python3 "$DIR/serverstat.py" --text | grep -E '^(RAID|VD |PD |HLTH)' || true
     fi
     RAIDTOOL=""
     for t in perccli64 perccli storcli64 storcli /opt/MegaRAID/perccli/perccli64 /opt/MegaRAID/storcli/storcli64; do
@@ -200,7 +232,7 @@ UNITEOF
         sudo systemctl enable serverperf-ipmi.service >/dev/null 2>&1
         sudo systemctl restart serverperf-ipmi.service
         sleep 4
-        python3 "$DIR/serverstat.py" --text | grep -E '^IPMI' || echo "No IPMI readings yet. Check: journalctl -u serverperf-ipmi -n 30"
+        asme python3 "$DIR/serverstat.py" --text | grep -E '^IPMI' || echo "No IPMI readings yet. Check: journalctl -u serverperf-ipmi -n 30"
     else
         echo "No IPMI interface found (no /dev/ipmi0), so fans and power aren't shown."
     fi
@@ -212,10 +244,9 @@ if [ "$CONTROLS" = 1 ]; then
     # else; the helper checks every argument itself.
     echo "Setting up server controls for the desktop app (needs sudo)"
     fetch "$ADMIN_URL" "$DIR/serverperf-admin.new"
-    mv "$DIR/serverperf-admin.new" "$DIR/serverperf-admin"
+    asme mv "$DIR/serverperf-admin.new" "$DIR/serverperf-admin"
     sudo install -d -m 755 "$HLIB"
     sudo install -o root -g root -m 755 "$DIR/serverperf-admin" "$HLIB/serverperf-admin"
-    ME="$(id -un)"
     TMP="$(mktemp)"
     printf '# ServerPerf: lets %s run only the ServerPerf admin helper as root.\n%s ALL=(root) NOPASSWD: %s/serverperf-admin\n' "$ME" "$ME" "$HLIB" > "$TMP"
     if sudo visudo -cf "$TMP" >/dev/null; then
@@ -233,18 +264,18 @@ if [ "$WEB" = 1 ]; then
     # network (Linux, Mac, phone). Read-only, password protected, and it
     # only listens on this server's home-network address.
     echo "Setting up the web dashboard (needs sudo)"
-    mkdir -p "$DIR/web"
-    fetch "$RAW/serverperf-web.py" "$DIR/serverperf-web.py.new" && mv "$DIR/serverperf-web.py.new" "$DIR/serverperf-web.py"
-    fetch "$RAW/web/index.html" "$DIR/web/index.html.new" && mv "$DIR/web/index.html.new" "$DIR/web/index.html"
+    asme mkdir -p "$DIR/web"
+    fetch "$RAW/serverperf-web.py" "$DIR/serverperf-web.py.new" && asme mv "$DIR/serverperf-web.py.new" "$DIR/serverperf-web.py"
+    fetch "$RAW/web/index.html" "$DIR/web/index.html.new" && asme mv "$DIR/web/index.html.new" "$DIR/web/index.html"
     # Phone home-screen app: manifest, service worker and icons.
-    mkdir -p "$DIR/web/icons"
+    asme mkdir -p "$DIR/web/icons"
     for f in manifest.webmanifest sw.js icons/icon-192.png icons/icon-512.png icons/icon-maskable-512.png icons/apple-touch-icon.png; do
-        fetch "$RAW/web/$f" "$DIR/web/$f.new" && mv "$DIR/web/$f.new" "$DIR/web/$f" || echo "  (couldn't download web/$f; the home-screen icon may be missing)" >&2
+        fetch "$RAW/web/$f" "$DIR/web/$f.new" && asme mv "$DIR/web/$f.new" "$DIR/web/$f" || echo "  (couldn't download web/$f; the home-screen icon may be missing)" >&2
     done
-    if [ -n "$WEB_PORT" ]; then python3 "$DIR/serverperf-web.py" --save --port "$WEB_PORT" >/dev/null; fi
+    if [ -n "$WEB_PORT" ]; then asme python3 "$DIR/serverperf-web.py" --save --port "$WEB_PORT" >/dev/null; fi
     WEB_PW=""
-    if [ "$WEB_NEWPW" = 1 ] || ! python3 "$DIR/serverperf-web.py" --has-password; then
-        if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    if [ "$WEB_NEWPW" = 1 ] || ! asme python3 "$DIR/serverperf-web.py" --has-password; then
+        if [ "$NONINTERACTIVE" = 0 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
             while true; do
                 printf 'Choose a password for the web dashboard (6+ characters): ' > /dev/tty
                 read -rs P1 < /dev/tty; echo > /dev/tty
@@ -254,11 +285,11 @@ if [ "$WEB" = 1 ]; then
                 elif [ "${#P1}" -lt 6 ]; then echo "Too short, try again." > /dev/tty
                 else break; fi
             done
-            printf '%s\n' "$P1" | python3 "$DIR/serverperf-web.py" --set-password
+            printf '%s\n' "$P1" | asme python3 "$DIR/serverperf-web.py" --set-password
             unset P1 P2
         else
             WEB_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')"
-            printf '%s\n' "$WEB_PW" | python3 "$DIR/serverperf-web.py" --set-password
+            printf '%s\n' "$WEB_PW" | asme python3 "$DIR/serverperf-web.py" --set-password
         fi
     fi
     PY="$(command -v python3)"
@@ -269,7 +300,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=$USER
+User=$ME
 ExecStart=$PY $DIR/serverperf-web.py --serve
 Restart=always
 RestartSec=5
@@ -292,7 +323,7 @@ UNITEOF
     if systemctl is-active --quiet serverperf-web.service; then
         echo
         echo "Web dashboard running. Open this in any browser on your home network:"
-        echo "    $(python3 "$DIR/serverperf-web.py" --url)"
+        echo "    $(asme python3 "$DIR/serverperf-web.py" --url)"
         if [ -n "$WEB_PW" ]; then
             echo "Password (made up for you, since there was no keyboard to ask): $WEB_PW"
             echo "Change it with: python3 $DIR/serverperf-web.py --set-password"
@@ -313,7 +344,7 @@ if [ "$DBOT" = 1 ]; then
     # Discord commands (/status, /restart win11...) through your own Discord
     # bot. The service waits quietly until a bot token is saved with --setup.
     echo "Setting up the Discord command bot (needs sudo)"
-    fetch "$RAW/serverperf-discord.py" "$DIR/serverperf-discord.py.new" && mv "$DIR/serverperf-discord.py.new" "$DIR/serverperf-discord.py"
+    fetch "$RAW/serverperf-discord.py" "$DIR/serverperf-discord.py.new" && asme mv "$DIR/serverperf-discord.py.new" "$DIR/serverperf-discord.py"
     PY="$(command -v python3)"
     sudo tee "$DUNIT" >/dev/null <<UNITEOF
 [Unit]
@@ -322,7 +353,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=$USER
+User=$ME
 ExecStart=$PY $DIR/serverperf-discord.py --run
 Restart=always
 RestartSec=15
@@ -334,7 +365,7 @@ UNITEOF
     sudo systemctl daemon-reload
     sudo systemctl enable serverperf-discord.service >/dev/null 2>&1
     sudo systemctl restart serverperf-discord.service
-    if [ "$DBOT_SETUP" = 1 ] && [ -r /dev/tty ]; then
+    if [ "$DBOT_SETUP" = 1 ] && [ "$NONINTERACTIVE" = 0 ] && [ -r /dev/tty ]; then
         python3 "$DIR/serverperf-discord.py" --setup < /dev/tty
     elif python3 -c 'import json,os,sys; sys.exit(0 if json.load(open(os.path.expanduser("~/serverperf/discord-bot.json"))).get("token") else 1)' 2>/dev/null; then
         echo "Discord bot running (settings: python3 $DIR/serverperf-discord.py --show)"
@@ -350,4 +381,15 @@ else
         echo "Discord bot turned off."
     fi
 fi
-echo "Done."
+# What's installed, for the desktop app's update check, and the options used,
+# so an update from the app keeps them.
+asme python3 - "$DIR/version.json" "$COMMIT" "$BRANCH" ${OPTS[@]+"${OPTS[@]}"} <<'PYEOF'
+import json, sys, time
+path, commit, branch, opts = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+with open(path + ".new", "w") as f:
+    json.dump({"commit": commit or None, "branch": branch, "installed": int(time.time()), "options": opts}, f)
+    f.write("\n")
+import os
+os.replace(path + ".new", path)
+PYEOF
+echo "Done.${COMMIT:+ Installed commit ${COMMIT:0:7}.}"
