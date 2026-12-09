@@ -514,6 +514,7 @@ function renderOverview(r) {
     ${(ip.temps || []).map(f => `<div class="row"><span class="dim">${esc(f.name)}</span><span class="num">${deg(f.celsius)} ${f.ok ? statusPill(f.ok) : ""}</span></div>`).join("")}
     ${(ip.psus || []).map(p => `<div class="row"><span class="dim">${esc(p.name)}</span><span>${p.ac_lost ? '<span class="pill warn">no power</span>' : statusPill(p.ok)}</span></div>`).join("")}</div>`);
   if (r.ups) cards.push(upsCard(r.ups));
+  if (r.logins) cards.push(loginsCard(r.logins));
 
   const h = r.disk_health;
   if (h) cards.push(healthCard(h));
@@ -541,6 +542,22 @@ function upsCard(up) {
   const sd = up.shutdown || {};
   const plan = sd.managed ? `Shuts down safely at ${sd.charge}% battery or ${mins(sd.runtime)} left${sd.stop_instances ? ", VMs first" : ""}` : "Shutdown as set up in /etc/nut";
   return `<div class="card"><h3>UPS <span>${esc(plan)}</span></h3>${rows.join("") || '<div class="dim">No UPS found. Plug its USB cable into the server, then set it up in the desktop app (Settings › UPS).</div>'}</div>`;
+}
+
+function loginsCard(lg) {
+  const how = (m, k) => (m || "?").replace("publickey", "key") + (k ? " " + k.split(" ")[0] : "");
+  const stale = lg.error || (lg.age_seconds || 0) > 180;
+  const head = stale ? (lg.error ? "can't read the log" : "not up to date") : lg.failed_recent ? lg.failed_recent + " failed in " + Math.round((lg.window || 600) / 60) + " min" : (lg.logins_today || 0) + " today";
+  const news = (lg.new || []).map(n => `<div class="row"><span>${esc(n.user)} from ${esc(n.ip)} <span class="faint">${esc(how(n.method, n.key))} · ${ago(n.t)}</span></span><span class="pill warn">new address</span></div>`);
+  const src = (lg.sources || []).slice(0, 6).map(s => `<div class="row"><span>${esc(s.user)} from ${esc(s.ip)} <span class="faint">${s.today ? s.today + " today" : s.count + " in " + (lg.days || 7) + " days"} · ${esc(how((s.methods || []).join("/"), s.key))}</span></span><span class="num dim" style="white-space:nowrap">${ago(s.last)}</span></div>`);
+  const fl = (lg.failed || []).slice(0, 5).map(f => `<div class="row"><span>${esc(f.ip)} <span class="faint">${f.users && f.users.length ? "as " + esc(f.users.slice(0, 3).join(", ")) + " · " : ""}${ago(f.last)}</span></span><span>${f.recent ? `<span class="pill ${f.recent >= 20 ? "crit" : "warn"}">${f.tries} tries</span>` : `<span class="num dim">${f.tries} ${f.tries === 1 ? "try" : "tries"}</span>`}</span></div>`);
+  return `<div class="card"><h3>SSH logins <span>${esc(head)}</span></h3>
+    ${lg.error ? `<div class="dim">${esc(lg.error)}</div>` : ""}
+    ${news.join("")}
+    <div class="dim" style="font-size:12px;margin-top:6px">LOGGED IN · last ${lg.days || 7} days</div>
+    ${src.join("") || '<div class="dim">No SSH logins in this time</div>'}
+    <div class="dim" style="font-size:12px;margin-top:8px">FAILED TRIES · ${lg.failed_24h || 0} in 24 h from ${lg.failed_ips_24h || 0} address${lg.failed_ips_24h === 1 ? "" : "es"}</div>
+    ${fl.join("")}</div>`;
 }
 
 function statusPill(ok) { return ok === 2 ? '<span class="pill crit">failed</span>' : ok === 1 ? '<span class="pill warn">attention</span>' : '<span class="pill good">ok</span>'; }

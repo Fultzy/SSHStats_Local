@@ -131,6 +131,8 @@ Wants=network-online.target
 
 [Service]
 User=$ME
+# Read access to the system journal, for the SSH login watch (sshd's lines).
+SupplementaryGroups=systemd-journal
 ExecStart=$PY $DIR/serverstat.py --record
 Restart=always
 RestartSec=10

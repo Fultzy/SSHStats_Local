@@ -15,6 +15,9 @@ can't be used for anything else:
   journal-vacuum SIZE         trim the system logs to SIZE (100M 200M 500M 1G 2G)
   reboot | shutdown           restart or power off the server (in 1 minute)
   cancel-shutdown             call off a pending reboot or shutdown
+  ssh-log SINCE               read-only: sshd's journal lines (logins, failed tries) since the
+                              epoch second SINCE, for the login watch when your user can't read
+                              the system journal itself
   du PATH                     the biggest folders directly under PATH
   ls PATH                     list one folder, read-only (for folders only root can open)
   backup-run UNIT             start a timer-driven backup job now (only units that look like backups)
@@ -1614,6 +1617,20 @@ def main(argv):
             n = max(1, min(1000, int(args[1])))
         code, text = run(["journalctl", "-u", args[0], "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=60)
         return out(code == 0, "%d lines" % len(text.splitlines()), lines=text.splitlines()[-n:])
+
+    if act == "ssh-log":
+        if len(args) != 1 or not args[0].isdigit() or len(args[0]) > 12:
+            return out(False, "bad time")
+        cmd = ["journalctl", "--no-pager", "-q", "-o", "short-unix", "--since", "@" + args[0]]
+        for t in ("sshd", "sshd-session", "sshd-auth"):
+            cmd += ["-t", t]
+        try:
+            p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=80)
+        except (OSError, subprocess.SubprocessError) as e:
+            sys.stderr.write("journalctl: %s\n" % e)
+            return 1
+        sys.stdout.write(p.stdout)
+        return 0 if p.returncode == 0 else 1
 
     if act == "apt-update":
         code = stream(["apt-get", "-o", "DPkg::Lock::Timeout=120", "update"])
