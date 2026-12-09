@@ -17,6 +17,8 @@ namespace ServerPerf
         public double Interval = 2;
         public bool Notifications = true;
         public string RdpSize = "full";   // full, fit, 1920x1080, 2560x1440
+        public bool RdpFullLook = true;    // keep the VM's wallpaper, animations and effects (false: plain look, a bit faster)
+        public bool RdpShareDrives = true; // the PC's drives show up inside the VM (Remote Desktop drive redirection)
         public string RdpRoute = "auto";  // auto: straight to the VM when this PC can reach it, else the SSH tunnel; tunnel: always the SSH tunnel
         public List<string> HiddenDisks = new List<string>();
         public List<string> HiddenSensors = new List<string>();
@@ -285,6 +287,29 @@ namespace ServerPerf
             routeHint.TextWrapping = TextWrapping.Wrap;
             routeHint.Margin = new Thickness(0, 4, 0, 0);
             body.Children.Add(routeHint);
+            var lookCheck = Check("Keep the VM's wallpaper, animations and visual effects", settings.RdpFullLook);
+            lookCheck.Checked += (s, e) => { settings.RdpFullLook = true; settings.Save(); };
+            lookCheck.Unchecked += (s, e) => { settings.RdpFullLook = false; settings.Save(); };
+            lookCheck.Margin = new Thickness(0, 6, 0, 0);
+            body.Children.Add(lookCheck);
+            var lookHint = Text("Off gives the plain remote look (no wallpaper, windows drag as an outline), which is a little faster because "
+                + "the VMs have no graphics card. Mostly affects Windows VMs. Reconnect after changing this.", 12, Theme.Dim);
+            lookHint.TextWrapping = TextWrapping.Wrap;
+            lookHint.Margin = new Thickness(0, 4, 0, 0);
+            body.Children.Add(lookHint);
+            var filesHead = Text("FILES", 11, Theme.Dim, FontWeights.SemiBold);
+            filesHead.Margin = new Thickness(0, 12, 0, 4);
+            body.Children.Add(filesHead);
+            var shareCheck = Check("Share this PC's drives with the VM", settings.RdpShareDrives);
+            shareCheck.Checked += (s, e) => { settings.RdpShareDrives = true; settings.Save(); };
+            shareCheck.Unchecked += (s, e) => { settings.RdpShareDrives = false; settings.Save(); };
+            body.Children.Add(shareCheck);
+            var filesHint = Text("Remote Desktop can't take files dragged in from this PC. Instead, copy files here (Ctrl+C) and paste them in the VM "
+                + "(Ctrl+V), or the other way round. With drive sharing on, your PC's drives also show inside the VM: in Windows VMs under "
+                + "This PC (\"C on <your PC>\"), in Linux VMs in the thinclient_drives folder in your home folder. Reconnect after changing this.", 12, Theme.Dim);
+            filesHint.TextWrapping = TextWrapping.Wrap;
+            filesHint.Margin = new Thickness(0, 4, 0, 0);
+            body.Children.Add(filesHint);
             settingsCards.Children.Add(rdpCard);
 
             // Alerts

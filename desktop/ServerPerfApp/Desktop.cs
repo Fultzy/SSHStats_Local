@@ -61,7 +61,7 @@ namespace ServerPerf
 
         /// <summary>Speed settings for the .rdp file. Neither the server nor the VMs have a GPU, so everything on screen is drawn and
         /// encoded by the CPU: fewer effects means fewer changed pixels to send. Fixed "LAN" quality skips the slow network probe.</summary>
-        static IEnumerable<string> RdpSpeedLines()
+        static IEnumerable<string> RdpSpeedLines(bool full)
         {
             yield return "session bpp:i:32";               // needed for the GFX/H.264 mode Windows VMs use; xrdp handles it fine
             yield return "connection type:i:6";            // LAN
@@ -69,9 +69,12 @@ namespace ServerPerf
             yield return "bandwidthautodetect:i:1";
             yield return "compression:i:1";
             yield return "bitmapcachepersistenable:i:1";
-            yield return "disable wallpaper:i:1";
-            yield return "disable full window drag:i:1";   // outline while dragging windows instead of redrawing them
-            yield return "disable menu anims:i:1";
+            int plain = full ? 0 : 1;   // full look: wallpaper, live window dragging, animations, themes, transparency
+            yield return "disable wallpaper:i:" + plain;
+            yield return "disable full window drag:i:" + plain;   // plain: outline while dragging windows instead of redrawing them
+            yield return "disable menu anims:i:" + plain;
+            yield return "disable themes:i:0";
+            yield return "allow desktop composition:i:" + (full ? 1 : 0);
             yield return "disable cursor setting:i:0";
             yield return "allow font smoothing:i:1";
             yield return "videoplaybackmode:i:1";
@@ -164,12 +167,17 @@ namespace ServerPerf
             sb.AppendLine("full address:s:" + address);
             if (!string.IsNullOrEmpty(user)) sb.AppendLine("username:s:" + user);
             foreach (var l in RdpSizeLines()) sb.AppendLine(l);
-            foreach (var l in RdpSpeedLines()) sb.AppendLine(l);
+            foreach (var l in RdpSpeedLines(settings == null || settings.RdpFullLook)) sb.AppendLine(l);
             // xrdp's and Windows' certificates are self-signed. Through the tunnel SSH protects the link, so don't ask. Direct, warn about
             // the certificate (tick "Don't ask me again" the first time) so a different machine answering on that address gets noticed.
             sb.AppendLine("authentication level:i:" + (direct ? 2 : 0));
             sb.AppendLine("prompt for credentials:i:1");
-            sb.AppendLine("redirectclipboard:i:1");      // copy and paste both ways
+            sb.AppendLine("redirectclipboard:i:1");      // copy and paste both ways, text and files
+            if (settings == null || settings.RdpShareDrives)
+            {
+                sb.AppendLine("drivestoredirect:s:*");    // this PC's drives (and USB sticks plugged in later) show up inside the VM
+                sb.AppendLine("redirectdrives:i:1");
+            }
             sb.AppendLine("keyboardhook:i:1");           // Windows key, Alt+Tab and other combos go to the VM, also in a window
             sb.AppendLine("audiomode:i:2");
             try { File.WriteAllText(rdp, sb.ToString()); }

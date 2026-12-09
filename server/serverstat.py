@@ -1877,6 +1877,8 @@ SERVERPERF_PW_END
 echo "Installing xrdp (the Remote Desktop server) ..."
 apt-get update
 apt-get install -y -o DPkg::Lock::Timeout=300 xrdp
+# fuse3: lets xrdp show the PC's shared drives (~/thinclient_drives) and paste files copied on the PC
+apt-get install -y -o DPkg::Lock::Timeout=300 fuse3 || echo "(fuse3 didn't install; copying files and shared drives won't work)"
 # spice-vdagent: copy and paste (and screen resizing) in the server's VGA console viewer too
 apt-get install -y -o DPkg::Lock::Timeout=300 spice-vdagent || echo "(spice-vdagent didn't install; the VGA console just won't share the clipboard)"
 adduser xrdp ssl-cert >/dev/null 2>&1 || true
