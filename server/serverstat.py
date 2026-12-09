@@ -3243,6 +3243,9 @@ class Sampler:
         health = read_health()
         if health is not None:
             report["disk_health"] = health   # only once the root health timer is set up
+        logins = read_logins()
+        if logins is not None:
+            report["logins"] = logins   # SSH logins, kept up to date by the recorder
         self.t, self.cpu, self.io, self.net = now, cpu, io, net
         return report
 
@@ -3698,6 +3701,301 @@ def network_main(interval, stream):
         sys.stdout.flush()
 
 
+# ---------------------------------------------------------------- SSH logins
+# Login watch: who logged in over SSH, from where, and failed attempts. The
+# recorder reads sshd's lines from the journal every RECORD_INTERVAL and keeps
+# ~/serverperf/logins.json up to date; the live stream and the app read that
+# file. A login by a user name from an address it never logged in from before
+# raises an "ssh_new:USER@ADDRESS" alert for an hour (Discord, pop-up, Mute);
+# failed attempts raise one "ssh_failed" alert per burst (count over the last
+# LOGIN_FAILED_WINDOW seconds), not one per try. The first run marks every
+# login already in the journal as known, so nothing old alerts.
+LOGINS_FILE = os.path.expanduser("~/serverperf/logins.json")
+LOGINS_STATE = os.path.expanduser("~/serverperf/logins-state.json")
+SSH_IDENTS = ("sshd", "sshd-session", "sshd-auth")   # OpenSSH 9.8+ logs as sshd-session / sshd-auth
+LOGIN_KEEP_DAYS = 7          # successful logins listed this far back
+LOGIN_FAILED_KEEP = 86400    # failed attempts listed this far back
+LOGIN_FAILED_WINDOW = 600    # the ssh_failed alert counts tries in this window
+LOGIN_NEW_HOLD = 3600        # a new-address alert stays up this long
+LOGINS_STALE = 180           # older logins.json (recorder stopped) gives no alerts
+
+J_LINE_RE = re.compile(r"^(\d+(?:\.\d+)?) \S+ ([\w.-]+)(?:\[\d+\])?: (.*)$")
+SSH_ACCEPT_RE = re.compile(r"^Accepted (\S+) for (\S+) from (\S+) port (\d+)(?: ssh2)?(?::\s*(\S+)(?: (\S+))?)?")
+SSH_FAILED_RE = re.compile(r"^Failed (\S+) for (invalid user )?(.*?) from (\S+) port (\d+)")
+SSH_INVALID_RE = re.compile(r"^Invalid user (.*?) from (\S+) port (\d+)")
+SSH_CLOSED_RE = re.compile(r"^(?:Connection closed by|Disconnected from|Disconnecting) (?:authenticating|invalid) user (.*?) (\S+) port (\d+)")
+SSH_MAXAUTH_RE = re.compile(r"maximum authentication attempts exceeded for (?:invalid user )?(.*?) from (\S+) port (\d+)")
+
+
+def parse_ssh_line(msg):
+    """One sshd message -> ("ok", user, ip, port, method, key) | ("fail", user, ip, port, try?) | None."""
+    m = SSH_ACCEPT_RE.match(msg)
+    if m:
+        key = None
+        if m.group(5) and m.group(6):
+            key = "%s %s" % (m.group(5), m.group(6))   # "ED25519 SHA256:..."
+        return ("ok", m.group(2), m.group(3), m.group(4), m.group(1), key)
+    m = SSH_FAILED_RE.match(msg)
+    if m:
+        return ("fail", m.group(3), m.group(4), m.group(5), True)
+    m = SSH_INVALID_RE.match(msg)
+    if m:
+        return ("fail", m.group(1), m.group(2), m.group(3), False)
+    m = SSH_CLOSED_RE.match(msg)
+    if m:
+        return ("fail", m.group(1), m.group(2), m.group(3), False)
+    m = SSH_MAXAUTH_RE.search(msg)
+    if m:
+        return ("fail", m.group(1), m.group(2), m.group(3), False)
+    return None
+
+
+def ssh_journal_cmd(since):
+    cmd = ["journalctl", "--no-pager", "-q", "-o", "short-unix", "--since", "@%d" % int(since)]
+    for t in SSH_IDENTS:
+        cmd += ["-t", t]
+    return cmd
+
+
+def read_ssh_journal(since, use_helper=False):
+    """sshd's journal lines since an epoch time: (lines, mode, error). Reads the
+    journal directly when this user may (Ubuntu's adm group), else through the
+    root helper's read-only ssh-log action."""
+    if not use_helper:
+        exe = find_exe("journalctl")
+        if not exe:
+            return [], None, "journalctl not found"
+        try:
+            p = subprocess.run([exe] + ssh_journal_cmd(since)[1:], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            return [], None, "journalctl: %s" % e
+        err = p.stderr or ""
+        if "not seeing messages" not in err and "insufficient permissions" not in err.lower() and \
+                "No journal files were opened" not in err:
+            return p.stdout.splitlines(), "journal", None
+    sudo = find_exe("sudo")
+    if not (sudo and os.path.exists(ADMIN_HELPER)):
+        return [], None, ("this user can't read the system journal: add it to the adm group "
+                          "(sudo usermod -aG adm $USER) or run the server update to set up the admin helper")
+    try:
+        p = subprocess.run([sudo, "-n", ADMIN_HELPER, "ssh-log", str(int(since))], capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.SubprocessError) as e:
+        return [], None, "ssh-log: %s" % e
+    if p.returncode != 0:
+        msg = (p.stderr or p.stdout or "").strip().splitlines()
+        return [], None, "the admin helper couldn't read the log (%s); run the server update" % (msg[-1][:200] if msg else "code %d" % p.returncode)
+    return p.stdout.splitlines(), "helper", None
+
+
+class LoginWatcher:
+    """Reads sshd's log lines as they arrive and keeps logins.json current."""
+
+    def __init__(self, path=LOGINS_FILE, state_path=LOGINS_STATE, reader=read_ssh_journal):
+        self.path = path
+        self.state_path = state_path
+        self.reader = reader
+        self.use_helper = False
+        self.mode = None
+        self.error = None
+        self.since = None
+        self.seen_at_edge = set()   # lines at the last second read, so they aren't counted twice
+        self.logins = []            # {t, user, ip, method, key}
+        self.fails = {}             # (ip, port) -> {t, last, ip, users, tries}
+        st = _read_json(state_path, {})
+        self.known = st.get("known") if isinstance(st.get("known"), dict) else {}
+        self.new = [n for n in st.get("new") or [] if isinstance(n, dict)]
+        self.seeded = bool(st.get("seeded"))
+
+    def start(self, period=15):
+        threading.Thread(target=self.loop, args=(period,), daemon=True).start()
+        return self
+
+    def loop(self, period):
+        while True:
+            try:
+                self.poll(time.time())
+            except Exception as e:   # never take the recorder down
+                self.error = "login watch: %s" % e
+                try:
+                    self.write(time.time())
+                except OSError:
+                    pass
+            time.sleep(period)
+
+    def poll(self, now):
+        first = self.since is None
+        since = now - LOGIN_KEEP_DAYS * 86400 if first else self.since
+        lines, mode, err = self.reader(since, self.use_helper)
+        if mode == "helper":
+            self.use_helper = True
+        self.mode, self.error = mode or self.mode, err
+        if err is None:
+            self.feed(lines, now, alert=self.seeded)
+            if not self.seeded:
+                self.seeded = True   # everything in the journal so far counts as known
+                self.save_state()
+            if self.since is None:
+                self.since = since
+                self.seen_at_edge = set()
+        self.prune(now)
+        self.write(now)
+
+    def feed(self, lines, now, alert=True):
+        prev = int(self.since or 0)
+        top = self.since or 0
+        edge = set(self.seen_at_edge)
+        changed = False
+        for ln in lines:
+            m = J_LINE_RE.match(ln)
+            if not m or m.group(2) not in SSH_IDENTS:
+                continue
+            t = float(m.group(1))
+            if int(t) == prev and ln in self.seen_at_edge:
+                continue   # read last time already (--since is to the whole second)
+            if int(t) > int(top):
+                edge = set()
+            if t > top:
+                top = t
+            if int(t) == int(top):
+                edge.add(ln)
+            ev = parse_ssh_line(m.group(3))
+            if ev is None:
+                continue
+            if ev[0] == "ok":
+                _, user, ip, port, method, key = ev
+                self.logins.append({"t": t, "user": user, "ip": ip, "method": method, "key": key})
+                k = "%s@%s" % (user, ip)
+                kn = self.known.get(k)
+                if kn is None:
+                    self.known[k] = {"first": int(t), "last": int(t)}
+                    changed = True
+                    if alert:
+                        self.new.append({"user": user, "ip": ip, "t": int(t), "found": int(now),
+                                         "method": method, "key": key})
+                elif t - kn.get("last", 0) > 3600:
+                    kn["last"] = int(t)   # saved now and then, not on every login
+                    changed = True
+            else:
+                _, user, ip, port, is_try = ev
+                f = self.fails.get((ip, port))
+                if f is None:
+                    f = self.fails[(ip, port)] = {"t": t, "last": t, "ip": ip, "users": [], "tries": 0}
+                f["last"] = t
+                if user and user not in f["users"] and len(f["users"]) < 5:
+                    f["users"].append(user)
+                if is_try:
+                    f["tries"] += 1
+        self.since = top or None
+        self.seen_at_edge = edge
+        if changed:
+            self.save_state()
+
+    def prune(self, now):
+        self.logins = [x for x in self.logins if now - x["t"] < LOGIN_KEEP_DAYS * 86400]
+        for k in [k for k, f in self.fails.items() if now - f["last"] > LOGIN_FAILED_KEEP]:
+            del self.fails[k]
+        n = len(self.new)
+        self.new = [x for x in self.new if now - x.get("found", 0) < LOGIN_NEW_HOLD]
+        if len(self.new) != n:
+            self.save_state()
+
+    def save_state(self):
+        _write_json(self.state_path, {"seeded": self.seeded, "known": self.known, "new": self.new})
+
+    def report(self, now):
+        srcs = {}
+        for x in self.logins:
+            s = srcs.get((x["user"], x["ip"]))
+            if s is None:
+                s = srcs[(x["user"], x["ip"])] = {"user": x["user"], "ip": x["ip"], "kind": _ip_kind(x["ip"]),
+                                                  "count": 0, "today": 0, "first": int(x["t"]), "methods": []}
+                kn = self.known.get("%s@%s" % (x["user"], x["ip"]))
+                if kn:
+                    s["known_since"] = kn.get("first")
+            s["count"] += 1
+            if now - x["t"] < 86400:
+                s["today"] += 1
+            s["last"] = int(x["t"])
+            if x["method"] not in s["methods"]:
+                s["methods"].append(x["method"])
+            if x.get("key"):
+                s["key"] = x["key"]
+        sources = sorted(srcs.values(), key=lambda s: -s["last"])
+        new_keys = {(n["user"], n["ip"]) for n in self.new}
+        for s in sources:
+            if (s["user"], s["ip"]) in new_keys:
+                s["new"] = True
+        by_ip = {}
+        recent = 0
+        recent_ips = set()
+        for f in self.fails.values():
+            tries = max(1, f["tries"])
+            if now - f["last"] < LOGIN_FAILED_WINDOW:
+                recent += tries
+                recent_ips.add(f["ip"])
+            b = by_ip.get(f["ip"])
+            if b is None:
+                b = by_ip[f["ip"]] = {"ip": f["ip"], "kind": _ip_kind(f["ip"]), "tries": 0, "recent": 0,
+                                      "first": int(f["t"]), "last": int(f["last"]), "users": []}
+            b["tries"] += tries
+            if now - f["last"] < LOGIN_FAILED_WINDOW:
+                b["recent"] += tries
+            b["first"] = min(b["first"], int(f["t"]))
+            b["last"] = max(b["last"], int(f["last"]))
+            for u in f["users"]:
+                if u not in b["users"] and len(b["users"]) < 6:
+                    b["users"].append(u)
+        failed = sorted(by_ip.values(), key=lambda b: (-b["recent"], -b["tries"], -b["last"]))
+        return {
+            "time": int(now), "source": self.mode, "error": self.error,
+            "days": LOGIN_KEEP_DAYS, "window": LOGIN_FAILED_WINDOW,
+            "logins_today": sum(s["today"] for s in sources),
+            "sources": sources[:40],
+            "failed_recent": recent, "failed_recent_ips": len(recent_ips),
+            "failed_24h": sum(b["tries"] for b in failed), "failed_ips_24h": len(failed),
+            "failed": failed[:25],
+            "new": [dict(n) for n in self.new],
+        }
+
+    def write(self, now):
+        _write_json(self.path, self.report(now))
+
+
+def read_logins(path=LOGINS_FILE):
+    """logins.json as the recorder last wrote it, with its age; None if there is none."""
+    d = _read_json(path, {})
+    if not d:
+        return None
+    d["age_seconds"] = max(0, int(time.time() - (d.get("time") or 0)))
+    return d
+
+
+def login_alert_text(n):
+    how = n.get("method") or "?"
+    if n.get("key"):
+        how += " " + n["key"].split()[0]
+    return "New SSH login: %s from %s (%s, %s) at %s, first time from this address" % (
+        n.get("user"), n.get("ip"), {"lan": "local network", "internet": "internet"}.get(_ip_kind(n.get("ip", "")), "other"),
+        how, clock(n.get("t"), date=time.time() - (n.get("t") or 0) > 20 * 3600))
+
+
+def summarize_logins(lg, put):
+    if lg.get("error") or lg.get("age_seconds", 0) > LOGINS_STALE:
+        return   # recorder stopped or can't read the log: no alerts from old numbers
+    n = lg.get("failed_recent") or 0
+    put("ssh_failed", n)
+    top = (lg.get("failed") or [None])[0]
+    HEALTH_TEXT["ssh_failed"] = "%d failed SSH login%s in %d min from %d address%s%s" % (
+        n, "" if n == 1 else "s", (lg.get("window") or LOGIN_FAILED_WINDOW) // 60,
+        lg.get("failed_recent_ips") or 0, "" if lg.get("failed_recent_ips") == 1 else "es",
+        " (most from %s: %d tr%s as %s)" % (top["ip"], top["recent"], "y" if top["recent"] == 1 else "ies",
+                                            ", ".join(top["users"][:4]) or "?") if top and top.get("recent") else "")
+    for x in lg.get("new") or []:
+        k = "ssh_new:%s@%s" % (x.get("user"), x.get("ip"))
+        put(k, 1)
+        HEALTH_TEXT[k] = login_alert_text(x)
+
+
 # ---------------------------------------------------------------- history
 # The recorder (--record) keeps a small SQLite database on the server:
 #   samples  one row per interval, kept RAW_DAYS days
@@ -3763,6 +4061,9 @@ def summarize(r):
     up = r.get("ups")
     if up:
         summarize_ups(up, put)
+    lg = r.get("logins")
+    if lg:
+        summarize_logins(lg, put)
     put("io_read", sum(x["read_bps"] for x in r["disk_io"]))
     put("io_write", sum(x["write_bps"] for x in r["disk_io"]))
     put("net_rx", net_total(r["network"], "rx_bps"))
@@ -3891,6 +4192,7 @@ def record(interval, path, alerts_path=None):
     discord = DiscordNotifier(quiet=still_open)
     discord.started(last)
     weekly = WeeklyReporter(discord)
+    LoginWatcher().start(interval)
     s = Sampler(InstanceWatcher(max(5.0, interval)).start(), SystemWatcher().start())
     time.sleep(min(interval, 1.0))
     try:
@@ -4048,6 +4350,9 @@ DEFAULT_RULES = [
     {"metric": "ups_replace_battery:*", "warn": 1, "for": 0, "hysteresis": 0},
     {"metric": "ups_overload:*", "warn": 1, "for": 10, "hysteresis": 0},
     {"metric": "ups_lost:*", "warn": 1, "for": 60, "hysteresis": 0},
+    # SSH logins: failed tries in the last 10 minutes, and a login from a new address
+    {"metric": "ssh_failed", "warn": 20, "for": 0, "hysteresis": 10},
+    {"metric": "ssh_new:*", "warn": 1, "for": 0, "hysteresis": 0},
 ]
 
 
@@ -4379,10 +4684,12 @@ DISCORD_CATEGORIES = [
     ("raid", "RAID or drive problem"),
     ("offline", "Server offline, shutting down or restarted"),
     ("power", "Power: UPS on battery or low, a power supply lost power"),
+    ("logins", "SSH logins: a login from a new address, or a burst of failed logins"),
     ("other", "Everything else (CPU, memory, failed services, updates, iDRAC sensors)"),
 ]
 DISCORD_DEFAULTS = {"webhook": "", "categories": {"disk": True, "temps": True, "backup": True, "raid": True,
-                                                  "offline": True, "power": True, "other": False},
+                                                  "offline": True, "power": True, "logins": True,
+                                                  "other": False},
                     "cleared": True, "mention_crit": False}
 DISCORD_UA = "ServerPerf (https://github.com/Fultzy/SSHStats_Local, 1.0)"
 
@@ -4397,6 +4704,8 @@ def discord_category(key):
         return "backup"
     if key.startswith("ups_") or key.startswith("psu"):
         return "power"
+    if key.startswith("ssh_"):
+        return "logins"
     if key.split(":")[0] in ("raid", "drive", "drive_err", "raid_ctrl", "raid_battery", "health_age"):
         return "raid"
     return "other"
@@ -4571,11 +4880,17 @@ class DiscordNotifier:
             quiet.pop(e["key"], None)
             msg = e.get("message") or e["key"]
             if e["event"] == "cleared":
+                if e["key"].startswith("ssh_new:"):
+                    continue   # the hour is up, nothing went back to normal
                 if self.cfg.get("cleared") and not e.get("muted"):
-                    if e["key"].startswith("ups_on_battery:"):
+                    if e["key"] == "ssh_failed":
+                        lines.append("✅ Failed SSH logins have calmed down")
+                    elif e["key"].startswith("ups_on_battery:"):
                         lines.append("✅ Power is back: UPS %s is on mains power again" % e["key"].split(":", 1)[1])
                     else:
                         lines.append("✅ Back to normal: %s" % msg)
+            elif e["key"].startswith("ssh_") and e["level"] == "warn":
+                lines.append("%s %s" % ("\U0001F511" if e["key"].startswith("ssh_new:") else "\U0001F6AB", msg))
             elif e["level"] == "crit":
                 lines.append("\U0001F534 **CRITICAL**: %s" % msg)
                 mention = mention or self.cfg.get("mention_crit", False)
@@ -5435,6 +5750,7 @@ def main():
     ap.add_argument("--recv", action="store_true", help="unpack a tar stream into a folder (header JSON line first; for the desktop app)")
     ap.add_argument("--send", action="store_true", help="write a tar of some items to stdout (header JSON line first; for the desktop app)")
     ap.add_argument("--network", action="store_true", help="network interfaces, connections and listening ports as JSON (with --stream: one line per interval; for the Network tab)")
+    ap.add_argument("--logins", action="store_true", help="read SSH logins and failed attempts from the journal now and print them as JSON (the recorder keeps %s)" % LOGINS_FILE)
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
@@ -5545,6 +5861,13 @@ def main():
             network_main(args.interval or 2, args.stream)
         except (KeyboardInterrupt, BrokenPipeError):
             pass
+        return
+    if args.logins:
+        w = LoginWatcher(path=None)
+        w.save_state = lambda: None   # look only: known addresses are the recorder's to keep
+        w.write = lambda now: None
+        w.poll(time.time())
+        print(json.dumps(w.report(time.time()), indent=2))
         return
     if args.backups:
         print(json.dumps(backups_report(), separators=(",", ":")))

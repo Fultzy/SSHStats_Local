@@ -188,6 +188,8 @@ namespace ServerPerf
             Tuple.Create("ups_replace_battery:*", "UPS battery needs replacing", ""),
             Tuple.Create("ups_overload:*", "UPS overloaded", ""),
             Tuple.Create("ups_lost:*", "Lost contact with the UPS", ""),
+            Tuple.Create("ssh_failed", "Failed SSH logins in 10 minutes", "tries"),
+            Tuple.Create("ssh_new:*", "SSH login from a new address", ""),
         };
 
         class AlertRow
