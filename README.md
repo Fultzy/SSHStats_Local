@@ -614,6 +614,31 @@ left alone and simply read.
   **What would happen?** in Settings lists what a shutdown would stop right now
   without doing anything (`serverperf-admin ups-shutdown --dry-run`).
 
+## SSH login watch
+
+The Overview (app, console and web dashboard) has an **SSH logins** card: who
+logged in over SSH in the last 7 days, grouped by user and address (the app
+itself logs in often, so each address is one row with a count), and failed
+tries in the last 24 hours by address, with the user names they tried.
+
+The recorder service reads sshd's lines from the system journal every 15 s and
+keeps `~/serverperf/logins.json`. Two alerts come from it (Settings > Alerts,
+Discord category "SSH logins", and the Mute button all work as for any alert):
+
+- **SSH login from a new address**: the first time a user name logs in from an
+  address it never used before. It stays up for an hour, then clears on its own.
+  Addresses already in the journal when login watch first runs count as known,
+  so installing it doesn't alert about your own PC.
+- **Failed SSH logins**: 20 or more failed tries in 10 minutes (change the
+  number in Settings). One alert per burst, with the counts and the busiest
+  address, not one per try; it clears once the tries die down.
+
+Known user/address pairs are kept in `~/serverperf/logins-state.json`; delete
+that file to start over. `python3 ~/serverperf/serverstat.py --logins` prints
+what the journal holds right now. The recorder gets journal access through
+`SupplementaryGroups=systemd-journal` in its unit; on older installs it falls
+back to the admin helper's read-only `ssh-log` action.
+
 ## Web dashboard (any browser)
 
 The server also serves a read-only dashboard you can open in any browser on your

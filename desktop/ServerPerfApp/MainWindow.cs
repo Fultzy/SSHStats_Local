@@ -616,6 +616,8 @@ namespace ServerPerf
             if (ipmi != null) cards.Children.Add(IpmiCard(ipmi));
             var ups = Json.Obj(d, "ups");
             if (ups != null) cards.Children.Add(UpsCard(ups));
+            var logins = Json.Obj(d, "logins");
+            if (logins != null) cards.Children.Add(LoginsCard(logins));
             var sysInfo = Json.Obj(d, "system");
             if (sysInfo != null) cards.Children.Add(SystemCard(sysInfo));
 

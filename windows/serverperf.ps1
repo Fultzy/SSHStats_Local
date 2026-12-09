@@ -435,6 +435,26 @@ function Build-Frame($d, [int]$width, [int]$height = 1000) {
         }
     }
 
+    # SSH logins (kept by the server's recorder): one line, so the screen doesn't jump.
+    $lg = $d.logins
+    if ($lg) {
+        NL; NL; W ' LOGINS' 'Cyan'
+        if ($lg.error) { W (' cannot read the log: {0}' -f $lg.error) 'Yellow' }
+        else {
+            $newl = @($lg.new | Where-Object { $_ })
+            if ($newl.Count -gt 0) { W (' NEW: {0}  ' -f (($newl | ForEach-Object { '{0} from {1}' -f $_.user, $_.ip }) -join ', ')) 'Yellow' }
+            $src = @($lg.sources | Where-Object { $_ })
+            if ($src.Count -gt 0) {
+                $s0 = $src[0]
+                $mins = [math]::Max(0, [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $s0.last) / 60))
+                W (' {0}@{1} last {2} min ago' -f $s0.user, $s0.ip, $mins) 'Gray'
+                if ($src.Count -gt 1) { W (' (+{0} more)' -f ($src.Count - 1)) 'DarkGray' }
+            } else { W ' no logins in 7 days' 'DarkGray' }
+            W ('   failed {0} in 10 min' -f $lg.failed_recent) $(if ($lg.failed_recent -ge 20) { 'Red' } elseif ($lg.failed_recent -gt 0) { 'Yellow' } else { 'DarkGray' })
+            W (', {0} in 24 h' -f $lg.failed_24h) 'DarkGray'
+        }
+    }
+
     # Failed services and pending updates.
     $sy = $d.system
     if ($sy) {
