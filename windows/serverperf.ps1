@@ -1,3 +1,4 @@
+# Update test: this comment only exists to give the updater something new to install.
 <#
 .SYNOPSIS
   Live console dashboard for a Linux server, streamed over SSH.
