@@ -95,6 +95,7 @@ namespace ServerPerf
                 if (string.IsNullOrEmpty(server) && !AskServer()) { ExitApp(); return; }
                 Connect();
                 SyncWatches();
+                StartUpdateChecks();
             }));
         }
 

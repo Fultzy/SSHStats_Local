@@ -96,6 +96,30 @@ Python 3 ships with Ubuntu, so nothing else is needed.
    Open a new terminal afterwards so the PATH change applies everywhere.
    Or copy the `windows` folder anywhere by hand.
 
+## Updating from the app
+
+The desktop app checks GitHub's `main` branch every 10 minutes (and when you
+bring its window up). When this PC or one of your servers is behind, a yellow
+**Update** button breathes in the title bar. Press it and it:
+
+1. updates each server that needs it, over the app's SSH connection, with live
+   output. It runs `sudo serverperf-admin self-update`: the root helper asks
+   GitHub for the newest commit on `main`, downloads `install.sh` of exactly
+   that commit from this repository, and runs it for you, keeping the options
+   you installed with (`--no-web` and so on). No password prompt, and nothing
+   else (no branch, no URL) can be passed in.
+2. updates this PC: ServerPerf closes, `install.ps1` of the same commit runs in a
+   PowerShell window, swaps in the new app and starts it again. If GitHub is
+   still building the new app after a merge (about 5 minutes), it waits for that
+   first.
+
+Settings > **ServerPerf updates** shows what's installed where, with **Check
+now**. Both installers now write down the commit they installed
+(`~/serverperf/version.json` on the server, `$HOME\serverperf\installed.json`
+and the `.exe`'s version on the PC), which is what the check compares. A server
+installed before this needs the `ssh -t ... install.sh | bash` line above once;
+after that the button does it.
+
 ## Usage
 
 ```

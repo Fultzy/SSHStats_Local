@@ -44,6 +44,10 @@ can't be used for anything else:
                               them TIMEOUT seconds (30-600)
   ups-shutdown --dry-run      list what a low-battery shutdown would do, without doing it
                               (NUT's upsmon runs it as root without --dry-run for the real thing)
+  self-update                 update ServerPerf on this server to the newest commit on GitHub's
+                              main branch (output streams live): fetches install.sh of that exact
+                              commit from the fixed repository and runs it for you, keeping the
+                              options you installed with. No branch or URL can be passed in.
 """
 import hashlib
 import json
@@ -95,7 +99,7 @@ def run(cmd, timeout=120):
         return 1, str(e)
 
 
-def stream(cmd):
+def stream(cmd, env=None):
     """Run a long command, passing each output line on as {"line": ...}. If the
     connection drops halfway, the command still finishes (apt must never be cut
     off mid-install); everything also goes to /var/log/serverperf-admin.log."""
@@ -108,7 +112,7 @@ def stream(cmd):
     if log:
         log.write("==== %s\n" % " ".join(cmd))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         universal_newlines=True, env=ENV, start_new_session=True)
+                         universal_newlines=True, env=env or ENV, start_new_session=True)
     for line in p.stdout:
         line = line.rstrip("\n")
         if log:
@@ -804,6 +808,61 @@ def ups_shutdown(dry):
     return out(True, "shutting down")
 
 
+# ------------------------------------------------------------ self-update
+REPO = "Fultzy/SSHStats_Local"
+# Options install.sh may be given again on an update (saved in ~/serverperf/version.json).
+KEEP_OPTS = ("--no-recorder", "--no-health", "--no-ipmi", "--no-controls", "--no-web", "--no-discord-bot")
+
+
+def github_get(url, accept, limit=4 << 20):
+    req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "serverperf-admin"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read(limit + 1)[:limit + 1]
+
+
+def self_update(user):
+    import fcntl
+    try:
+        lock = open("/run/serverperf-update.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return out(False, "an update is already running on this server")
+    try:
+        commit = github_get("https://api.github.com/repos/%s/commits/main" % REPO, "application/vnd.github.sha").decode().strip()
+    except Exception as e:  # noqa: BLE001 - any network trouble ends up here
+        return out(False, "could not ask GitHub for the newest version: %s" % e)
+    if not re.match(r"^[0-9a-f]{40}$", commit):
+        return out(False, "GitHub gave an unexpected answer for the newest commit")
+    line("Updating to commit %s (main)" % commit[:7])
+    try:
+        script = github_get("https://raw.githubusercontent.com/%s/%s/server/install.sh" % (REPO, commit), "text/plain")
+    except Exception as e:  # noqa: BLE001
+        return out(False, "could not download install.sh: %s" % e)
+    if len(script) > (4 << 20) or not script.startswith(b"#!/bin/bash"):
+        return out(False, "the downloaded install.sh doesn't look right, so nothing was changed")
+    opts = []
+    try:
+        with open(os.path.join(os.path.expanduser("~" + user), "serverperf", "version.json")) as f:
+            saved = json.load(f).get("options") or []
+        opts = [o for o in saved if o in KEEP_OPTS]
+    except (OSError, ValueError, AttributeError):
+        pass
+    if opts:
+        line("Keeping your install options: " + " ".join(opts))
+    work = tempfile.mkdtemp(prefix="serverperf-update-")   # root-only (0700)
+    try:
+        path = os.path.join(work, "install.sh")
+        with open(path, "wb") as f:
+            f.write(script)
+        env = dict(ENV, SP_AS_USER=user)
+        code = stream(["bash", path, "--branch", "main", "--commit", commit] + opts, env=env)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if code != 0:
+        return out(False, "install.sh stopped with exit code %d (see the lines above)" % code, commit=commit)
+    return out(True, "ServerPerf on this server is now at commit %s" % commit[:7], commit=commit)
+
+
 def main(argv):
     if os.geteuid() != 0:
         return out(False, "serverperf-admin must run as root (through sudo)")
@@ -1070,6 +1129,12 @@ def main(argv):
             # The real thing is only for NUT's upsmon; from the app use reboot/shutdown.
             return out(False, "only ups-shutdown --dry-run can be run from here")
         return ups_shutdown(False)
+
+    if act == "self-update":
+        user = os.environ.get("SUDO_USER") or ""
+        if args or user == "root" or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user):
+            return out(False, "run it as: sudo serverperf-admin self-update (from your own user, no arguments)")
+        return self_update(user)
 
     return out(False, "unknown action %r" % act)
 

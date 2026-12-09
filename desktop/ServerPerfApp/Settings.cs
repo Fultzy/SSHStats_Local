@@ -240,6 +240,7 @@ namespace ServerPerf
             hint.Margin = new Thickness(0, 6, 0, 0);
             body.Children.Add(hint);
             settingsCards.Children.Add(win);
+            settingsCards.Children.Add(BuildUpdatesCard());
 
             // Remote desktop size
             var rdpCard = TitledCard("Remote desktop", null, Theme.Green, out body, "For the Desktop button on VMs. Saved on this PC.");

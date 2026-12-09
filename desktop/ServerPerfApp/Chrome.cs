@@ -97,6 +97,8 @@ namespace ServerPerf
             maxButton = CaptionButton("\uE922", "Maximize", ToggleMaximize);
             var close = CaptionButton("\uE8BB", "Close to tray", Close);
             close.Tag = "close";
+            // The Update button only shows when GitHub has something newer (SelfUpdate.cs).
+            buttons.Children.Add(BuildUpdateButton());
             buttons.Children.Add(min);
             buttons.Children.Add(maxButton);
             buttons.Children.Add(close);
