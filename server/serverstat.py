@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Update test: this comment only exists to give the updater something new to install.
 """serverstat.py - report this Linux machine's health as JSON.
 
 No dependencies beyond Python 3.6+ standard library. Reads /proc and /sys,

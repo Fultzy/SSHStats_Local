@@ -15,6 +15,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
+// Update test: this comment only exists to give the updater something new to install.
 namespace ServerPerf
 {
     /// <summary>What's installed where, and what GitHub's main branch has.</summary>
