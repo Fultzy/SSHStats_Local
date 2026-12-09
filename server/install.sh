@@ -8,7 +8,7 @@
 # From Windows PowerShell, in one line:
 #   ssh -t you@server "curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash"
 #
-# Options (after "bash -s --"):  --branch NAME   --no-recorder   --no-health   --no-ipmi   --no-controls
+# Options (after "bash -s --"):  --branch NAME   --commit SHA   --no-recorder   --no-health   --no-ipmi   --no-controls
 #                                --no-web   --web-port N   --web-password (set a new one)   --no-discord-bot
 #                                --discord-bot-setup (paste a Discord bot token now)   --uninstall
 #
@@ -29,10 +29,12 @@ WEB_NEWPW=0
 DBOT=1
 DBOT_SETUP=0
 UNINSTALL=0
+COMMIT_ARG=
 OPTS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --branch) BRANCH="$2"; shift 2 ;;
+        --commit) COMMIT_ARG="$2"; shift 2 ;;
         --no-recorder) RECORDER=0; OPTS+=("--no-recorder"); shift ;;
         --no-health) HEALTH=0; OPTS+=("--no-health"); shift ;;
         --no-ipmi) IPMI=0; OPTS+=("--no-ipmi"); shift ;;
@@ -68,7 +70,9 @@ fi
 # Pin everything to one commit, so the files all match and GitHub's raw cache
 # (a few minutes behind right after a merge) can't hand out old copies.
 COMMIT=""
-if [[ "$BRANCH" =~ ^[0-9a-f]{40}$ ]]; then
+if [[ "$COMMIT_ARG" =~ ^[0-9a-f]{40}$ ]]; then
+    COMMIT="$COMMIT_ARG"
+elif [[ "$BRANCH" =~ ^[0-9a-f]{40}$ ]]; then
     COMMIT="$BRANCH"
 else
     COMMIT="$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/Fultzy/SSHStats_Local/commits/$BRANCH" 2>/dev/null || true)"

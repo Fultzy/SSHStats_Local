@@ -855,7 +855,7 @@ def self_update(user):
         with open(path, "wb") as f:
             f.write(script)
         env = dict(ENV, SP_AS_USER=user)
-        code = stream(["bash", path, "--branch", commit] + opts, env=env)
+        code = stream(["bash", path, "--branch", "main", "--commit", commit] + opts, env=env)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if code != 0:
