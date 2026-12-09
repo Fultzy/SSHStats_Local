@@ -44,6 +44,15 @@ can't be used for anything else:
                               them TIMEOUT seconds (30-600)
   ups-shutdown --dry-run      list what a low-battery shutdown would do, without doing it
                               (NUT's upsmon runs it as root without --dry-run for the real thing)
+  security-status             read-only: firewall (ufw) state and rules, listening ports with their
+                              programs, and sshd's effective login settings
+  ssh-set ID on|off           harden one sshd setting (ID: password root empty pubkey tries x11) in
+                              /etc/ssh/sshd_config.d/01-serverperf.conf, or remove that line again.
+                              Checked with sshd -t; "password on" is refused unless your key works.
+  ssh-reset                   remove every SSH setting ServerPerf made
+  ssh-confirm                 keep the last SSH change (the app calls it from a NEW connection; without
+                              it the change undoes itself after 3 minutes)
+  ssh-revert                  undo an SSH change that hasn't been confirmed yet
   self-update                 update ServerPerf on this server to the newest commit on GitHub's
                               main branch (output streams live): fetches install.sh of that exact
                               commit from the fixed repository and runs it for you, keeping the
@@ -863,6 +872,721 @@ def self_update(user):
     return out(True, "ServerPerf on this server is now at commit %s" % commit[:7], commit=commit)
 
 
+# ------------------------------------------------------------ firewall + SSH (Security window)
+# security-status is read-only. ssh-set / ssh-reset change sshd only through
+# one drop-in, /etc/ssh/sshd_config.d/01-serverperf.conf, and every change is
+# checked with "sshd -t" first. A change also arms a 3-minute timer that puts
+# the old drop-in back unless the app proves it can still log in, by opening
+# a brand-new SSH connection and calling ssh-confirm. So a change that would
+# lock you out undoes itself.
+SSH_DROPIN = "/etc/ssh/sshd_config.d/01-serverperf.conf"
+SSH_STATE = "/etc/serverperf/ssh-pending.json"
+SSH_REVERT_UNIT = "serverperf-ssh-revert"
+SSH_REVERT_SECS = 180
+HELPER_PATH = "/usr/local/lib/serverperf/serverperf-admin"
+BRIDGE_RE = re.compile(r"^(incusbr|lxdbr|virbr|docker|br-|cni|podman|veth|tap|lxcbr)")
+
+# id -> (sshd keyword(s) and the hardened values written to the drop-in)
+SSH_FIXES = {
+    "password": [("PasswordAuthentication", "no"), ("KbdInteractiveAuthentication", "no")],
+    "root": [("PermitRootLogin", "no")],
+    "empty": [("PermitEmptyPasswords", "no")],
+    "pubkey": [("PubkeyAuthentication", "yes")],
+    "tries": [("MaxAuthTries", "3")],
+    "x11": [("X11Forwarding", "no")],
+}
+
+# Ports that shouldn't be reachable from every machine on the network.
+RISKY_PORTS = {
+    21: ("FTP (passwords sent in the clear)", "warn"), 23: ("Telnet (no encryption at all)", "crit"),
+    25: ("mail server (SMTP)", "warn"), 111: ("rpcbind (NFS helper)", "warn"), 139: ("Windows file sharing (SMB)", "warn"),
+    445: ("Windows file sharing (SMB)", "warn"), 623: ("IPMI", "warn"), 2049: ("NFS file sharing", "warn"),
+    2375: ("Docker API without encryption (root access to the server)", "crit"), 2376: ("Docker API", "warn"),
+    3306: ("MySQL / MariaDB database", "warn"), 3389: ("remote desktop (RDP)", "warn"), 5432: ("PostgreSQL database", "warn"),
+    5900: ("VNC remote desktop", "warn"), 5901: ("VNC remote desktop", "warn"), 6379: ("Redis database", "warn"),
+    8443: ("Incus API", "warn"), 9200: ("Elasticsearch", "warn"), 11211: ("memcached", "warn"), 27017: ("MongoDB database", "warn"),
+}
+PORT_NAMES = {22: "SSH", 53: "DNS", 67: "DHCP", 68: "DHCP", 80: "web (HTTP)", 123: "time (NTP)", 443: "web (HTTPS)",
+              631: "printing (CUPS)", 5353: "mDNS / Avahi", 8443: "Incus API", 9090: "Cockpit", 3493: "UPS (NUT)",
+              19999: "Netdata", 51820: "WireGuard"}
+
+
+def sudo_user():
+    user = os.environ.get("SUDO_USER") or ""
+    return user if re.match(r"^[a-z_][a-z0-9_.-]{0,31}$", user) and user != "root" else ""
+
+
+def sshd_exe():
+    return shutil.which("sshd", path=ENV["PATH"] + ":/usr/sbin")
+
+
+def sshd_effective(user=None):
+    """sshd -T: the settings sshd really uses, after every Include and default."""
+    exe = sshd_exe()
+    if not exe:
+        return None, "sshd isn't installed"
+    os.makedirs("/run/sshd", exist_ok=True)   # sshd -T refuses to run without it
+    cmd = [exe, "-T"]
+    if user:
+        cmd += ["-C", "user=%s,host=localhost,addr=127.0.0.1" % user]
+    code, text = run(cmd, timeout=30)
+    if code != 0:
+        return None, text.strip()[-400:]
+    conf = {}
+    for ln in text.splitlines():
+        k, _, v = ln.partition(" ")
+        k = k.lower()
+        if k in ("listenaddress", "authorizedkeysfile", "allowusers", "allowgroups", "denyusers"):
+            conf[k] = (conf[k] + " " + v) if k in conf else v
+        else:
+            conf.setdefault(k, v)
+    return conf, None
+
+
+def ssh_includes_dropins():
+    try:
+        with open("/etc/ssh/sshd_config") as f:
+            text = f.read()
+    except OSError:
+        return False, False
+    inc = bool(re.search(r"^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf\b", text, re.M | re.I))
+    match = bool(re.search(r"^\s*Match\s", text, re.M | re.I))
+    for p in sorted(os.listdir("/etc/ssh/sshd_config.d")) if os.path.isdir("/etc/ssh/sshd_config.d") else []:
+        try:
+            with open(os.path.join("/etc/ssh/sshd_config.d", p)) as f:
+                match = match or bool(re.search(r"^\s*Match\s", f.read(), re.M | re.I))
+        except OSError:
+            pass
+    return inc, match
+
+
+def read_dropin():
+    """Our drop-in as an ordered list of (keyword, value)."""
+    try:
+        with open(SSH_DROPIN) as f:
+            text = f.read()
+    except OSError:
+        return None
+    rows = []
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln and not ln.startswith("#"):
+            k, _, v = ln.partition(" ")
+            rows.append((k, v.strip()))
+    return rows
+
+
+def dropin_text(rows):
+    return ("# Written by the ServerPerf app (Security window). Delete this file to undo all of it,\n"
+            "# then: sudo systemctl reload ssh\n" + "".join("%s %s\n" % kv for kv in rows))
+
+
+def where_set(keyword):
+    """Which sshd config files set this keyword (first one wins for most keywords)."""
+    files = []
+    d = "/etc/ssh/sshd_config.d"
+    for p in ([os.path.join(d, x) for x in sorted(os.listdir(d)) if x.endswith(".conf")] if os.path.isdir(d) else []) + ["/etc/ssh/sshd_config"]:
+        try:
+            with open(p) as f:
+                if re.search(r"^\s*%s\s" % re.escape(keyword), f.read(), re.M | re.I):
+                    files.append(p)
+        except OSError:
+            pass
+    return files
+
+
+def authorized_keys(user, conf):
+    """How many usable keys the user's authorized_keys file(s) hold."""
+    import pwd
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        return 0, []
+    files, count = [], 0
+    for spec in (conf.get("authorizedkeysfile") or ".ssh/authorized_keys").split():
+        if spec == "none":
+            continue
+        p = spec.replace("%h", pw.pw_dir).replace("%u", user).replace("%U", str(pw.pw_uid)).replace("%%", "%")
+        if not p.startswith("/"):
+            p = os.path.join(pw.pw_dir, p)
+        try:
+            with open(p) as f:
+                n = sum(1 for ln in f if re.search(r"(^|\s)(ssh-(rsa|ed25519|dss)|ecdsa-sha2-\S+|sk-\S+@openssh\.com)\s+AAAA", ln)
+                        and not ln.lstrip().startswith("#"))
+        except OSError:
+            continue
+        files.append({"path": p, "keys": n})
+        count += n
+    return count, files
+
+
+def ssh_log(days=30):
+    """Recent sshd log lines about logins (journal, else /var/log/auth.log)."""
+    pat = r"Accepted |Failed password|Invalid user|authentication failure"
+    base = ["journalctl", "--no-pager", "-o", "short-iso", "--since", "-%dd" % days,
+            "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session"]
+    code, text = run(base + ["-g", pat], timeout=40)
+    if code not in (0, 1) or "--grep" in text and "not supported" in text:
+        code, text = run(base, timeout=60)
+    lines = [l for l in text.splitlines() if re.search(pat, l)]
+    if not lines:
+        for p in ("/var/log/auth.log", "/var/log/secure"):
+            try:
+                with open(p, errors="replace") as f:
+                    lines = [l.rstrip("\n") for l in f if "sshd" in l and re.search(pat, l)]
+                break
+            except OSError:
+                pass
+    return lines[-20000:]
+
+
+def login_facts(user, lines):
+    facts = {"key_login": None, "password_logins": 0, "password_users": [], "root_logins": 0, "failed_24h": 0}
+    day_ago = time.time() - 86400
+    pw_users = set()
+    for ln in lines:
+        m = re.search(r"Accepted (\S+) for (\S+) from (\S+)", ln)
+        if m:
+            how, who, ip = m.groups()
+            if who == user and how == "publickey":
+                facts["key_login"] = {"when": ln.split(" ", 1)[0], "from": ip}
+            if how in ("password", "keyboard-interactive/pam"):
+                facts["password_logins"] += 1
+                pw_users.add(who)
+            if who == "root":
+                facts["root_logins"] += 1
+            continue
+        if "Failed password" in ln or "Invalid user" in ln:
+            stamp = ln.split(" ", 1)[0]
+            try:
+                import datetime
+                t = datetime.datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
+            except ValueError:
+                t = time.time()
+            if t >= day_ago:
+                facts["failed_24h"] += 1
+    facts["password_users"] = sorted(pw_users)[:10]
+    return facts
+
+
+def ssh_pending():
+    try:
+        with open(SSH_STATE) as f:
+            st = json.load(f)
+        if isinstance(st, dict) and st.get("at"):
+            st["left"] = max(0, int(st["at"] + SSH_REVERT_SECS - time.time()))
+            return st
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def ssh_checks(conf, ours, user, keys, facts):
+    """One row per setting: what it is now, what it should be, and whether the app can fix it."""
+    ours = dict((k.lower(), v) for k, v in (ours or []))
+    rows = []
+
+    def row(cid, title, value, state, why, good):
+        keyword = SSH_FIXES[cid][0][0]
+        r = {"id": cid, "title": title, "setting": keyword, "value": value, "state": state, "why": why,
+             "want": " / ".join("%s %s" % kv for kv in SSH_FIXES[cid]), "ours": keyword.lower() in ours,
+             "can_fix": state != "ok", "blocked": None}
+        if not good and cid == "password":
+            if not user:
+                r["blocked"] = "can't tell which user the app logs in as"
+            elif keys == 0:
+                r["blocked"] = "%s has no keys in authorized_keys, so turning passwords off would lock you out" % user
+            elif not facts.get("key_login"):
+                r["blocked"] = ("no key login for %s found in the last 30 days of logs, so it isn't proven that your key works" % user)
+            elif conf.get("pubkeyauthentication") != "yes":
+                r["blocked"] = "key logins are off; turn them on first"
+        rows.append(r)
+
+    pw = conf.get("passwordauthentication", "yes")
+    kbd = conf.get("kbdinteractiveauthentication", "no")
+    pam = conf.get("usepam", "no")
+    pw_on = pw == "yes" or (kbd == "yes" and pam == "yes")
+    row("password", "Password logins", "PasswordAuthentication %s, KbdInteractiveAuthentication %s" % (pw, kbd),
+        "warn" if pw_on else "ok",
+        "Anyone who can reach port %s can keep guessing passwords. With passwords off, only your SSH key gets in." % conf.get("port", "22")
+        if pw_on else "Only SSH keys can log in.", not pw_on)
+    root = conf.get("permitrootlogin", "prohibit-password")
+    root_state = "warn" if root == "yes" else "info" if root in ("prohibit-password", "without-password", "forced-commands-only") else "ok"
+    row("root", "Root logins", "PermitRootLogin " + root, root_state,
+        "root can log in with a password." if root == "yes" else
+        "root can log in with a key. You log in as %s and use sudo, so root logins can be turned off." % (user or "your user")
+        if root_state == "info" else "root can't log in over SSH.", root == "no")
+    empty = conf.get("permitemptypasswords", "no")
+    row("empty", "Empty passwords", "PermitEmptyPasswords " + empty, "crit" if empty == "yes" else "ok",
+        "Accounts without a password can log in!" if empty == "yes" else "Accounts without a password can't log in.", empty == "no")
+    pk = conf.get("pubkeyauthentication", "yes")
+    row("pubkey", "Key logins", "PubkeyAuthentication " + pk, "ok" if pk == "yes" else "crit",
+        "SSH keys work (that's how the app logs in)." if pk == "yes" else "SSH keys are turned off.", pk == "yes")
+    try:
+        tries = int(conf.get("maxauthtries", "6"))
+    except ValueError:
+        tries = 6
+    row("tries", "Tries per connection", "MaxAuthTries %d" % tries, "info" if tries > 4 else "ok",
+        "Each connection may try %d passwords or keys before it's cut off; 3 slows down guessing." % tries, tries <= 4)
+    x11 = conf.get("x11forwarding", "no")
+    row("x11", "X11 forwarding", "X11Forwarding " + x11, "info" if x11 == "yes" else "ok",
+        "Lets SSH show Linux windows on another screen. Rarely needed on a server." if x11 == "yes" else "Off.", x11 == "no")
+    return rows
+
+
+def ssh_status():
+    user = sudo_user()
+    conf, err = sshd_effective(user or None)
+    if conf is None:
+        return {"installed": bool(sshd_exe()), "error": err}
+    inc, match = ssh_includes_dropins()
+    ours = read_dropin()
+    keys, kfiles = authorized_keys(user, conf) if user else (0, [])
+    facts = login_facts(user, ssh_log())
+    code, f2b = run(["systemctl", "is-active", "fail2ban"], timeout=10)
+    return {"installed": True, "user": user, "port": conf.get("port"), "listen": conf.get("listenaddress"),
+            "allow_users": conf.get("allowusers"), "auth_methods": conf.get("authenticationmethods"),
+            "include_ok": inc, "match_blocks": match, "dropin": SSH_DROPIN if ours is not None else None,
+            "ours": [{"setting": k, "value": v} for k, v in (ours or [])], "keys": keys, "key_files": kfiles,
+            "logins": facts, "fail2ban": f2b.strip() == "active", "pending": ssh_pending(),
+            "checks": ssh_checks(conf, ours, user, keys, facts)}
+
+
+# -- firewall
+def parse_ufw_tuples():
+    rules = []
+    for path, v6 in (("/etc/ufw/user.rules", False), ("/etc/ufw/user6.rules", True)):
+        try:
+            with open(path) as f:
+                text = f.read()
+        except OSError:
+            continue
+        for ln in text.splitlines():
+            if not ln.startswith("### tuple ### "):
+                continue
+            parts = ln[len("### tuple ### "):].split()
+            comment = ""
+            if parts and parts[-1].startswith("comment="):
+                try:
+                    comment = bytes.fromhex(parts.pop()[8:]).decode("utf-8", "replace")
+                except ValueError:
+                    comment = ""
+            if len(parts) == 9:
+                action, proto, dport, dst, sport, src, dapp, sapp, direction = parts
+            elif len(parts) == 7:
+                action, proto, dport, dst, sport, src, direction = parts
+                dapp = sapp = "-"
+            else:
+                continue
+            route = action.startswith("route:")
+            action = action.split(":", 1)[-1].split("_")[0]   # allow / deny / reject / limit (_log dropped)
+            iface_in = iface_out = None
+            for d in direction.split("!"):
+                if d.startswith("in_"):
+                    iface_in = d[3:]
+                elif d.startswith("out_"):
+                    iface_out = d[4:]
+            dirn = "out" if direction.split("!")[0].startswith("out") else "in"
+            rules.append({"action": action, "proto": proto, "port": dport, "dst": dst, "sport": sport, "src": src,
+                          "app": None if dapp == "-" else dapp.replace("%20", " "), "dir": dirn, "iface_in": iface_in,
+                          "iface_out": iface_out, "route": route, "v6": v6, "comment": comment})
+    # A rule added for both IPv4 and IPv6 shows once.
+    merged, seen = [], {}
+    any4, any6 = ("0.0.0.0/0",), ("::/0",)
+    for r in rules:
+        key = (r["action"], r["proto"], r["port"], r["sport"], r["app"], r["dir"], r["iface_in"], r["iface_out"], r["route"],
+               "any" if r["src"] in any4 + any6 else r["src"], "any" if r["dst"] in any4 + any6 else r["dst"])
+        if key in seen:
+            seen[key]["v6"] = "both"
+            continue
+        r["v6"] = "v6" if r["v6"] else "v4"
+        seen[key] = r
+        merged.append(r)
+    has6 = any(r["v6"] != "v4" for r in merged)
+    for r in merged:
+        if not has6 and r["v6"] == "v4":
+            r["v6"] = "both"       # IPv6 is off in ufw: nothing to say
+        r["text"] = ufw_rule_text(r)
+        r["vm_network"] = bool(r["route"] or BRIDGE_RE.match(r["iface_in"] or "") or BRIDGE_RE.match(r["iface_out"] or ""))
+    return merged
+
+
+def ufw_rule_text(r):
+    anyw = ("0.0.0.0/0", "::/0", "any")
+    what = r["app"] or ("all ports" if r["port"] == "any" else "port " + r["port"].replace(":", "-"))
+    if r["proto"] != "any" and not r["app"]:
+        what += "/" + r["proto"]
+    src = "anywhere" if r["src"] in anyw else r["src"]
+    t = "%s%s %s from %s" % ("forward: " if r["route"] else "", r["action"], what, src)
+    if r["dst"] not in anyw:
+        t += " to " + r["dst"]
+    if r["iface_in"]:
+        t += " in on " + r["iface_in"]
+    if r["iface_out"]:
+        t += " out on " + r["iface_out"]
+    if r["dir"] == "out" and not r["route"]:
+        t += " (outgoing)"
+    if r["v6"] in ("v4", "v6"):
+        t += " (IPv%s only)" % r["v6"][1]
+    if r["comment"]:
+        t += "  # " + r["comment"]
+    return t
+
+
+def port_in(spec, port):
+    if spec in ("any", None):
+        return True
+    for part in spec.split(","):
+        a, _, b = part.partition(":")
+        try:
+            if (int(a) <= port <= int(b)) if b else int(a) == port:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def ufw_state():
+    exe = shutil.which("ufw", path=ENV["PATH"])
+    if not exe:
+        return None
+    code, text = run([exe, "status", "verbose"], timeout=30)
+    active = bool(re.search(r"^Status:\s*active", text, re.M))
+    dflt = {}
+    m = re.search(r"^Default:\s*(.+)$", text, re.M)
+    if m:
+        for part in m.group(1).split(","):
+            mm = re.match(r"\s*(\S+)\s+\((\w+)\)", part)
+            if mm:
+                dflt[mm.group(2)] = mm.group(1)
+    if not dflt:
+        try:
+            with open("/etc/default/ufw") as f:
+                for ln in f:
+                    mm = re.match(r'DEFAULT_(INPUT|OUTPUT|FORWARD)_POLICY="?(\w+)', ln)
+                    if mm:
+                        dflt[{"INPUT": "incoming", "OUTPUT": "outgoing", "FORWARD": "routed"}[mm.group(1)]] = \
+                            {"DROP": "deny", "ACCEPT": "allow", "REJECT": "reject"}.get(mm.group(2), mm.group(2).lower())
+        except OSError:
+            pass
+    return {"tool": "ufw", "active": active, "defaults": dflt, "rules": parse_ufw_tuples(),
+            "error": None if code == 0 else text.strip()[-300:]}
+
+
+def nft_summary():
+    exe = shutil.which("nft", path=ENV["PATH"])
+    if not exe:
+        return None
+    code, text = run([exe, "list", "ruleset"], timeout=30)
+    if code != 0:
+        return None
+    tables = re.findall(r"^table (\S+ \S+)", text, re.M)
+    drops = len(re.findall(r"hook input priority [^;]+; policy drop", text))
+    return {"tables": tables, "input_drop": drops > 0}
+
+
+def addr_ifaces():
+    """address -> interface name, from ip -j addr."""
+    code, text = run(["ip", "-j", "addr"], timeout=20)
+    m = {}
+    try:
+        for it in json.loads(text) if code == 0 else []:
+            for a in it.get("addr_info") or []:
+                m[a.get("local")] = it.get("ifname")
+    except ValueError:
+        pass
+    return m
+
+
+def parse_ss_listeners():
+    if not shutil.which("ss", path=ENV["PATH"]):
+        return None
+    code, text = run(["ss", "-tulpnH"], timeout=30)
+    rows = []
+    for ln in text.splitlines():
+        f = ln.split()
+        if len(f) < 5:
+            continue
+        proto, local = f[0], f[4]
+        procs = " ".join(f[6:]) if len(f) > 6 else ""
+        addr, _, port = local.rpartition(":")
+        if not port.isdigit():
+            continue
+        iface = None
+        if "%" in addr:
+            addr, _, iface = addr.partition("%")
+        addr = addr.strip("[]")
+        names = re.findall(r'\("([^"]+)",pid=(\d+)', procs)
+        rows.append({"proto": proto, "addr": addr, "iface": iface, "port": int(port),
+                     "process": names[0][0] if names else None, "pid": int(names[0][1]) if names else None,
+                     "processes": sorted(set(n for n, _ in names))})
+    return rows
+
+
+def listener_scope(addr, iface, ifmap):
+    if addr in ("0.0.0.0", "*", "::", ""):
+        return ("bridge", iface) if iface and BRIDGE_RE.match(iface) else ("all", iface)
+    if addr.startswith("127.") or addr == "::1" or iface == "lo":
+        return "local", "lo"
+    name = iface or ifmap.get(addr)
+    if name and BRIDGE_RE.match(name):
+        return "bridge", name
+    if addr.lower().startswith("fe80"):
+        return "link", name
+    return "addr", name
+
+
+def fw_verdict(fw, nft, l, iface):
+    """What the firewall does with new connections to this listener, as (verdict, rule text)."""
+    if not fw or not fw["active"]:
+        if nft and nft.get("input_drop"):
+            return "unknown", "nftables rules that ServerPerf doesn't read"
+        return "open", None
+    for r in fw["rules"]:
+        if r["route"] or r["dir"] != "in":
+            continue
+        if r["proto"] not in ("any", l["proto"]) or not port_in(r["port"], l["port"]):
+            continue
+        if r["iface_in"] and iface and r["iface_in"] != iface:
+            continue
+        if r["iface_in"] and not iface:
+            continue
+        if r["action"] in ("allow", "limit"):
+            anyw = ("0.0.0.0/0", "::/0")
+            return ("allowed" if r["src"] in anyw else "allowed-some"), r["text"]
+        return "blocked", r["text"]
+    pol = fw["defaults"].get("incoming", "deny")
+    return ("open", "default: allow incoming") if pol == "allow" else ("blocked", "default: %s incoming" % pol)
+
+
+def listeners_report(fw, nft):
+    ifmap = addr_ifaces()
+    groups = {}
+    for l in parse_ss_listeners() or []:
+        scope, iface = listener_scope(l["addr"], l["iface"], ifmap)
+        key = (l["proto"], l["port"], l["process"], scope, iface if scope in ("bridge", "addr", "link") else None)
+        g = groups.get(key)
+        if g:
+            if l["addr"] not in g["addrs"]:
+                g["addrs"].append(l["addr"])
+            continue
+        g = {"proto": l["proto"], "port": l["port"], "process": l["process"], "pid": l["pid"], "processes": l["processes"],
+             "addrs": [l["addr"]], "scope": scope, "iface": iface, "name": PORT_NAMES.get(l["port"])}
+        groups[key] = g
+    out_rows = []
+    for g in sorted(groups.values(), key=lambda x: (x["port"], x["proto"])):
+        g["state"], g["notes"] = "ok", []
+        if g["scope"] == "local":
+            g["verdict"], g["rule"] = "local", None
+            g["notes"].append("only this server can connect")
+        elif g["scope"] == "bridge":
+            g["verdict"], g["rule"] = "vm-network", None
+            g["notes"].append("only VMs and containers on %s can connect" % (g["iface"] or "the bridge"))
+        else:
+            g["verdict"], g["rule"] = fw_verdict(fw, nft, g, g["iface"])
+            risky = RISKY_PORTS.get(g["port"])
+            docker = "docker-proxy" in g["processes"]
+            if docker:
+                g["notes"].append("Docker publishes this port with its own rules, which skip ufw: ufw can't block it")
+                g["state"] = "warn"
+            if g["verdict"] == "open":
+                g["state"] = "crit" if risky and risky[1] == "crit" else "warn"
+                g["notes"].append("reachable from the network and no firewall rule covers it"
+                                  + (" (%s)" % risky[0] if risky else ""))
+            elif g["verdict"] in ("allowed", "unknown") and risky:
+                g["state"] = risky[1]
+                g["notes"].append("%s%s is open to every machine that can reach the server; allow only the machines that need it"
+                                  % (risky[0][0].upper(), risky[0][1:]))
+            if g["verdict"] == "blocked":
+                g["notes"].append("listening, but the firewall blocks it")
+        out_rows.append(g)
+    return out_rows
+
+
+def rule_findings(fw, listeners):
+    """Allow rules nothing listens on (left over), and the VM/container forwarding rules (fine)."""
+    if not fw:
+        return
+    for r in fw["rules"]:
+        r["state"], r["note"] = "ok", None
+        if r["vm_network"]:
+            r["note"] = "VM / container network" + (" forwarding" if r["route"] else "")
+            continue
+        if r["action"] not in ("allow", "limit") or r["dir"] != "in" or r["port"] == "any":
+            continue
+        used = any(l["scope"] not in ("local", "bridge") and l["proto"] in (r["proto"], ) + (("tcp", "udp") if r["proto"] == "any" else ())
+                   and port_in(r["port"], l["port"]) for l in listeners)
+        if not used:
+            r["state"], r["note"] = "info", "nothing is listening on this port right now (left-over rule?)"
+
+
+def security_status():
+    fw = ufw_state()
+    nft = nft_summary()
+    listeners = listeners_report(fw, nft)
+    rule_findings(fw, listeners)
+    try:
+        ssh = ssh_status()
+    except Exception as e:  # noqa: BLE001 - the firewall half is still worth showing
+        ssh = {"installed": bool(sshd_exe()), "error": str(e)}
+    docker = shutil.which("docker", path=ENV["PATH"]) is not None
+    return {"firewall": fw, "nft": nft, "listeners": listeners, "ssh": ssh, "docker": docker, "t": int(time.time())}
+
+
+# -- SSH changes
+def ssh_reload():
+    for unit in ("ssh.service", "sshd.service"):
+        code, state = run(["systemctl", "is-active", unit], timeout=20)
+        if state.strip() == "active":
+            code, text = run(["systemctl", "reload", unit], timeout=60)
+            return code == 0, text.strip()
+    # Socket-activated and idle (Ubuntu 24.04): the next connection starts sshd with the new settings.
+    code, state = run(["systemctl", "is-active", "ssh.socket"], timeout=20)
+    if state.strip() == "active":
+        return True, "ssh.socket"
+    return False, "no running ssh service found"
+
+
+def ssh_write(rows):
+    """Put rows into our drop-in (or remove it when empty), then check the whole config."""
+    if rows:
+        os.makedirs(os.path.dirname(SSH_DROPIN), exist_ok=True)
+        tmp = SSH_DROPIN + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(dropin_text(rows))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, SSH_DROPIN)
+    elif os.path.exists(SSH_DROPIN):
+        os.remove(SSH_DROPIN)
+    exe = sshd_exe()
+    os.makedirs("/run/sshd", exist_ok=True)
+    return run([exe, "-t"], timeout=30)
+
+
+def ssh_restore(prev):
+    """Put the drop-in back the way it was (prev = its text, or None for no file)."""
+    if prev is None:
+        if os.path.exists(SSH_DROPIN):
+            os.remove(SSH_DROPIN)
+    else:
+        with open(SSH_DROPIN + ".tmp", "w") as f:
+            f.write(prev)
+        os.chmod(SSH_DROPIN + ".tmp", 0o644)
+        os.replace(SSH_DROPIN + ".tmp", SSH_DROPIN)
+
+
+def ssh_log_change(text):
+    try:
+        with open(LOG, "a") as f:
+            f.write("%s ssh: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
+    except OSError:
+        pass
+
+
+def ssh_arm_revert(prev):
+    """Remember the last setup that was known to work and start the undo timer."""
+    st = ssh_pending()
+    if st is None:                               # keep the oldest known-good copy across quick changes
+        st = {"prev": prev, "had_file": prev is not None}
+    st["at"] = time.time()
+    st.pop("left", None)
+    os.makedirs(os.path.dirname(SSH_STATE), exist_ok=True)
+    with open(SSH_STATE + ".tmp", "w") as f:
+        json.dump(st, f)
+    os.chmod(SSH_STATE + ".tmp", 0o600)
+    os.replace(SSH_STATE + ".tmp", SSH_STATE)
+    run(["systemctl", "stop", SSH_REVERT_UNIT + ".timer"], timeout=30)
+    run(["systemctl", "reset-failed", SSH_REVERT_UNIT + ".service", SSH_REVERT_UNIT + ".timer"], timeout=30)
+    code, text = run(["systemd-run", "--unit=" + SSH_REVERT_UNIT, "--on-active=%d" % SSH_REVERT_SECS,
+                      "--timer-property=AccuracySec=1s", "--description=ServerPerf: undo an SSH change unless the app confirms it",
+                      HELPER_PATH if os.path.exists(HELPER_PATH) else os.path.abspath(sys.argv[0]), "ssh-revert", "--timer"],
+                     timeout=30)
+    return code == 0, text.strip()
+
+
+def ssh_disarm():
+    run(["systemctl", "stop", SSH_REVERT_UNIT + ".timer"], timeout=30)
+    try:
+        os.remove(SSH_STATE)
+    except OSError:
+        pass
+
+
+def ssh_change(new_rows, what):
+    """Shared path for every sshd change: write, check, verify, arm the undo timer, reload."""
+    if not sshd_exe():
+        return out(False, "sshd isn't installed")
+    inc, _ = ssh_includes_dropins()
+    if not inc:
+        return out(False, "/etc/ssh/sshd_config has no 'Include /etc/ssh/sshd_config.d/*.conf' line, so the app "
+                          "won't change sshd here")
+    try:
+        with open(SSH_DROPIN) as f:
+            prev = f.read()
+    except OSError:
+        prev = None
+    code, text = ssh_write(new_rows)
+    if code != 0:
+        ssh_restore(prev)
+        return out(False, "sshd rejected the change, so nothing was changed: " + text.strip()[-300:])
+    conf, err = sshd_effective(sudo_user() or None)
+    if conf is None:
+        ssh_restore(prev)
+        return out(False, "couldn't read sshd's settings back, so nothing was changed: %s" % err)
+    for k, v in new_rows:
+        if conf.get(k.lower(), "").lower() != v.lower():
+            ssh_restore(prev)
+            elsewhere = [p for p in where_set(k) if p != SSH_DROPIN]
+            return out(False, "%s stays %s because %s sets it first, so nothing was changed"
+                       % (k, conf.get(k.lower()), elsewhere[0] if elsewhere else "another setting"))
+    ok, why = ssh_arm_revert(prev)
+    if not ok:
+        ssh_restore(prev)
+        return out(False, "couldn't start the safety timer (%s), so nothing was changed" % why)
+    ok, why = ssh_reload()
+    if not ok:
+        ssh_restore(prev)
+        ssh_disarm()
+        return out(False, "couldn't reload sshd (%s), so nothing was changed" % why)
+    ssh_log_change("%s; undo armed for %ds" % (what, SSH_REVERT_SECS))
+    return out(True, "%s. It undoes itself in %d minutes unless the app can still log in." % (what, SSH_REVERT_SECS // 60),
+               pending=True, revert_in=SSH_REVERT_SECS)
+
+
+def ssh_set(cid, on):
+    if cid not in SSH_FIXES:
+        return out(False, "setting must be one of: " + " ".join(SSH_FIXES))
+    user = sudo_user()
+    if cid == "password" and on:
+        conf, err = sshd_effective(user or None)
+        if conf is None:
+            return out(False, err)
+        keys, _ = authorized_keys(user, conf) if user else (0, [])
+        facts = login_facts(user, ssh_log())
+        chk = next(r for r in ssh_checks(conf, read_dropin(), user, keys, facts) if r["id"] == "password")
+        if chk["blocked"]:
+            return out(False, "Password logins stay on: " + chk["blocked"])
+    rows = [kv for kv in (read_dropin() or []) if kv[0].lower() not in [k.lower() for k, _ in SSH_FIXES[cid]]]
+    if on:
+        rows += SSH_FIXES[cid]
+    what = ("%s set to %s" % (", ".join(k for k, _ in SSH_FIXES[cid]), ", ".join(v for _, v in SSH_FIXES[cid]))) if on \
+        else "ServerPerf's %s line removed (back to the server's own setting)" % SSH_FIXES[cid][0][0]
+    return ssh_change(rows, what)
+
+
+def ssh_revert(from_timer):
+    st = ssh_pending()
+    if st is None:
+        return out(False, "there's no SSH change waiting to be confirmed")
+    ssh_restore(st.get("prev") if st.get("had_file") else None)
+    code, text = run([sshd_exe(), "-t"], timeout=30)
+    ok, why = ssh_reload()
+    ssh_disarm()
+    msg = "SSH settings put back to how they were before the change" + (" (the app didn't confirm in time)" if from_timer else "")
+    ssh_log_change(msg)
+    return out(ok and code == 0, msg if ok and code == 0 else msg + ", but: " + (text.strip() or why)[-300:])
+
+
 def main(argv):
     if os.geteuid() != 0:
         return out(False, "serverperf-admin must run as root (through sudo)")
@@ -1129,6 +1853,37 @@ def main(argv):
             # The real thing is only for NUT's upsmon; from the app use reboot/shutdown.
             return out(False, "only ups-shutdown --dry-run can be run from here")
         return ups_shutdown(False)
+
+    if act == "security-status":
+        if args:
+            return out(False, "security-status takes no arguments")
+        return out(True, "security status", **security_status())
+
+    if act == "ssh-set":
+        if len(args) != 2 or args[0] not in SSH_FIXES or args[1] not in ("on", "off"):
+            return out(False, "usage: ssh-set %s on|off" % "|".join(SSH_FIXES))
+        return ssh_set(args[0], args[1] == "on")
+
+    if act == "ssh-reset":
+        if args:
+            return out(False, "ssh-reset takes no arguments")
+        if read_dropin() is None:
+            return out(True, "ServerPerf hasn't changed any SSH settings")
+        return ssh_change([], "ServerPerf's SSH settings removed (back to the server's own settings)")
+
+    if act == "ssh-confirm":
+        if args:
+            return out(False, "ssh-confirm takes no arguments")
+        if ssh_pending() is None:
+            return out(True, "nothing to confirm")
+        ssh_disarm()
+        ssh_log_change("change confirmed by a new login from the app")
+        return out(True, "A new SSH login worked, so the change is kept.")
+
+    if act == "ssh-revert":
+        if args not in ([], ["--timer"]):
+            return out(False, "usage: ssh-revert")
+        return ssh_revert(args == ["--timer"])
 
     if act == "self-update":
         user = os.environ.get("SUDO_USER") or ""

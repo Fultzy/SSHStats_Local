@@ -261,6 +261,9 @@ class H(BaseHTTPRequestHandler):
             self.send(200, backups())
         elif u.path == "/api/network":
             self.send(200, network())
+        elif u.path == "/api/security":
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "security.json")) as f:
+                self.send(200, json.load(f))
         elif u.path in STATIC:
             name, ctype = STATIC[u.path]
             with open(os.path.join(os.path.dirname(PAGE), name), "rb") as f:

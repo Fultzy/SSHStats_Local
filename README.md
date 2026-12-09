@@ -568,6 +568,43 @@ times, and a VM's upload even showed up as download on the bridge. Bridges and
 taps are still listed, just left out of the total. (Older history keeps the
 old totals.)
 
+## Security: firewall, open ports, SSH logins
+
+The server menu's **Security** window (and the web dashboard's Security tab,
+read-only) shows:
+
+- **SSH logins**: sshd's real settings (from `sshd -T`) for password logins,
+  root logins, empty passwords, key logins, tries per connection and X11
+  forwarding, plus how many keys you have, where your last key login came
+  from and how many failed logins there were in the last 24 hours.
+- **Firewall**: whether ufw is on, its defaults, and every rule. Rules for the
+  Incus bridge (`allow in on incusbr0`, `route allow ...incusbr0`) are shown as
+  VM/container network rules, never as problems. Allow rules for ports nothing
+  listens on are marked as possible left-overs.
+- **Open ports**: every listening port with its program and address, and what
+  the firewall does with it. Ports reachable from the network with no rule (or
+  no firewall), databases/SMB/RDP/Docker API and similar ports open to
+  everyone, and Docker-published ports (which skip ufw) are flagged. Ports only
+  the server itself or its VMs/containers can reach are listed separately.
+
+Each SSH setting has a **Fix** button. Changes go into one file,
+`/etc/ssh/sshd_config.d/01-serverperf.conf`, through the admin helper
+(`serverperf-admin ssh-set ID on|off`), and are made safely:
+
+1. `sshd -t` checks the new config first; if it fails, nothing changes.
+2. Turning off password logins is refused unless your user has a key in
+   `authorized_keys` *and* a key login for your user shows in the last 30 days
+   of logs.
+3. Before sshd reloads, a 3-minute systemd timer is started that puts the old
+   file back. The app then logs in again over a brand-new SSH connection and
+   calls `ssh-confirm`, which cancels the timer. If that login fails, the
+   server undoes the change by itself.
+
+**Undo** removes one of ServerPerf's lines again, **Remove all** deletes the
+file. By hand: `sudo rm /etc/ssh/sshd_config.d/01-serverperf.conf && sudo systemctl reload ssh`.
+The firewall view doesn't change ufw; to turn ufw on without cutting off SSH,
+run `sudo ufw allow OpenSSH` and then `sudo ufw enable`.
+
 ## Fans and power (IPMI)
 
 On servers with a BMC (Dell iDRAC and most rack/tower servers),
