@@ -169,7 +169,12 @@ namespace ServerPerf
             // the certificate (tick "Don't ask me again" the first time) so a different machine answering on that address gets noticed.
             sb.AppendLine("authentication level:i:" + (direct ? 2 : 0));
             sb.AppendLine("prompt for credentials:i:1");
-            sb.AppendLine("redirectclipboard:i:1");      // copy and paste both ways
+            sb.AppendLine("redirectclipboard:i:1");      // copy and paste both ways, text and files
+            if (settings == null || settings.RdpShareDrives)
+            {
+                sb.AppendLine("drivestoredirect:s:*");    // this PC's drives (and USB sticks plugged in later) show up inside the VM
+                sb.AppendLine("redirectdrives:i:1");
+            }
             sb.AppendLine("keyboardhook:i:1");           // Windows key, Alt+Tab and other combos go to the VM, also in a window
             sb.AppendLine("audiomode:i:2");
             try { File.WriteAllText(rdp, sb.ToString()); }
