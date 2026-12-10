@@ -45,6 +45,8 @@ More: [Overview](docs/screenshots/app-overview.png) · [Files](docs/screenshots/
 
 - `server/serverstat.py` runs on Ubuntu. Python 3 standard library only.
 - `server/install.sh` installs or updates it on the server and sets up the history recorder service.
+- `server/serverstat_win.py` and `server/install-windows.ps1` are the same for a Windows server
+  (see [Windows servers](#server-setup-windows-server)).
 - `server/serverperf-web.py` and `server/web/index.html` are the web dashboard (any browser on your home network).
 - `server/serverperf-discord.py` is the Discord command bot (`/status`, `/restart win11`).
 - `windows/serverperf.ps1` is the live console viewer.
@@ -76,6 +78,45 @@ Or by hand, without the recorder:
 4. NVIDIA GPU: works when `nvidia-smi` runs (it comes with the NVIDIA driver).
 
 Python 3 ships with Ubuntu, so nothing else is needed.
+
+## Server setup (Windows Server)
+
+A Windows machine can be watched too: Windows Server 2016 or later (2025 included, Desktop
+Experience or Core), or Windows 10/11. It runs the same `serverstat.py`, with
+`serverstat_win.py` reading Windows' performance counters, so live readings, History, alerts,
+Discord and the weekly report all work. The Linux-only parts (Instances, Network, Backups and
+Files tabs, and the services, updates and power controls) are hidden for Windows servers.
+
+1. Turn on the OpenSSH server. In PowerShell as administrator on the Windows server:
+   ```
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Set-Service sshd -StartupType Automatic
+   Start-Service sshd
+   ```
+   (Windows Server 2025 already has it: `Start-Service sshd` and `Set-Service sshd -StartupType Automatic` are enough.)
+2. Add your PC's SSH key. Show it on your PC with `type $env:USERPROFILE\.ssh\id_ed25519.pub`
+   (make one first with `ssh-keygen -t ed25519` if that file doesn't exist). For an administrator
+   account (the usual case) Windows reads keys from `C:\ProgramData\ssh\administrators_authorized_keys`,
+   not your user folder. On the server, in PowerShell as administrator, with your key pasted in:
+   ```
+   Add-Content -Encoding ascii $env:ProgramData\ssh\administrators_authorized_keys 'ssh-ed25519 AAAA...your key... you@pc'
+   icacls $env:ProgramData\ssh\administrators_authorized_keys /inheritance:r /grant Administrators:F /grant SYSTEM:F
+   ```
+   Check that `ssh you@winserver` from your PC now logs in without a password.
+3. In the desktop app, add the server (title bar server menu > Add a server). The app asks the server
+   what it runs and offers to install ServerPerf; for a Windows server it installs it right there with
+   progress (Python 3 from python.org first, if there's none). The server menu's
+   *Install or repair ServerPerf* does the same later, and the Update button keeps it up to date.
+
+   By hand instead, in PowerShell as administrator on the server:
+   ```
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install-windows.ps1)))
+   ```
+   It puts `serverstat.py`, `serverstat_win.py` and `serverstat.cmd` in `%USERPROFILE%\serverperf`,
+   and adds the *ServerPerf recorder* scheduled task (runs at startup, as you, signed in or not).
+
+Temperatures come from ACPI thermal zones, which many servers and all VMs don't have; NVIDIA GPUs
+show when `nvidia-smi` works. Windows has no load average, so the CPU card shows threads instead.
 
 ## Windows setup
 

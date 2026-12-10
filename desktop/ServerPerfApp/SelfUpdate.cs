@@ -267,9 +267,20 @@ namespace ServerPerf
                 var v = new ServerVersion { Server = srv };
                 try
                 {
-                    string json = Ssh.RunJson(srv,
-                        "printf '{\"helper\":%s,\"version\":%s}\\n' \"$(grep -qs self-update /usr/local/lib/serverperf/serverperf-admin && echo true || echo false)\" \"$(cat ~/serverperf/version.json 2>/dev/null || echo null)\"").Result;
-                    var d = Json.Parse(json);
+                    Dictionary<string, object> d;
+                    if (ServerOs.IsWindows(srv))
+                    {
+                        // Windows: "type" works from cmd and PowerShell; the installer itself is the updater.
+                        d = new Dictionary<string, object> { { "helper", true } };
+                        try { d["version"] = Json.Parse(Ssh.RunJson(srv, @"type serverperf\version.json").Result); }
+                        catch (Exception) { d["version"] = null; }
+                    }
+                    else
+                    {
+                        string json = Ssh.RunJson(srv,
+                            "printf '{\"helper\":%s,\"version\":%s}\\n' \"$(grep -qs self-update /usr/local/lib/serverperf/serverperf-admin && echo true || echo false)\" \"$(cat ~/serverperf/version.json 2>/dev/null || echo null)\"").Result;
+                        d = Json.Parse(json);
+                    }
                     v.Reached = true;
                     v.HasHelper = Json.Get(d, "helper") is bool && (bool)Json.Get(d, "helper");
                     string sha = Json.Str(Json.Obj(d, "version"), "commit");
@@ -490,7 +501,8 @@ namespace ServerPerf
                     try
                     {
                         string srv = v.Server;
-                        var res = Json.Parse(await Ssh.RunLines(srv, AdminCmd + "self-update",
+                        string cmd = ServerOs.IsWindows(srv) ? ServerOs.WindowsInstallCommand(st.MainSha) : AdminCmd + "self-update";
+                        var res = Json.Parse(await Ssh.RunLines(srv, cmd,
                             line => Dispatcher.BeginInvoke(new Action(() => { if (!closed) append(line); }))));
                         bool ok = Json.Get(res, "ok") is bool && (bool)Json.Get(res, "ok");
                         append((ok ? "OK: " : "Failed: ") + Json.Str(res, "message"));

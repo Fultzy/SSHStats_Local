@@ -52,6 +52,28 @@ if (-not $Server) {
     Write-Host 'Usage: serverperf user@server   (or save a default in server.txt next to this script)' -ForegroundColor Yellow
     exit 1
 }
+# Linux or Windows server? Remembered in server-os.txt (shared with the desktop app), else asked once over SSH.
+# A Windows server runs serverperf\serverstat.cmd (from install-windows.ps1) in place of python3 serverstat.py.
+if (-not $PSBoundParameters.ContainsKey('RemoteScript') -and -not $PSBoundParameters.ContainsKey('Python')) {
+    $osFile = Join-Path $PSScriptRoot 'server-os.txt'
+    $os = $null
+    if (Test-Path $osFile) {
+        foreach ($l in Get-Content $osFile) { $i = $l.LastIndexOf('='); if ($i -gt 0 -and $l.Substring(0, $i).Trim() -eq $Server) { $os = $l.Substring($i + 1).Trim() } }
+    }
+    if (-not $os) {
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $u = (& ssh -T -o BatchMode=yes -o ConnectTimeout=10 -p $Port $Server 'uname -s' 2>$null) -join ' '
+        if ($u -match 'Linux|Darwin|BSD') { $os = 'linux' }
+        else {
+            $v = (& ssh -T -o BatchMode=yes -o ConnectTimeout=10 -p $Port $Server 'cmd /c ver' 2>$null) -join ' '
+            if ($v -match 'Windows') { $os = 'windows' }
+        }
+        $ErrorActionPreference = $old
+        if ($os) { try { Add-Content -Path $osFile -Value "$Server=$os" } catch { } }
+    }
+    if ($os -eq 'windows') { $Python = ''; $RemoteScript = 'serverperf\serverstat.cmd' }
+}
+
 $Full  = [string][char]0x2588   # solid block
 $Light = [string][char]0x2591   # light shade
 

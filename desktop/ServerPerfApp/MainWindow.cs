@@ -362,6 +362,7 @@ namespace ServerPerf
             titleHost.Text = server + "  \u25BE";
             activeSince = DateTime.Now;
             SetStatus(false, "Connecting to " + server + " ...");
+            ApplyServerOs();
             stream = new StatStream(server);
             stream.Line += line => Dispatcher.BeginInvoke(new Action(() => OnSample(line)));
             stream.Status += msg => Dispatcher.BeginInvoke(new Action(() => OnStatus(msg)));
@@ -423,7 +424,12 @@ namespace ServerPerf
         void OnStatus(string msg)
         {
             SetStatus(false, msg);
-            if (msg.StartsWith("Connection lost")) SetTrayState("lost", "ServerPerf: connection lost");
+            if (msg.StartsWith("Connection lost"))
+            {
+                SetTrayState("lost", "ServerPerf: connection lost");
+                if (server != null) MaybeOfferInstall(server, msg);
+            }
+            if (msg.StartsWith("Connecting")) ApplyServerOs();   // the stream may just have found the OS out
             RefreshHome();
         }
 
@@ -443,6 +449,9 @@ namespace ServerPerf
             var cpu = Json.Obj(d, "cpu");
             var mem = Json.Obj(d, "memory");
             var temps = Json.Obj(d, "temps");
+            // Only the Windows collector says which OS it runs on.
+            string os = Json.Str(d, "os") == ServerOs.Windows ? ServerOs.Windows : ServerOs.Linux;
+            if (ServerOs.Get(server) != os) { ServerOs.Set(server, os); ApplyServerOs(); }
             Push("cpu", Json.Num(cpu, "usage_percent"));
             Push("mem", Json.Num(mem, "used_percent"));
             Push("swap", Json.Num(mem, "swap_used_percent"));
@@ -533,7 +542,8 @@ namespace ServerPerf
             // ---- summary tiles
             tiles.Children.Clear();
             tiles.Children.Add(Tile("CPU", cp, Fmt.Num(cp, "0") + "%", Theme.PctColor(cp ?? 0),
-                Fmt.Num(Json.Num(cpu, "freq_mhz") / 1000.0, "0.00") + " GHz", "load " + Fmt.Num(Json.ToNum(Json.Arr(cpu, "load_avg").FirstOrDefault()), "0.00"),
+                Fmt.Num(Json.Num(cpu, "freq_mhz") / 1000.0, "0.00") + " GHz", Json.Arr(cpu, "load_avg").Length == 0 ? Json.Num(cpu, "count") + " threads"
+                    : "load " + Fmt.Num(Json.ToNum(Json.Arr(cpu, "load_avg").FirstOrDefault()), "0.00"),
                 "cpu", 20, 0, Theme.Accent));
             tiles.Children.Add(Tile("Memory", mp, Fmt.Num(mp, "0") + "%", Theme.PctColor(mp ?? 0),
                 Fmt.Bytes(Json.Num(mem, "used_bytes")) + " used", "of " + Fmt.Bytes(Json.Num(mem, "total_bytes")),
@@ -584,7 +594,7 @@ namespace ServerPerf
             var la = Json.Arr(cpu, "load_avg").Select(x => Fmt.Num(Json.ToNum(x), "0.00")).ToArray();
             body.Children.Add(Stats(
                 S("Frequency", Fmt.Num(Json.Num(cpu, "freq_mhz"), "0") + " MHz"),
-                S("Load 1 / 5 / 15", la.Length == 3 ? la[0] + "  " + la[1] + "  " + la[2] : "?"),
+                la.Length == 0 ? S("Threads", Fmt.Num(Json.Num(cpu, "count"), "0")) : S("Load 1 / 5 / 15", la.Length == 3 ? la[0] + "  " + la[1] + "  " + la[2] : "?"),
                 S("Temperature", Fmt.Temp(ct), ct == null ? null : Theme.B(Theme.TempColor(ct.Value)))));
 
             // Memory
@@ -1233,7 +1243,7 @@ namespace ServerPerf
             {
                 ShowFromTray();
                 var n = AskServerName("", "Add a server (user@host). SSH key login must already work.");
-                if (n != null) SwitchServer(n);
+                if (n != null) { SwitchServer(n); CheckNewServer(n); }
             });
             notifyItem = new WinForms.ToolStripMenuItem("Alert notifications") { Checked = notifications, CheckOnClick = true };
             notifyItem.CheckedChanged += (s, e) => SetNotifications(notifyItem.Checked);
