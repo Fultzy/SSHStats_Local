@@ -79,14 +79,19 @@ namespace ServerPerf
         /// <summary>Ask the server what it runs (blocking; two quick SSH calls at most). Throws if SSH can't get in.</summary>
         public static string Detect(string server)
         {
-            // uname answers on Linux (and macOS/BSD). On Windows it's an unknown command in both
-            // cmd and PowerShell, while "cmd /c ver" works from either of those shells.
+            // uname answers on Linux (and macOS/BSD). On Windows it's an unknown command, and "ver"
+            // answers instead when the SSH shell is cmd (the default). "cmd /c ver" can't be the first
+            // try: cmd strips the app's quotes around it so the inner cmd sees ver" and fails. It is
+            // the fallback for servers whose SSH shell is PowerShell, where plain ver doesn't exist.
             var u = Run(server, "uname -s");
             if (u.Item1 == 255) throw new Exception(Ssh.Clean(u.Item3, 255));
             if (Regex.IsMatch(u.Item2, @"\b(Linux|Darwin|FreeBSD|OpenBSD|NetBSD)\b")) { Set(server, Linux); return Linux; }
-            var v = Run(server, "cmd /c ver");
-            if (v.Item1 == 255) throw new Exception(Ssh.Clean(v.Item3, 255));
-            if (v.Item2.IndexOf("Windows", StringComparison.OrdinalIgnoreCase) >= 0) { Set(server, Windows); return Windows; }
+            foreach (var probe in new[] { "ver", "cmd /c ver" })
+            {
+                var v = Run(server, probe);
+                if (v.Item1 == 255) throw new Exception(Ssh.Clean(v.Item3, 255));
+                if (v.Item2.IndexOf("Windows", StringComparison.OrdinalIgnoreCase) >= 0) { Set(server, Windows); return Windows; }
+            }
             return null;
         }
 

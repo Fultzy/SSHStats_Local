@@ -65,8 +65,11 @@ if (-not $PSBoundParameters.ContainsKey('RemoteScript') -and -not $PSBoundParame
         $u = (& ssh -T -o BatchMode=yes -o ConnectTimeout=10 -p $Port $Server 'uname -s' 2>$null) -join ' '
         if ($u -match 'Linux|Darwin|BSD') { $os = 'linux' }
         else {
-            $v = (& ssh -T -o BatchMode=yes -o ConnectTimeout=10 -p $Port $Server 'cmd /c ver' 2>$null) -join ' '
-            if ($v -match 'Windows') { $os = 'windows' }
+            # Plain ver for cmd (Windows' default SSH shell); cmd /c ver for a PowerShell SSH shell.
+            foreach ($probe in 'ver', 'cmd /c ver') {
+                $v = (& ssh -T -o BatchMode=yes -o ConnectTimeout=10 -p $Port $Server $probe 2>$null) -join ' '
+                if ($v -match 'Windows') { $os = 'windows'; break }
+            }
         }
         $ErrorActionPreference = $old
         if ($os) { try { Add-Content -Path $osFile -Value "$Server=$os" } catch { } }
