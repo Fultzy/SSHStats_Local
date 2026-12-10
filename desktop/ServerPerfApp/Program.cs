@@ -39,6 +39,12 @@ namespace ServerPerf
                 Environment.ExitCode = MainWindow.RenderSecurityPreview(args[1], args[2]);
                 return;
             }
+            // "--preview-settings CONFIG.json OUT.png": draw an instance's Settings window (InstanceSettings.cs).
+            if (args.Length >= 3 && args[0].Equals("--preview-settings", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = MainWindow.RenderSettingsPreview(args[1], args[2]);
+                return;
+            }
             // "--render-history history.json sample.json out.png ...": a picture of History cards (Shots.cs).
             if (args.Length >= 4 && args[0].Equals("--render-history", StringComparison.OrdinalIgnoreCase))
             {

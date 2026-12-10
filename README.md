@@ -864,10 +864,33 @@ part of Windows 10 and 11. It uses the same server as the console view
   after the VM's next restart the same script installs the Windows incus
   agent from it too. Check again repeats the check. Server side:
   `serverstat.py --agent-setup NAME`.
-- **More** on each instance: Force stop, Rename (stopped Incus instances),
-  CPU, memory and disk (disk can only grow; a running VM picks up memory and
-  disk after a restart), and Delete (stopped only; you type the name to confirm,
-  and its snapshots go too).
+- **More** on each instance: Settings, Force stop, Rename (stopped Incus
+  instances), and Delete (stopped only; you type the name to confirm, and its
+  snapshots go too).
+- **Settings** (••• > Settings) on an Incus or LXD container or VM:
+  - *Start and stop with the server*: always, never, or only if it was running
+    before (Incus's default, which is why everything comes back after a
+    reboot); start order, wait before the next one, stop order and how long it
+    gets to shut down before it is forced off.
+  - *CPU and memory*: cores (a count or which cores), memory (size or % of the
+    server); containers also get CPU share, CPU priority, swap, hard or soft
+    memory limit and a process limit.
+  - *Main disk*: size (grow only) and read/write speed limits.
+  - *Network adapters*: add, remove or move each adapter between Incus
+    networks, a server bridge, or a physical port (macvlan: its own address
+    from your router, but the server can't reach it that way); fixed IPv4
+    (Incus networks), MAC address, download and upload limits.
+  - *Extra drives*: attach an Incus storage volume, a new volume, or a server
+    folder, at a folder inside, optionally read-only.
+  - *Devices from the server*: USB devices, GPUs, and (VMs) other PCI cards.
+    Cards the server itself needs (RAID, SATA, bridges) aren't offered.
+  - *VM firmware*: Secure Boot and a TPM 2.0 chip; *Safety*: delete
+    protection and the automatic snapshot schedule.
+  Save first shows the exact list of changes and what needs a restart, then
+  writes them all at once (all or nothing). Docker and Podman containers get
+  restart policy, CPUs and memory. Server side:
+  `serverstat.py --instance-config NAME` and `--instance-apply NAME` (JSON on
+  stdin), run as your user like the other instance controls.
 - **Remote desktop size** in Settings: full screen at your monitor's
   resolution (default), a window that fills the screen, or 1920 × 1080 /
   2560 × 1440. Ctrl+Alt+Break switches full screen on and off in Remote Desktop.

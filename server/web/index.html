@@ -606,7 +606,8 @@ function renderInstances(r) {
     <dl class="kv">${i.disk_used_bytes ? `<dt>Disk</dt><dd class="num">${bytes(i.disk_used_bytes)}</dd>` : ""}
       ${i.status === "running" && i.rx_bps != null ? `<dt>Network</dt><dd class="num">↓ ${rate(i.rx_bps)} · ↑ ${rate(i.tx_bps)}</dd>` : ""}
       ${i.processes != null ? `<dt>Processes</dt><dd class="num">${i.processes}</dd>` : ""}
-      ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}</dl>
+      ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}
+      ${i.autostart ? `<dt>Server start</dt><dd title="What happens to it when the server starts (change it in the desktop app: ••• > Settings)">${{always: "Always starts", never: "Stays off", last: "Starts if it was running"}[i.autostart] || esc(i.autostart)}</dd>` : ""}</dl>
     ${snapList(i)}
     </div>`;
   $("#instBody").innerHTML = (errs.length ? `<div class="alerts">${errs.map(e => `<div class="alert warn"><b>NOTE</b><span>${esc(e)}</span></div>`).join("")}</div>` : "")

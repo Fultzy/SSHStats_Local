@@ -1,0 +1,127 @@
+{
+    "ok": true,
+    "name": "win11",
+    "source": "incus",
+    "type": "vm",
+    "status": "stopped",
+    "profiles": [
+        "default"
+    ],
+    "settings": {
+        "autostart": "never",
+        "autostart_priority": null,
+        "autostart_delay": null,
+        "stop_priority": null,
+        "shutdown_timeout": null,
+        "cpu": "4",
+        "memory": "8GiB",
+        "cpu_allowance": "",
+        "cpu_priority": null,
+        "memory_swap": true,
+        "memory_enforce": "hard",
+        "processes": null,
+        "secureboot": true,
+        "protect_delete": false,
+        "root": {
+            "name": "root",
+            "pool": "fast",
+            "size": "80GiB",
+            "read": "",
+            "write": "200MB",
+            "from_profile": false
+        },
+        "nics": [
+            {
+                "name": "eth0",
+                "kind": "network",
+                "target": "incusbr0",
+                "ipv4": "",
+                "hwaddr": "",
+                "mac_now": "00:16:3e:5a:01:02",
+                "ingress": "",
+                "egress": "",
+                "from_profile": true
+            }
+        ],
+        "disks": [
+            {
+                "name": "games",
+                "kind": "volume",
+                "pool": "fast",
+                "source": "games",
+                "path": "/mnt/games",
+                "readonly": false,
+                "from_profile": false
+            }
+        ],
+        "usb": [],
+        "pci": [],
+        "tpm": true,
+        "other_devices": [],
+        "from_profile": []
+    },
+    "choices": {
+        "networks": [
+            {
+                "name": "incusbr0",
+                "type": "bridge",
+                "managed": true,
+                "ipv4": "10.10.10.1/24",
+                "used_by": 2
+            },
+            {
+                "name": "eno2",
+                "type": "physical",
+                "managed": false,
+                "ipv4": "",
+                "used_by": 0
+            }
+        ],
+        "pools": [
+            "fast"
+        ],
+        "volumes": [
+            {
+                "pool": "fast",
+                "name": "games",
+                "size": "100GiB",
+                "content": "filesystem",
+                "used_by": []
+            }
+        ],
+        "usb": [
+            {
+                "vendorid": "0764",
+                "productid": "0501",
+                "name": "Cyber Power UPS"
+            }
+        ],
+        "pci": [
+            {
+                "address": "0000:03:00.0",
+                "kind": "gpu",
+                "name": "Matrox G200eR2",
+                "driver": "mgag200"
+            },
+            {
+                "address": "0000:02:00.0",
+                "kind": "pci",
+                "name": "Broadcom NetXtreme",
+                "driver": "",
+                "iommu_group": 5
+            }
+        ],
+        "host_nics": [
+            {
+                "name": "eno1",
+                "link": true,
+                "card": "Broadcom"
+            },
+            {
+                "name": "eno2",
+                "link": false,
+                "card": "Broadcom"
+            }
+        ]
+    }
+}

@@ -86,6 +86,15 @@ jobs:
         with:
           name: security-preview
           path: preview/security.png
+      # An instance's Settings window, for a VM and a container (docs/demo/instance-settings-*.json).
+      - name: Draw the instance Settings preview
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force preview | Out-Null
+          foreach ($k in 'vm','ct') {
+            $p = Start-Process desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe -ArgumentList '--preview-settings',"docs/demo/instance-settings-$k.json","preview/settings-$k.png" -Wait -PassThru -NoNewWindow
+            if ($p.ExitCode -ne 0) { throw "settings preview failed: $($p.ExitCode)" }
+          }
       # Each branch gets a release tagged app-<branch> holding the latest .exe,
       # which windows/install.ps1 downloads (app-main for the main branch).
       - name: Publish the .exe

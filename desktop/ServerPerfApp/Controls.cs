@@ -124,13 +124,13 @@ namespace ServerPerf
 
         static readonly HashSet<string> KnownSources = new HashSet<string> { "incus", "lxd", "docker", "podman" };
 
-        async void RunInstanceAction(string action, string name, string source)
+        async void RunInstanceAction(string action, string name, string source, bool confirmed = false)
         {
             string srv = server;
             if (!SafeName.IsMatch(name ?? "") || !KnownSources.Contains(source)) return;
             if (action == "stop" && !Confirm("Stop " + name + "?\n\nAnything running inside it stops too. It gets 60 seconds to shut down cleanly.", "Stop"))
                 return;
-            if (action == "restart" && !Confirm("Restart " + name + "?", "Restart"))
+            if (action == "restart" && !confirmed && !Confirm("Restart " + name + "?", "Restart"))
                 return;
             if (action == "force-stop" && !Confirm("Force stop " + name + "?\n\nThis cuts it off like pulling the plug. Unsaved work inside is lost.", "Force stop"))
                 return;
