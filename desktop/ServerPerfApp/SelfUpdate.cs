@@ -59,6 +59,18 @@ namespace ServerPerf
             }
         }
 
+        /// <summary>One file of the repository at a commit (or branch), as text.</summary>
+        public static string RawFile(string reff, string path)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            using (var wc = new WebClient())
+            {
+                wc.Headers[HttpRequestHeader.UserAgent] = "ServerPerfApp-updater";
+                wc.Encoding = Encoding.UTF8;
+                return wc.DownloadString("https://raw.githubusercontent.com/" + Repo + "/" + reff + "/" + path);
+            }
+        }
+
         /// <summary>base...head. Kept, since two fixed commits always compare the same.</summary>
         public static Dictionary<string, object> Compare(string b, string h)
         {
@@ -501,7 +513,8 @@ namespace ServerPerf
                     try
                     {
                         string srv = v.Server;
-                        string cmd = ServerOs.IsWindows(srv) ? ServerOs.WindowsInstallCommand(st.MainSha) : AdminCmd + "self-update";
+                        string mainSha = st.MainSha;
+                        string cmd = ServerOs.IsWindows(srv) ? await Task.Run(() => ServerOs.PrepareWindowsInstall(srv, mainSha)) : AdminCmd + "self-update";
                         var res = Json.Parse(await Ssh.RunLines(srv, cmd,
                             line => Dispatcher.BeginInvoke(new Action(() => { if (!closed) append(line); }))));
                         bool ok = Json.Get(res, "ok") is bool && (bool)Json.Get(res, "ok");
@@ -581,26 +594,23 @@ namespace ServerPerf
         }
 
         /// <summary>Run install.ps1 (from that exact commit) in a visible PowerShell window. It waits
-        /// for this app to close, swaps in the new .exe and starts it.</summary>
+        /// for this app to close, swaps in the new .exe and starts it. The app saves the script to
+        /// %USERPROFILE%\serverperf\install.ps1 and runs that file: no download-and-run one-liner and no
+        /// encoded command, which antivirus reads as malware (Defender quarantined the app for it).</summary>
         bool LaunchPcUpdate(string sha, Action<string> append)
         {
             try
             {
-                string exe = Assembly.GetExecutingAssembly().Location;
-                string url = "https://raw.githubusercontent.com/" + GitHub.Repo + "/" + sha + "/windows/install.ps1";
+                string script = GitHub.RawFile(sha, "windows/install.ps1");
+                string file = Path.Combine(Config.Dir, "install.ps1");
+                Directory.CreateDirectory(Config.Dir);
+                File.WriteAllText(file, script, new UTF8Encoding(true));   // BOM, so Windows PowerShell 5.1 reads it as UTF-8
                 string args = "-Commit " + sha + " -WaitPid " + Process.GetCurrentProcess().Id + " -FromApp"
                     + (StartsWithWindows ? "" : " -NoStartup") + (IsVisible ? "" : " -StartMinimized");
-                string script =
-                    "$Host.UI.RawUI.WindowTitle = 'Updating ServerPerf'\n" +
-                    "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12\n" +
-                    "try { & ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing '" + url + "'))) " + args + " }\n" +
-                    "catch {\n" +
-                    "  Write-Host \"Update failed: $($_.Exception.Message)\" -ForegroundColor Red\n" +
-                    "  if (-not (Get-Process ServerPerfApp -ErrorAction SilentlyContinue)) { Start-Process '" + exe.Replace("'", "''") + "' }\n" +
-                    "  Read-Host 'Press Enter to close this window'\n" +
-                    "}\n";
-                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded)
+                // RemoteSigned (for this one run) lets a local script run on PCs whose policy is still
+                // Windows' default Restricted; the saved file has no internet mark, so it counts as local.
+                Process.Start(new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -ExecutionPolicy RemoteSigned -File \"" + file + "\" " + args)
                 {
                     UseShellExecute = true, WindowStyle = ProcessWindowStyle.Normal,
                 });
@@ -608,7 +618,7 @@ namespace ServerPerf
             }
             catch (Exception e)
             {
-                append("Couldn't start PowerShell: " + e.Message);
+                append("Couldn't start the installer: " + e.Message);
                 return false;
             }
         }
