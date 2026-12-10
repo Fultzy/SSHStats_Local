@@ -32,9 +32,9 @@ namespace ServerPerf
         static readonly Regex FolderRe = new Regex(@"^/[^\0\n\r]{0,1000}$");
         static readonly Regex VolNameRe = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$");
 
-        // PCI devices the server itself needs: never offered for passthrough.
+        // PCI devices the server itself needs (disks, bridges, the iDRAC/BMC display): never offered for passthrough.
         static readonly HashSet<string> HostDrivers = new HashSet<string> { "megaraid_sas", "mpt3sas", "ahci", "ata_piix", "isci", "pcieport",
-            "xhci_hcd", "ehci-pci", "lpc_ich", "i801_smbus", "shpchp", "nvme" };
+            "xhci_hcd", "ehci-pci", "lpc_ich", "i801_smbus", "shpchp", "nvme", "mgag200", "ast" };
 
         void ShowInstanceSettings(object i)
         {
