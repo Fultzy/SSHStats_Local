@@ -854,6 +854,7 @@ def incus_like_instances(exe, source, group):
                        "disk": ((inst.get("expanded_devices") or {}).get("root") or {}).get("size") or ""},
             "snapshots": snapshot_list(inst, cfg),
             "snap_schedule": snap_schedule_info(cfg, status),
+            "autostart": "always" if _bool(cfg.get("boot.autostart")) else ("never" if cfg.get("boot.autostart") not in (None, "", "last-state") else "last"),
             "storage_driver": storage_driver(exe, inst),
             "pool": root_dev.get("pool") or None,
             "disk_total_bytes": int(disk_total) if disk_total else None,
@@ -3186,6 +3187,619 @@ def set_limits(exe, inst, pa, name, arg):
     except (ValueError, IndexError, AttributeError):
         pass
     return {"ok": True, "message": "%s: %s%s" % (name, ", ".join(done) or "nothing changed", ("; " + "; ".join(notes)) if notes else "")}
+
+
+# ---------------------------------------------------------------- instance settings
+# The Settings window for one container or VM: start with the server, boot order,
+# CPU / memory / disk limits, network adapters, extra drives, VM firmware and
+# passthrough, and delete protection. --instance-config reads it all (plus the
+# choices: networks, pools, volumes, host USB and PCI devices); --instance-apply
+# takes the wanted settings as JSON on stdin and writes them in one go (incus
+# query PUT, the same thing "incus config edit" does), so either everything
+# changes or nothing does. Runs as the normal user, like the other instance
+# controls: the incus-admin group allows it.
+
+SET_SIZE_RE = re.compile(r"^\d{1,7}(\.\d{1,3})?(B|kB|MB|GB|TB|KiB|MiB|GiB|TiB)$")
+SET_DISK_RATE_RE = re.compile(r"^\d{1,7}(\.\d{1,3})?(kB|MB|GB|KiB|MiB|GiB|iops)$")
+SET_NET_RATE_RE = re.compile(r"^\d{1,7}(\.\d{1,3})?(bit|kbit|Mbit|Gbit)$")
+SET_CPU_RE = re.compile(r"^(\d{1,3}|\d{1,3}(-\d{1,3})?(,\d{1,3}(-\d{1,3})?)*)$")
+SET_DEV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+SET_MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+SET_IPV4_RE = re.compile(r"^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$")
+SET_HEX4_RE = re.compile(r"^[0-9a-f]{4}$")
+SET_PCI_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
+SET_PATH_RE = re.compile(r"^/[^\0\n\r]{0,1000}$")
+SET_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,14}$")
+# Disks Incus adds for itself (the agent and cloud-init drives): kept, not shown.
+SET_SYSTEM_DISK_SOURCES = ("agent:config", "cloud-init:config")
+
+
+def _inst_url(inst, proj, extra=""):
+    q = "?project=" + proj if proj else ""
+    return "/1.0/instances/%s%s%s" % (inst, extra, q)
+
+
+def _incus_get(exe, url, timeout=30):
+    out, err = run_json([exe, "query", url], timeout=timeout)
+    if err:
+        return None, err
+    try:
+        return json.loads(out or "null"), None
+    except ValueError as e:
+        return None, "bad answer from %s (%s)" % (os.path.basename(exe), e)
+
+
+def _settings_exe(source):
+    if source not in ("incus", "lxd"):
+        return None, "%s instances have no settings here" % source
+    exe = lxd_cli() if source == "lxd" else find_exe("incus")
+    if not exe:
+        return None, "%s is not installed" % source
+    return exe, None
+
+
+def _bool(v, default=None):
+    if v is None or v == "":
+        return default
+    return str(v).lower() in ("true", "1", "yes", "on")
+
+
+def _int_or_none(v):
+    try:
+        return int(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _nic_view(name, dev, local, cfg):
+    """One network adapter as the app shows it."""
+    nictype = dev.get("nictype") or ""
+    if dev.get("network"):
+        kind, target = "network", dev["network"]
+    elif nictype == "bridged":
+        kind, target = "bridge", dev.get("parent") or ""
+    elif nictype == "macvlan":
+        kind, target = "macvlan", dev.get("parent") or ""
+    else:
+        kind, target = "other", nictype or "?"
+    return {"name": name, "kind": kind, "target": target,
+            "ipv4": dev.get("ipv4.address") or "", "hwaddr": dev.get("hwaddr") or "",
+            "mac_now": cfg.get("volatile.%s.hwaddr" % name) or "",
+            "ingress": dev.get("limits.ingress") or "", "egress": dev.get("limits.egress") or "",
+            "from_profile": name not in local}
+
+
+def instance_settings(name, source="incus"):
+    """Everything the Settings window shows for one instance, plus the choices it offers."""
+    if not NAME_RE.match(name or ""):
+        return {"ok": False, "message": "bad instance name"}
+    exe, err = _settings_exe(source)
+    if err:
+        return {"ok": False, "message": err}
+    proj, _, inst = name.rpartition("/")
+    info, err = _incus_get(exe, _inst_url(inst, proj))
+    if err or not isinstance(info, dict):
+        return {"ok": False, "message": err or "no such instance"}
+    return {"ok": True, "name": name, "source": source, "type": "vm" if info.get("type") == "virtual-machine" else "container",
+            "status": (info.get("status") or "").lower(), "profiles": info.get("profiles") or [],
+            "settings": _read_settings(info), "choices": settings_choices(exe, proj)}
+
+
+def _read_settings(info):
+    """The instance's settings in the app's terms (from its expanded config and devices)."""
+    cfg = info.get("expanded_config") or {}
+    local_cfg = info.get("config") or {}
+    devs = info.get("expanded_devices") or {}
+    local = info.get("devices") or {}
+    auto = cfg.get("boot.autostart")
+    s = {
+        "autostart": "always" if _bool(auto) else ("never" if auto not in (None, "", "last-state") else "last"),
+        "autostart_priority": _int_or_none(cfg.get("boot.autostart.priority")),
+        "autostart_delay": _int_or_none(cfg.get("boot.autostart.delay")),
+        "stop_priority": _int_or_none(cfg.get("boot.stop.priority")),
+        "shutdown_timeout": _int_or_none(cfg.get("boot.host_shutdown_timeout")),
+        "cpu": cfg.get("limits.cpu") or "",
+        "memory": cfg.get("limits.memory") or "",
+        "cpu_allowance": cfg.get("limits.cpu.allowance") or "",
+        "cpu_priority": _int_or_none(cfg.get("limits.cpu.priority")),
+        "memory_swap": _bool(cfg.get("limits.memory.swap"), True),
+        "memory_enforce": cfg.get("limits.memory.enforce") or "hard",
+        "processes": _int_or_none(cfg.get("limits.processes")),
+        "secureboot": _bool(cfg.get("security.secureboot"), True),
+        "protect_delete": _bool(cfg.get("security.protection.delete"), False),
+        "root": {}, "nics": [], "disks": [], "usb": [], "pci": [], "tpm": False, "other_devices": [],
+    }
+    # Where a setting comes from a profile instead of the instance itself (shown as a hint).
+    s["from_profile"] = sorted(k for k in ("boot.autostart", "limits.cpu", "limits.memory", "security.secureboot",
+                                           "security.protection.delete") if k in cfg and k not in local_cfg)
+    for dn in sorted(devs):
+        d = devs[dn]
+        if not isinstance(d, dict):
+            continue
+        t = d.get("type")
+        if t == "disk" and d.get("path") == "/" and not s["root"]:
+            s["root"] = {"name": dn, "pool": d.get("pool") or "", "size": d.get("size") or "",
+                         "read": d.get("limits.read") or "", "write": d.get("limits.write") or "",
+                         "from_profile": dn not in local}
+        elif t == "disk" and (d.get("source") in SET_SYSTEM_DISK_SOURCES):
+            continue
+        elif t == "disk":
+            kind = "volume" if d.get("pool") else "path"
+            s["disks"].append({"name": dn, "kind": kind, "pool": d.get("pool") or "", "source": d.get("source") or "",
+                               "path": d.get("path") or "", "readonly": _bool(d.get("readonly"), False),
+                               "from_profile": dn not in local})
+        elif t == "nic":
+            s["nics"].append(_nic_view(dn, d, local, cfg))
+        elif t == "usb":
+            s["usb"].append({"name": dn, "vendorid": d.get("vendorid") or "", "productid": d.get("productid") or "",
+                             "from_profile": dn not in local})
+        elif t in ("pci", "gpu"):
+            s["pci"].append({"name": dn, "kind": t, "address": d.get("address") or d.get("pci") or "",
+                             "from_profile": dn not in local})
+        elif t == "tpm":
+            s["tpm"] = True
+        elif t != "none":
+            s["other_devices"].append({"name": dn, "type": t})
+    return s
+
+
+def settings_choices(exe, proj):
+    """Networks, pools and their custom volumes, and the host's USB, GPU and PCI devices."""
+    pa = ["--project", proj] if proj else []
+    ch = {"networks": [], "pools": [], "volumes": [], "usb": [], "pci": [], "host_nics": []}
+    out, err = run_json([exe, "network", "list", "--format", "json"] + pa, timeout=20)
+    try:
+        for n in json.loads(out or "[]") if not err else []:
+            c = n.get("config") or {}
+            ch["networks"].append({"name": n.get("name"), "type": n.get("type"), "managed": bool(n.get("managed")),
+                                   "ipv4": c.get("ipv4.address") or "", "used_by": len(n.get("used_by") or [])})
+    except (ValueError, AttributeError):
+        pass
+    out, err = run_json([exe, "storage", "list", "--format", "json"], timeout=20)
+    try:
+        pools = [p.get("name") for p in json.loads(out or "[]")] if not err else []
+    except (ValueError, AttributeError):
+        pools = []
+    ch["pools"] = pools
+    for p in pools:
+        out, err = run_json([exe, "storage", "volume", "list", p, "--format", "json"] + pa, timeout=20)
+        try:
+            for v in json.loads(out or "[]") if not err else []:
+                if v.get("type") == "custom":
+                    ch["volumes"].append({"pool": p, "name": v.get("name"), "size": (v.get("config") or {}).get("size") or "",
+                                          "content": v.get("content_type") or "filesystem", "used_by": v.get("used_by") or []})
+        except (ValueError, AttributeError):
+            pass
+    res, err = _incus_get(exe, "/1.0/resources", timeout=30)
+    if isinstance(res, dict):
+        gpu_addrs = set()
+        for g in ((res.get("gpu") or {}).get("cards") or []):
+            a = g.get("pci_address") or ""
+            gpu_addrs.add(a)
+            ch["pci"].append({"address": a, "kind": "gpu", "name": "%s %s" % (g.get("vendor") or "", g.get("product") or "GPU"),
+                              "driver": g.get("driver") or ""})
+        for d in ((res.get("pci") or {}).get("devices") or []):
+            a = d.get("pci_address") or ""
+            if a in gpu_addrs:
+                continue
+            ch["pci"].append({"address": a, "kind": "pci", "name": "%s %s" % (d.get("vendor") or "", d.get("product") or "device"),
+                              "driver": d.get("driver") or "", "iommu_group": d.get("iommu_group")})
+        for d in ((res.get("usb") or {}).get("devices") or []):
+            if (d.get("vendor_id") or "") in ("1d6b",):   # Linux root hubs
+                continue
+            ch["usb"].append({"vendorid": d.get("vendor_id") or "", "productid": d.get("product_id") or "",
+                              "name": ("%s %s" % (d.get("vendor") or "", d.get("product") or "")).strip() or "USB device"})
+        for c in ((res.get("network") or {}).get("cards") or []):
+            for port in c.get("ports") or []:
+                if port.get("id"):
+                    ch["host_nics"].append({"name": port["id"], "link": bool(port.get("link_detected")),
+                                            "card": ("%s %s" % (c.get("vendor") or "", c.get("product") or "")).strip()})
+    return ch
+
+
+def _check_settings(w, vm):
+    """Validate the wanted settings from the app. Returns an error message or None."""
+    if not isinstance(w, dict):
+        return "bad settings"
+    if w.get("autostart") not in (None, "always", "never", "last"):
+        return "autostart must be always, never or last"
+    for k, lo, hi in (("autostart_priority", -1000, 1000), ("autostart_delay", 0, 3600), ("stop_priority", -1000, 1000),
+                      ("shutdown_timeout", 1, 3600), ("cpu_priority", 0, 10), ("processes", 1, 10000000)):
+        v = w.get(k)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi):
+            return "%s must be a whole number from %d to %d" % (k.replace("_", " "), lo, hi)
+    if w.get("cpu") and not SET_CPU_RE.match(str(w["cpu"])):
+        return "CPU must be a number of cores (like 4) or the cores to use (like 0-3)"
+    mem = w.get("memory")
+    if mem and not (SET_SIZE_RE.match(str(mem)) or re.match(r"^([1-9]\d?|100)%$", str(mem))):
+        return "memory must be a size like 8GiB or a share like 50%"
+    if w.get("cpu_allowance") and not re.match(r"^(\d{1,3}%|\d{1,4}ms/\d{1,4}ms)$", str(w["cpu_allowance"])):
+        return "CPU allowance must be like 50% or 25ms/100ms"
+    if w.get("memory_enforce") not in (None, "hard", "soft"):
+        return "memory enforce must be hard or soft"
+    root = w.get("root") or {}
+    if not isinstance(root, dict):
+        return "bad root disk"
+    if root.get("size") and not SET_SIZE_RE.match(str(root["size"])):
+        return "root disk size must be like 40GiB"
+    for k in ("read", "write"):
+        if root.get(k) and not SET_DISK_RATE_RE.match(str(root[k])):
+            return "disk %s limit must be like 100MB (per second) or 500iops" % k
+    names = set()
+    for nic in w.get("nics") or []:
+        if not isinstance(nic, dict) or not SET_DEV_RE.match(str(nic.get("name") or "")):
+            return "bad network adapter name"
+        if nic["name"] in names:
+            return "two devices are called %s" % nic["name"]
+        names.add(nic["name"])
+        if nic.get("kind") == "other":
+            continue
+        if nic.get("kind") not in ("network", "bridge", "macvlan"):
+            return "%s: pick a network" % nic["name"]
+        if not SET_IFACE_RE.match(str(nic.get("target") or "")):
+            return "%s: bad network or host port name" % nic["name"]
+        if nic.get("ipv4") and (nic.get("kind") != "network" or not SET_IPV4_RE.match(str(nic["ipv4"]))):
+            return "%s: a fixed IPv4 address needs an Incus-managed network, written like 10.10.10.50" % nic["name"]
+        if nic.get("hwaddr") and not SET_MAC_RE.match(str(nic["hwaddr"]).lower()):
+            return "%s: MAC address must be like 00:16:3e:12:34:56" % nic["name"]
+        for k in ("ingress", "egress"):
+            if nic.get(k) and not SET_NET_RATE_RE.match(str(nic[k])):
+                return "%s: speed limit must be like 100Mbit" % nic["name"]
+    for d in w.get("disks") or []:
+        if not isinstance(d, dict) or not SET_DEV_RE.match(str(d.get("name") or "")) or d["name"] == "root":
+            return "bad drive name"
+        if d["name"] in names:
+            return "two devices are called %s" % d["name"]
+        names.add(d["name"])
+        if d.get("kind") not in ("volume", "path", "new-volume"):
+            return "%s: bad drive kind" % d["name"]
+        if d["kind"] != "path" and (not POOL_RE.match(str(d.get("pool") or "")) or not POOL_RE.match(str(d.get("source") or ""))):
+            return "%s: pick a storage pool and volume" % d["name"]
+        if d["kind"] == "new-volume" and not SET_SIZE_RE.match(str(d.get("size") or "")):
+            return "%s: give the new volume a size like 100GiB" % d["name"]
+        if d["kind"] == "path":
+            src = str(d.get("source") or "")
+            if not SET_PATH_RE.match(src) or "/../" in src + "/" or not os.path.exists(src):
+                return "%s: the server folder %s doesn't exist" % (d["name"], src)
+        p = str(d.get("path") or "")
+        if not (vm and d["kind"] != "path" and p == "") and (not SET_PATH_RE.match(p) or p == "/" or "/../" in p + "/"):
+            return "%s: where it shows up inside must be a folder like /mnt/data" % d["name"]
+    for u in w.get("usb") or []:
+        if not isinstance(u, dict) or not SET_DEV_RE.match(str(u.get("name") or "")) or u["name"] in names:
+            return "bad USB device name"
+        names.add(u["name"])
+        if not SET_HEX4_RE.match(str(u.get("vendorid") or "")) or (u.get("productid") and not SET_HEX4_RE.match(str(u["productid"]))):
+            return "%s: bad USB vendor or product id" % u["name"]
+    for p in w.get("pci") or []:
+        if not isinstance(p, dict) or not SET_DEV_RE.match(str(p.get("name") or "")) or p["name"] in names:
+            return "bad PCI device name"
+        names.add(p["name"])
+        if p.get("kind") not in ("gpu", "pci") or not SET_PCI_RE.match(str(p.get("address") or "")):
+            return "%s: bad PCI address" % p["name"]
+        if p["kind"] == "pci" and not vm:
+            return "%s: whole PCI devices can only be passed to VMs" % p["name"]
+    return None
+
+
+def _set_key(cfg, key, value):
+    if value is None or value == "":
+        cfg.pop(key, None)
+    else:
+        cfg[key] = str(value)
+
+
+def _merge_device(local, expanded, name, base_type, keys, drop=()):
+    """The device as it should be stored on the instance: its own copy if it has one, else the
+    profile's copy (so the change only touches this instance), with keys set or removed."""
+    d = dict(local.get(name) or expanded.get(name) or {"type": base_type})
+    if d.get("type") != base_type:
+        d = {"type": base_type}
+    for k in drop:
+        d.pop(k, None)
+    for k, v in keys.items():
+        _set_key(d, k, v)
+    return d
+
+
+def apply_instance_settings(name, source, wanted):
+    """Write the Settings window's changes. Returns what changed and what needs a restart."""
+    if not NAME_RE.match(name or ""):
+        return {"ok": False, "message": "bad instance name"}
+    exe, err = _settings_exe(source)
+    if err:
+        return {"ok": False, "message": err}
+    proj, _, inst = name.rpartition("/")
+    pa = ["--project", proj] if proj else []
+    info, err = _incus_get(exe, _inst_url(inst, proj))
+    if err or not isinstance(info, dict):
+        return {"ok": False, "message": err or "no such instance"}
+    vm = info.get("type") == "virtual-machine"
+    running = (info.get("status") or "").lower() == "running"
+    bad = _check_settings(wanted, vm)
+    if bad:
+        return {"ok": False, "message": bad}
+    cur = _read_settings(info)
+    cfg = dict(info.get("config") or {})
+    expanded = info.get("expanded_devices") or {}
+    local = info.get("devices") or {}
+    devices = {k: dict(v) for k, v in local.items()}
+    changed, notes = [], []
+
+    w = wanted
+    if "autostart" in w and w["autostart"] != cur.get("autostart"):
+        if w["autostart"] == "last":
+            cfg.pop("boot.autostart", None)
+            if "boot.autostart" in (info.get("expanded_config") or {}) and "boot.autostart" not in (info.get("config") or {}):
+                notes.append("a profile still sets start with the server; change it in the profile to follow last state")
+        else:
+            cfg["boot.autostart"] = "true" if w["autostart"] == "always" else "false"
+        changed.append("start with the server: %s" % {"always": "always", "never": "never", "last": "if it was running"}[w["autostart"]])
+    for label, key, k in (("start order", "boot.autostart.priority", "autostart_priority"), ("start delay", "boot.autostart.delay", "autostart_delay"),
+                          ("stop order", "boot.stop.priority", "stop_priority"), ("shutdown wait", "boot.host_shutdown_timeout", "shutdown_timeout")):
+        if k in w:
+            v = w[k]
+            if v != cur.get(k):
+                _set_key(cfg, key, v)
+                changed.append(label)
+    if "cpu" in w and str(w["cpu"] or "") != str(cur.get("cpu") or ""):
+        _set_key(cfg, "limits.cpu", w["cpu"])
+        changed.append("CPU %s" % (w["cpu"] or "no limit"))
+    if "memory" in w and str(w["memory"] or "") != str(cur.get("memory") or ""):
+        _set_key(cfg, "limits.memory", w["memory"])
+        changed.append("memory %s" % (w["memory"] or "no limit"))
+    if not vm:
+        if "cpu_allowance" in w and (w["cpu_allowance"] or "") != (cur.get("cpu_allowance") or ""):
+            _set_key(cfg, "limits.cpu.allowance", w["cpu_allowance"])
+            changed.append("CPU share %s" % (w["cpu_allowance"] or "no limit"))
+        if "cpu_priority" in w and w["cpu_priority"] != cur.get("cpu_priority"):
+            _set_key(cfg, "limits.cpu.priority", w["cpu_priority"])
+            changed.append("CPU priority")
+        if "memory_swap" in w and bool(w["memory_swap"]) != bool(cur.get("memory_swap")):
+            if w["memory_swap"]:
+                cfg.pop("limits.memory.swap", None)
+            else:
+                cfg["limits.memory.swap"] = "false"
+            changed.append("swap %s" % ("on" if w["memory_swap"] else "off"))
+        if "memory_enforce" in w and w["memory_enforce"] and w["memory_enforce"] != cur.get("memory_enforce"):
+            if w["memory_enforce"] == "hard":
+                cfg.pop("limits.memory.enforce", None)
+            else:
+                cfg["limits.memory.enforce"] = "soft"
+            changed.append("memory limit %s" % w["memory_enforce"])
+        if "processes" in w and w["processes"] != cur.get("processes"):
+            _set_key(cfg, "limits.processes", w["processes"])
+            changed.append("process limit")
+    if vm and "secureboot" in w and bool(w["secureboot"]) != bool(cur.get("secureboot")):
+        cfg["security.secureboot"] = "true" if w["secureboot"] else "false"
+        changed.append("Secure Boot %s" % ("on" if w["secureboot"] else "off"))
+        if running:
+            notes.append("Secure Boot changes when %s next starts" % name)
+    if "protect_delete" in w and bool(w["protect_delete"]) != bool(cur.get("protect_delete")):
+        if w["protect_delete"]:
+            cfg["security.protection.delete"] = "true"
+        else:
+            cfg.pop("security.protection.delete", None)
+            if (info.get("expanded_config") or {}).get("security.protection.delete") == "true" and "security.protection.delete" not in (info.get("config") or {}):
+                cfg["security.protection.delete"] = "false"
+        changed.append("delete protection %s" % ("on" if w["protect_delete"] else "off"))
+
+    # Root disk: size and speed limits.
+    root_w, root_c = w.get("root") or {}, cur.get("root") or {}
+    rname = root_c.get("name") or "root"
+    rkeys = {}
+    if root_w.get("size") and root_w["size"] != root_c.get("size"):
+        old, new = parse_size(root_c.get("size")), parse_size(root_w["size"])
+        if old and new and new < old:
+            return {"ok": False, "message": "disks can only grow, not shrink (now %s)" % root_c.get("size")}
+        rkeys["size"] = root_w["size"]
+        changed.append("disk size %s" % root_w["size"])
+    for k in ("read", "write"):
+        if k in root_w and (root_w[k] or "") != (root_c.get(k) or ""):
+            rkeys["limits." + k] = root_w[k] or None
+            changed.append("disk %s limit %s" % (k, root_w[k] or "off"))
+    if rkeys and root_c:
+        devices[rname] = _merge_device(local, expanded, rname, "disk", rkeys)
+
+    # Devices: network adapters, drives, USB, PCI/GPU, TPM. Anything removed that comes from a
+    # profile is hidden on this instance with a "none" device of the same name.
+    from_profiles = _profile_devices(exe, info)
+
+    def remove(dn):
+        if dn in from_profiles:
+            devices[dn] = {"type": "none"}
+        else:
+            devices.pop(dn, None)
+
+    def sync(kind, wanted_list, cur_list, build, label):
+        if wanted_list is None:
+            return
+        cur_by = {x["name"]: x for x in cur_list}
+        want_by = {x["name"]: x for x in wanted_list}
+        for dn in cur_by:
+            if dn not in want_by:
+                remove(dn)
+                changed.append("removed %s %s" % (label, dn))
+        for dn, x in want_by.items():
+            old = cur_by.get(dn)
+            dev = build(x, old)
+            if dev is None:
+                continue
+            if old is None or dev != _merge_device(local, expanded, dn, dev["type"], {}):
+                devices[dn] = dev
+                changed.append(("added %s %s" if old is None else "changed %s %s") % (label, dn))
+
+    def build_nic(x, old):
+        if x.get("kind") == "other":
+            return None
+        drop = ("network", "nictype", "parent")
+        keys = {"ipv4.address": x.get("ipv4") or None, "hwaddr": (x.get("hwaddr") or "").lower() or None,
+                "limits.ingress": x.get("ingress") or None, "limits.egress": x.get("egress") or None}
+        if x["kind"] == "network":
+            keys["network"] = x["target"]
+        else:
+            keys["nictype"] = "bridged" if x["kind"] == "bridge" else "macvlan"
+            keys["parent"] = x["target"]
+        if old and old.get("kind") == x["kind"] and old.get("target") == x["target"]:
+            drop = ()
+        dev = _merge_device(local, expanded, x["name"], "nic", keys, drop)
+        if x["kind"] != "network":
+            dev.pop("network", None)
+        return dev
+
+    def build_disk(x, old):
+        if x["kind"] == "path":
+            keys = {"source": x["source"], "path": x["path"], "readonly": "true" if x.get("readonly") else None, "pool": None}
+        else:
+            keys = {"pool": x["pool"], "source": x["source"], "path": x.get("path") or None, "readonly": "true" if x.get("readonly") else None}
+        return _merge_device(local, expanded, x["name"], "disk", keys)
+
+    def build_usb(x, old):
+        return _merge_device(local, expanded, x["name"], "usb", {"vendorid": x["vendorid"], "productid": x.get("productid") or None})
+
+    def build_pci(x, old):
+        if x["kind"] == "gpu":
+            return _merge_device(local, expanded, x["name"], "gpu", {"gputype": "physical", "pci": x["address"]}, ("address",))
+        return _merge_device(local, expanded, x["name"], "pci", {"address": x["address"]})
+
+    cur_nics = [n for n in cur.get("nics") or []]
+    sync("nic", w.get("nics"), cur_nics, build_nic, "network adapter")
+    sync("disk", w.get("disks"), cur.get("disks") or [], build_disk, "drive")
+    sync("usb", w.get("usb"), cur.get("usb") or [], build_usb, "USB device")
+    sync("pci", w.get("pci"), cur.get("pci") or [], build_pci, "PCI device")
+    if vm and "tpm" in w and bool(w["tpm"]) != bool(cur.get("tpm")):
+        tname = next((dn for dn, d in expanded.items() if isinstance(d, dict) and d.get("type") == "tpm"), "tpm")
+        if w["tpm"]:
+            devices[tname] = {"type": "tpm"}
+        else:
+            remove(tname)
+        changed.append("TPM %s" % ("added" if w["tpm"] else "removed"))
+
+    if not changed:
+        return {"ok": True, "message": "%s: nothing changed" % name, "changed": [], "notes": []}
+
+    # VM passthrough and TPM can't be plugged into a running VM: say so before trying.
+    if vm and running:
+        hot = [c for c in changed if c.startswith(("added PCI", "removed PCI", "changed PCI", "TPM"))]
+        if hot:
+            return {"ok": False, "message": "Stop %s first. These can only change while the VM is off: %s" % (name, ", ".join(hot))}
+
+    # What takes effect later.
+    if any(c.startswith(("start with", "start order", "start delay", "stop order", "shutdown wait")) for c in changed):
+        notes.append("start and stop settings are used the next time the server starts or shuts down")
+    if running and any(c.startswith("changed network adapter") for c in changed):
+        notes.append("a changed network adapter reconnects; a new fixed address shows up once %s asks for one again (restart it to be sure)" % name)
+    if running and vm and any(c.startswith("disk size") for c in changed):
+        notes.append("the bigger disk shows up inside the VM after a restart (and its partition may need growing)")
+    if running and vm and any(c.startswith(("CPU ", "memory ")) for c in changed):
+        notes.append("if the VM doesn't show the new CPU or memory size, restart it")
+    restart = running and any(n.startswith(("the bigger", "a changed", "if the VM")) for n in notes)
+    if w.get("dry_run"):
+        return {"ok": True, "dry_run": True, "message": "%s: %s" % (name, ", ".join(changed)), "changed": changed,
+                "notes": notes, "restart": restart}
+
+    # New volumes first (nothing else has changed yet if this fails).
+    made = []
+    for d in w.get("disks") or []:
+        if d.get("kind") == "new-volume":
+            _, err = run_json([exe, "storage", "volume", "create", d["pool"], d["source"], "size=" + d["size"]] + pa, timeout=300)
+            if err:
+                return {"ok": False, "message": "couldn't create volume %s: %s" % (d["source"], err)}
+            made.append((d["pool"], d["source"]))
+
+    body = {"architecture": info.get("architecture"), "config": cfg, "devices": devices,
+            "ephemeral": info.get("ephemeral", False), "profiles": info.get("profiles") or [],
+            "stateful": info.get("stateful", False), "description": info.get("description") or ""}
+    _, err = run_json([exe, "query", "-X", "PUT", "--wait", _inst_url(inst, proj), "--data", json.dumps(body)], timeout=600)
+    if err:
+        for pool, vol in made:
+            run_json([exe, "storage", "volume", "delete", pool, vol] + pa, timeout=120)
+        msg = err.split(": ", 1)[-1] if err.startswith(exe) else err
+        msg = msg[7:] if msg.startswith("Error: ") else msg
+        if running and ("running" in msg.lower() or "hotplug" in msg.lower() or "hot plug" in msg.lower()):
+            msg += " (stop %s, then save again)" % name
+        return {"ok": False, "message": msg}
+
+    return {"ok": True, "message": "%s: %s" % (name, ", ".join(changed)), "changed": changed, "notes": notes,
+            "restart": restart}
+
+
+def _profile_devices(exe, info):
+    """Device names that come from the instance's profiles."""
+    names = set()
+    for p in info.get("profiles") or []:
+        proj = info.get("project")
+        q = "?project=" + proj if proj and proj != "default" else ""
+        prof, err = _incus_get(exe, "/1.0/profiles/%s%s" % (p, q), timeout=20)
+        if isinstance(prof, dict):
+            names.update((prof.get("devices") or {}).keys())
+    return names
+
+
+def docker_settings(name, source, wanted=None):
+    """Docker and Podman: only the restart policy (start with the server), CPUs and memory."""
+    exe = find_exe(source)
+    if not exe:
+        return {"ok": False, "message": "%s is not installed" % source}
+    if not NAME_RE.match(name or "") or "/" in name:
+        return {"ok": False, "message": "bad container name"}
+    out, err = run_json([exe, "inspect", name], timeout=30)
+    if err:
+        return {"ok": False, "message": err}
+    try:
+        hc = (json.loads(out)[0] or {}).get("HostConfig") or {}
+    except (ValueError, IndexError, AttributeError):
+        return {"ok": False, "message": "bad answer from %s inspect" % source}
+    pol = (hc.get("RestartPolicy") or {}).get("Name") or "no"
+    cur = {"restart": pol if pol in ("no", "always", "unless-stopped", "on-failure") else "no",
+           "cpus": (hc.get("NanoCpus") or 0) / 1e9, "memory_mib": int((hc.get("Memory") or 0) / 1024 / 1024)}
+    if wanted is None:
+        return {"ok": True, "name": name, "source": source, "type": "container", "docker": cur}
+    cmd, changed = [exe, "update"], []
+    r = wanted.get("restart")
+    if r is not None and r != cur["restart"]:
+        if r not in ("no", "always", "unless-stopped", "on-failure"):
+            return {"ok": False, "message": "bad restart policy"}
+        cmd.append("--restart=" + r)
+        changed.append("restart policy %s" % r)
+    c = wanted.get("cpus")
+    if c is not None and c != cur["cpus"]:
+        if not isinstance(c, (int, float)) or isinstance(c, bool) or not 0 <= c <= 512:
+            return {"ok": False, "message": "bad CPU count"}
+        cmd.append("--cpus=%g" % c)
+        changed.append("CPUs %s" % (("%g" % c) if c else "no limit"))
+    m = wanted.get("memory_mib")
+    if m is not None and m != cur["memory_mib"]:
+        if not isinstance(m, int) or isinstance(m, bool) or not (m == 0 or 6 <= m <= 4194304):
+            return {"ok": False, "message": "bad memory size"}
+        if m:
+            cmd += ["--memory=%dm" % m, "--memory-swap=%dm" % (m * 2)]
+        else:
+            cmd += ["--memory=0", "--memory-swap=-1"]
+        changed.append("memory %s" % (("%d MiB" % m) if m else "no limit"))
+    if not changed:
+        return {"ok": True, "message": "%s: nothing changed" % name, "changed": [], "notes": []}
+    _, err = run_json(cmd + [name], timeout=60)
+    if err:
+        return {"ok": False, "message": err}
+    return {"ok": True, "message": "%s: %s" % (name, ", ".join(changed)), "changed": changed, "notes": []}
+
+
+def settings_main(name, source, apply_mode):
+    if source in ("docker", "podman"):
+        if not apply_mode:
+            return docker_settings(name, source)
+        try:
+            wanted = json.loads(sys.stdin.readline() or "{}")
+        except ValueError:
+            return {"ok": False, "message": "bad request"}
+        return docker_settings(name, source, wanted if isinstance(wanted, dict) else {})
+    if not apply_mode:
+        return instance_settings(name, source)
+    try:
+        wanted = json.loads(sys.stdin.readline() or "{}")
+    except ValueError:
+        return {"ok": False, "message": "bad request"}
+    return apply_instance_settings(name, source, wanted)
 
 
 # ---------------------------------------------------------------- top level
@@ -5759,7 +6373,7 @@ def files_transfer(direction):
 
 
 # Options that drive Linux-only parts (Incus, systemd, apt, ss, PERC, IPMI, the file browser).
-WINDOWS_UNSUPPORTED = ("health", "health_write", "instance", "ipmi", "ipmi_loop", "backups", "tools", "services",
+WINDOWS_UNSUPPORTED = ("health", "health_write", "instance", "instance_config", "instance_apply", "ipmi", "ipmi_loop", "backups", "tools", "services",
                        "upgradable", "incus_options", "desktop_setup", "agent_setup", "launch", "files", "recv",
                        "send", "network", "logins", "forget_drives")
 
@@ -5797,6 +6411,8 @@ def main():
                     help="control a VM or container: %s" % ", ".join(INSTANCE_ACTIONS))
     ap.add_argument("--source", default="incus", choices=("incus", "lxd", "docker", "podman"), help="with --instance: incus (default), lxd, docker or podman")
     ap.add_argument("--arg", help="with --instance: snapshot name")
+    ap.add_argument("--instance-config", metavar="NAME", help="an instance's settings and the choices for them as JSON (with --source; for the desktop app)")
+    ap.add_argument("--instance-apply", metavar="NAME", help="change an instance's settings from JSON on stdin (with --source; for the desktop app)")
     ap.add_argument("--ipmi", action="store_true", help="read fans, power and board sensors from the BMC now and print them (run as root)")
     ap.add_argument("--ipmi-loop", metavar="FILE", nargs="?", const=IPMI_FILE,
                     help="read the BMC every 20 s into FILE for the readings (root service; default %s)" % IPMI_FILE)
@@ -5940,6 +6556,9 @@ def main():
         return
     if args.backups:
         print(json.dumps(backups_report(), separators=(",", ":")))
+        return
+    if args.instance_config or args.instance_apply:
+        print(json.dumps(settings_main(args.instance_config or args.instance_apply, args.source, bool(args.instance_apply)), separators=(",", ":")))
         return
     if args.instance:
         print(json.dumps(instance_action(args.instance[0], args.instance[1], args.source, args.arg), separators=(",", ":")))
