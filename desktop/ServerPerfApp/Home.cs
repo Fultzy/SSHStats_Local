@@ -308,6 +308,7 @@ namespace ServerPerf
                 // Added at the end, so the open server stays the open one; its watch starts at once.
                 var l = Config.Servers;
                 if (!l.Contains(name)) { l.Add(name); Config.Servers = l; }
+                CheckNewServer(name);
                 if (server == null) { SwitchServer(name); return; }
                 SyncWatches();
                 RenderHome();

@@ -118,7 +118,7 @@ namespace ServerPerf
             };
             foreach (var t in tabs)
             {
-                if (shown.Contains(t)) continue;
+                if (shown.Contains(t) || t.Visibility != Visibility.Visible) continue;   // hidden: not on this server
                 var tab = t;
                 var mi = new MenuItem { Header = t.Content, Foreground = Theme.Text };
                 mi.Click += (s, e) => tab.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, tab));

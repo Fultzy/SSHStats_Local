@@ -31,6 +31,14 @@ import time
 
 VERSION = 1
 
+# On Windows (Windows Server 2016+, Windows 10/11) the readings come from serverstat_win.py, which
+# sits next to this file; everything after the readings (history, alerts, Discord) is shared.
+IS_WINDOWS = sys.platform == "win32"
+if IS_WINDOWS:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import serverstat_win
+    serverstat_win.fix_stdout()
+
 # Filesystems worth reporting; everything else (proc, tmpfs, overlay, snap
 # squashfs, ...) is skipped.
 REAL_FS = {
@@ -3182,6 +3190,8 @@ def set_limits(exe, inst, pa, name, arg):
 
 # ---------------------------------------------------------------- top level
 def uptime_seconds():
+    if IS_WINDOWS:
+        return serverstat_win.uptime_seconds()
     v = read("/proc/uptime")
     return int(float(v.split()[0])) if v else None
 
@@ -4192,8 +4202,11 @@ def record(interval, path, alerts_path=None):
     discord = DiscordNotifier(quiet=still_open)
     discord.started(last)
     weekly = WeeklyReporter(discord)
-    LoginWatcher().start(interval)
-    s = Sampler(InstanceWatcher(max(5.0, interval)).start(), SystemWatcher().start())
+    if IS_WINDOWS:
+        s = serverstat_win.WinSampler(nvidia_gpus, watch_updates=True)
+    else:
+        LoginWatcher().start(interval)
+        s = Sampler(InstanceWatcher(max(5.0, interval)).start(), SystemWatcher().start())
     time.sleep(min(interval, 1.0))
     try:
         record_loop(db, engine, s, interval, discord, weekly)
@@ -5702,6 +5715,12 @@ def files_transfer(direction):
     return subprocess.call(["tar", "-c", "-f", "-", "-C", src, "--"] + names)
 
 
+# Options that drive Linux-only parts (Incus, systemd, apt, ss, PERC, IPMI, the file browser).
+WINDOWS_UNSUPPORTED = ("health", "health_write", "instance", "ipmi", "ipmi_loop", "backups", "tools", "services",
+                       "upgradable", "incus_options", "desktop_setup", "agent_setup", "launch", "files", "recv",
+                       "send", "network", "logins", "forget_drives")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Report machine health as JSON.")
     ap.add_argument("--stream", action="store_true", help="emit one JSON line per interval until stopped")
@@ -5754,6 +5773,13 @@ def main():
     ap.add_argument("--forget-drives", action="store_true", help="forget drives that went missing (after replacing one)")
     args = ap.parse_args()
     interval = max(0.5, args.interval or 2.0)
+
+    if IS_WINDOWS:
+        linux_only = [f for f in WINDOWS_UNSUPPORTED if getattr(args, f)]
+        if linux_only:
+            print(json.dumps({"ok": False, "os": "windows", "error": "--%s is not available on Windows servers yet"
+                              % linux_only[0].replace("_", "-")}, separators=(",", ":")))
+            return
 
     if args.history:
         keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
@@ -5906,19 +5932,22 @@ def main():
         print(json.dumps({"rules": rules}, indent=2))
         return
 
-    watcher = InstanceWatcher(max(5.0, interval))
-    if args.stream:
-        watcher.start()
-    elif watcher.enabled:
-        watcher.poll()          # one-shot: two quick polls give CPU and network rates
-        time.sleep(1.0)
-        watcher.poll()
-    system = SystemWatcher()
-    if args.stream:
-        system.start()
-    elif system.enabled:
-        system.poll()
-    s = Sampler(watcher, system, BackupWatcher().start() if args.stream else None)
+    if IS_WINDOWS:
+        s = serverstat_win.WinSampler(nvidia_gpus, watch_updates=args.stream)
+    else:
+        watcher = InstanceWatcher(max(5.0, interval))
+        if args.stream:
+            watcher.start()
+        elif watcher.enabled:
+            watcher.poll()          # one-shot: two quick polls give CPU and network rates
+            time.sleep(1.0)
+            watcher.poll()
+        system = SystemWatcher()
+        if args.stream:
+            system.start()
+        elif system.enabled:
+            system.poll()
+        s = Sampler(watcher, system, BackupWatcher().start() if args.stream else None)
     engine = AlertEngine(args.alerts_file)
     engine.seed(args.db)
 

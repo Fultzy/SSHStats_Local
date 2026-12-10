@@ -68,15 +68,25 @@ namespace ServerPerf
                 menu.Items.Add(mi);
             };
             tool("Open a terminal on " + server, OpenServerTerminal);
-            tool("Services on " + server + "...", ShowServices);
-            tool("Updates on " + server + "...", ShowUpdates);
-            tool("Housekeeping: free space, snapshots, big folders...", ShowHousekeeping);
-            tool("Power: restart, shut down, power on...", ShowPower);
-            tool("Security: firewall, open ports, SSH logins...", ShowSecurity);
-            tool("Server tools: install Incus, Docker, disk and GPU tools...", ShowTools);
+            if (ServerOs.IsWindows(server))
+            {
+                // Services, updates, power and the rest drive systemd, apt and Incus: Linux only, for now.
+                menu.Items.Add(new MenuItem { Header = "Windows server: services, updates and power controls are Linux-only for now", IsEnabled = false, Foreground = Theme.Dim });
+            }
+            else
+            {
+                tool("Services on " + server + "...", ShowServices);
+                tool("Updates on " + server + "...", ShowUpdates);
+                tool("Housekeeping: free space, snapshots, big folders...", ShowHousekeeping);
+                tool("Power: restart, shut down, power on...", ShowPower);
+                tool("Security: firewall, open ports, SSH logins...", ShowSecurity);
+                tool("Server tools: install Incus, Docker, disk and GPU tools...", ShowTools);
+            }
+            string srvNow = server;
+            tool("Install or repair ServerPerf on " + server + "...", () => InstallCollector(srvNow));
             menu.Items.Add(new Separator());
             var add = new MenuItem { Header = "Add a server...", Foreground = Theme.Text };
-            add.Click += (s, e) => { var n = AskServerName("", "Add a server (user@host). SSH key login must already work."); if (n != null) { Config.Server = n; SwitchServer(n); } };
+            add.Click += (s, e) => { var n = AskServerName("", "Add a server (user@host). SSH key login must already work."); if (n != null) { Config.Server = n; SwitchServer(n); CheckNewServer(n); } };
             menu.Items.Add(add);
             if (Config.Servers.Count > 1)
             {
@@ -156,6 +166,7 @@ namespace ServerPerf
             try { d = Json.Parse(line); } catch (Exception) { return; }
             if (d == null) return;
             w.Host = Json.Str(d, "host") ?? w.Server;
+            ServerOs.Set(w.Server, Json.Str(d, "os") == ServerOs.Windows ? ServerOs.Windows : ServerOs.Linux);
             ServerSeen(w.Server, w.Host);
             var now = new Dictionary<string, Dictionary<string, object>>();
             foreach (var a in Json.Arr(d, "alerts").OfType<Dictionary<string, object>>())

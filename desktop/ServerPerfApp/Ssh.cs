@@ -9,7 +9,14 @@ namespace ServerPerf
     /// <summary>Runs serverstat.py on the server through the Windows OpenSSH client.</summary>
     static class Ssh
     {
+        /// <summary>Start a command on the server. Collector commands are adjusted to the server's OS (see ServerOs).</summary>
         public static ProcessStartInfo Start(string server, string remoteCmd)
+        {
+            return StartRaw(server, ServerOs.ForServer(server, remoteCmd));
+        }
+
+        /// <summary>Start a command on the server exactly as given.</summary>
+        public static ProcessStartInfo StartRaw(string server, string remoteCmd)
         {
             var args = new StringBuilder();
             args.Append("-T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 ");
@@ -133,6 +140,11 @@ namespace ServerPerf
                 try
                 {
                     Raise(Status, "Connecting to " + server + " ...");
+                    // Find out once whether it's Linux or Windows: they run the collector differently.
+                    if (ServerOs.Get(server) == null)
+                    {
+                        try { ServerOs.Detect(server); } catch (Exception) { }
+                    }
                     string cmd = string.Format(System.Globalization.CultureInfo.InvariantCulture,
                         "{0} {1} --stream -i {2}{3}", Config.Python, Config.RemoteScript, interval > 0 ? interval : Config.Interval,
                         extra == null ? "" : " " + extra);
