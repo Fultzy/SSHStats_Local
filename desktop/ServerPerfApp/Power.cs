@@ -264,7 +264,7 @@ namespace ServerPerf
             Func<bool> collect = () =>
             {
                 string h = host.Text.Trim();
-                if (!Redfish.ValidHost(h)) { idStatus.Text = "Enter the iDRAC's address, like 10.0.0.120."; idStatus.Foreground = Theme.B(Theme.Red); return false; }
+                if (!Redfish.ValidHost(h)) { idStatus.Text = "Enter the iDRAC's address, like 192.168.1.60."; idStatus.Foreground = Theme.B(Theme.Red); return false; }
                 if (user.Text.Trim().Length == 0 || pass.Password.Length == 0) { idStatus.Text = "Enter the iDRAC user and password."; idStatus.Foreground = Theme.B(Theme.Red); return false; }
                 if (h != info.Host) info.Thumbprint = "";
                 info.Host = h;

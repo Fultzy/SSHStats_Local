@@ -286,7 +286,7 @@ namespace ServerPerf
             var routeHint = Text("Direct skips the SSH tunnel, so Remote Desktop can use UDP and feels much smoother, especially with Windows VMs. "
                 + "It's used only when this PC can reach the VM's address; otherwise the app falls back to the SSH tunnel. To let this PC "
                 + "reach the VMs, add a route once in an admin PowerShell: route -p add <VM network> mask 255.255.255.0 <server IP> "
-                + "(for example route -p add 10.10.10.0 mask 255.255.255.0 10.0.0.154). The VMs stay on your home network only.", 12, Theme.Dim);
+                + "(for example route -p add 10.10.10.0 mask 255.255.255.0 192.168.1.50). The VMs stay on your home network only.", 12, Theme.Dim);
             routeHint.TextWrapping = TextWrapping.Wrap;
             routeHint.Margin = new Thickness(0, 4, 0, 0);
             body.Children.Add(routeHint);
