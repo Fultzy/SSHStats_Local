@@ -28,7 +28,7 @@ namespace ServerPerf
         static readonly Regex CpuRe = new Regex(@"^(\d{1,3}|\d{1,3}(-\d{1,3})?(,\d{1,3}(-\d{1,3})?)*)$");
         static readonly Regex DevNameRe = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$");
         static readonly Regex MacRe = new Regex(@"^([0-9a-f]{2}:){5}[0-9a-f]{2}$");
-        static readonly Regex Ipv4Re = new Regex(@"^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$");
+        static readonly Regex FixedIpRe = new Regex(@"^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$");
         static readonly Regex FolderRe = new Regex(@"^/[^\0\n\r]{0,1000}$");
         static readonly Regex VolNameRe = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$");
 
@@ -660,7 +660,7 @@ namespace ServerPerf
                     string ip = n.Ip.Text.Trim(), hw = n.Hw.Text.Trim().ToLowerInvariant().Replace('-', ':');
                     string down = SizeText(n.Down.Text.Trim(), "Mbit"), up = SizeText(n.Up.Text.Trim(), "Mbit");
                     if (!n.Ip.IsEnabled) ip = "";
-                    if (ip != "" && !Ipv4Re.IsMatch(ip)) problems.Add(n.Name + ": write the address like 10.10.10.50.");
+                    if (ip != "" && !FixedIpRe.IsMatch(ip)) problems.Add(n.Name + ": write the address like 10.10.10.50.");
                     if (hw != "" && !MacRe.IsMatch(hw)) problems.Add(n.Name + ": write the MAC like 00:16:3e:12:34:56.");
                     if (down != "" && !NetRateRe.IsMatch(down)) problems.Add(n.Name + ": download limit in Mbit per second, like 100.");
                     if (up != "" && !NetRateRe.IsMatch(up)) problems.Add(n.Name + ": upload limit in Mbit per second, like 100.");
