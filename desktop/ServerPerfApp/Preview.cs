@@ -145,14 +145,19 @@ namespace ServerPerf
                 new HomeEntry { Server = "pi@backup-pi", Sample = pi, State = "lost", SeenAt = DateTime.Today.AddHours(21).AddMinutes(42) },
                 new HomeEntry { Server = "you@10.0.0.77", State = "lost" },
             };
+            w.SetOpen("you@homelab", true);   // one card opened to show the extra stats
             w.ShowPage(-1);
             var root = (FrameworkElement)w.Content;
             foreach (var ws in (widths ?? "1240,760,560").Split(','))
             {
                 int width = int.Parse(ws.Trim());
                 w.RenderHome();
-                Save(root, width, 760, Path.Combine(outDir, "home-" + width + ".png"));
+                Save(root, width, 1500, Path.Combine(outDir, "home-" + width + ".png"));
             }
+            // and all cards closed
+            w.SetOpen("you@homelab", false);
+            w.RenderHome();
+            Save(root, 1240, 1000, Path.Combine(outDir, "home-closed-1240.png"));
 
             // A server's page with the path in the title bar (SERVERPERF > homelab).
             w.lastSample = homelab;
