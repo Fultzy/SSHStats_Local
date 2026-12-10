@@ -28,6 +28,17 @@ param(
     [switch]$FromApp
 )
 $ErrorActionPreference = 'Stop'
+# Started by the app's Update button: if anything fails, say why, start the old app again,
+# and keep the window open so the message can be read.
+trap {
+    if (-not $FromApp) { break }
+    Write-Host "Update failed: $($_.Exception.Message)" -ForegroundColor Red
+    $old = Join-Path $Dir 'ServerPerfApp.exe'
+    if ((Test-Path $old) -and -not (Get-Process ServerPerfApp -ErrorAction SilentlyContinue)) { Start-Process $old }
+    Read-Host 'Press Enter to close this window'
+    exit 1
+}
+if ($FromApp) { $Host.UI.RawUI.WindowTitle = 'Updating ServerPerf' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null

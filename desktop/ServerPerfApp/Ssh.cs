@@ -101,6 +101,29 @@ namespace ServerPerf
             if (err.Length > 300) err = err.Substring(err.Length - 300);
             return err.Length > 0 ? err : "ssh exited with code " + code;
         }
+
+        /// <summary>Copy one file to the server with scp (next to ssh.exe). remoteName is relative to the
+        /// login's home folder. Blocking; throws with scp's error when it fails.</summary>
+        public static void Upload(string server, string localPath, string remoteName)
+        {
+            string ssh = Config.SshPath;
+            string scp = ssh == "ssh" ? "scp" : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(ssh), "scp.exe");
+            string args = "-B -q -o BatchMode=yes -o ConnectTimeout=10 -P " + Config.Port + " "
+                + Quote(localPath) + " " + Quote(server + ":" + remoteName);
+            var psi = new ProcessStartInfo(scp, args)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            using (var p = Process.Start(psi))
+            {
+                var err = p.StandardError.ReadToEndAsync();
+                p.StandardOutput.ReadToEnd();
+                if (!p.WaitForExit(60000)) { try { p.Kill(); } catch (Exception) { } throw new Exception("Copying the installer timed out"); }
+                if (p.ExitCode != 0) throw new Exception("Couldn't copy the installer: " + Clean(err.Result, p.ExitCode));
+            }
+        }
     }
 
     /// <summary>Keeps a --stream running, reconnecting when it drops. Events arrive on a worker thread.</summary>

@@ -123,19 +123,26 @@ namespace ServerPerf
         }
 
         /// <summary>
-        /// The command that installs or updates ServerPerf on a Windows server, sent over SSH. Encoded,
-        /// so no quotes have to survive cmd (Windows' default SSH shell) or PowerShell.
+        /// Get a Windows server ready to install or update ServerPerf, and return the command that runs it.
+        /// The app downloads install-windows.ps1 itself (pinned to the commit), copies it to the server's
+        /// home folder with scp, and the command runs that file. Nothing is downloaded and run in one go,
+        /// and no encoded command is used: antivirus treats both as a sign of malware (Defender
+        /// quarantined the app for it, 2026-12-10). Blocking; call it off the UI thread.
         /// </summary>
-        public static string WindowsInstallCommand(string commit)
+        public static string PrepareWindowsInstall(string server, string commit)
         {
             bool pinned = commit != null && Regex.IsMatch(commit, "^[0-9a-f]{40}$");
-            string url = "https://raw.githubusercontent.com/" + GitHub.Repo + "/" + (pinned ? commit : "main") + "/server/install-windows.ps1";
-            string script = "$ProgressPreference = 'SilentlyContinue'; "
-                + "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; "
-                + "& ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing '" + url + "'))) -Json" + (pinned ? " -Commit " + commit : "");
-            return "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "
-                + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            string script = GitHub.RawFile(pinned ? commit : "main", "server/install-windows.ps1");
+            string local = Path.Combine(Config.Dir, "install-windows.ps1");
+            Directory.CreateDirectory(Config.Dir);
+            File.WriteAllText(local, script, new UTF8Encoding(true));   // BOM, so Windows PowerShell 5.1 reads it as UTF-8
+            Ssh.Upload(server, local, WinInstaller);
+            // Windows' SSH server starts in the user's home folder, where the file now is. The scp'd copy
+            // has no "downloaded from the internet" mark, so RemoteSigned lets it run.
+            return "powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File " + WinInstaller + " -Json" + (pinned ? " -Commit " + commit : "");
         }
+
+        const string WinInstaller = "serverperf-install.ps1";
 
         public const string LinuxInstallCommand = "curl -fsSL https://raw.githubusercontent.com/" + GitHub.Repo + "/main/server/install.sh | bash";
 
@@ -252,7 +259,9 @@ namespace ServerPerf
             string sha = updates != null ? updates.MainSha : null;
             try
             {
-                var res = Json.Parse(await Ssh.RunStream(srv, ServerOs.WindowsInstallCommand(sha), null,
+                append("Copying the installer to " + srv + " ...");
+                string cmd = await Task.Run(() => ServerOs.PrepareWindowsInstall(srv, sha));
+                var res = Json.Parse(await Ssh.RunStream(srv, cmd, null,
                     d => Dispatcher.BeginInvoke(new Action(() => append(Json.Str(d, "line") ?? "")))));
                 bool ok = Json.Get(res, "ok") is bool && (bool)Json.Get(res, "ok");
                 append((ok ? "OK: " : "Failed: ") + Json.Str(res, "message"));
