@@ -24,6 +24,9 @@ namespace ServerPerf
         readonly TextBlock titleHost = new TextBlock { FontSize = 13, Foreground = Theme.Dim, VerticalAlignment = VerticalAlignment.Center };
         readonly Rectangle[] logoBars = new Rectangle[3];
         Color stateColor = Theme.Accent;
+        HeaderBar headerBar;
+        FrameworkElement crumbs, navSeg;
+        TextBlock brandText;
 
         const double BarHeight = 44;
 
@@ -49,21 +52,33 @@ namespace ServerPerf
 
             // Left: logo, app name, server. HeaderBar drops the name and trims
             // the server when the window gets narrow.
-            var logo = new Canvas { Width = 16, Height = 14, Margin = new Thickness(16, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            var logoArt = new Canvas { Width = 16, Height = 14, VerticalAlignment = VerticalAlignment.Center };
             double[] hs = { 6, 10, 14 };
             for (int i = 0; i < 3; i++)
             {
                 logoBars[i] = new Rectangle { Width = 4, Height = hs[i], RadiusX = 1, RadiusY = 1 };
                 Canvas.SetLeft(logoBars[i], i * 6);
                 Canvas.SetTop(logoBars[i], 14 - hs[i]);
-                logo.Children.Add(logoBars[i]);
+                logoArt.Children.Add(logoBars[i]);
             }
-            var brand = new TextBlock
+            // Logo and name are the way Home (the card per server). The padding makes them easy to hit.
+            var logo = new Border { Background = Brushes.Transparent, Padding = new Thickness(16, 0, 10, 0), Child = logoArt };
+            brandText = new TextBlock
             {
                 Text = "SERVERPERF", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Theme.Title,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 0, 0),
             };
-            TextOptions.SetTextFormattingMode(brand, TextFormattingMode.Display);
+            TextOptions.SetTextFormattingMode(brandText, TextFormattingMode.Display);
+            var brand = new Border { Background = Brushes.Transparent, Child = brandText };
+            foreach (var el in new FrameworkElement[] { logo, brand })
+            {
+                WindowChrome.SetIsHitTestVisibleInChrome(el, true);
+                el.Cursor = Cursors.Hand;
+                el.ToolTip = "Home: all servers";
+                el.MouseEnter += (s, e) => brandText.Foreground = Theme.Text;
+                el.MouseLeave += (s, e) => brandText.Foreground = onHome ? Theme.Text : Theme.Title;
+                el.MouseLeftButtonUp += (s, e) => ShowPage(-1);
+            }
             var left = new DockPanel { VerticalAlignment = VerticalAlignment.Center, LastChildFill = true };
             var term = new Button
             {
@@ -78,9 +93,18 @@ namespace ServerPerf
             left.Children.Add(term);
             titleHost.Margin = new Thickness(0, 1, 0, 0);
             titleHost.TextTrimming = TextTrimming.CharacterEllipsis;
+            // A path: SERVERPERF > server. The server part keeps its menu.
+            var chevron = new TextBlock
+            {
+                Text = "\u203A", FontSize = 18, Foreground = Theme.Dim, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, -2, 0, 0),
+            };
+            DockPanel.SetDock(chevron, Dock.Left);
+            left.Children.Add(chevron);
             var serverBtn = BuildServerButton();
             serverBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
             left.Children.Add(serverBtn);
+            crumbs = left;
             TextOptions.SetTextFormattingMode(left, TextFormattingMode.Display);
 
             // Middle: page tabs as a segmented switch (folds into a menu when narrow)
@@ -90,6 +114,7 @@ namespace ServerPerf
                 CornerRadius = new CornerRadius(10), Padding = new Thickness(3), VerticalAlignment = VerticalAlignment.Center, Child = nav,
             };
             WindowChrome.SetIsHitTestVisibleInChrome(seg, true);
+            navSeg = seg;
 
             // Right: window buttons
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
@@ -105,6 +130,7 @@ namespace ServerPerf
 
             bar.Logo = logo; bar.Brand = brand; bar.Server = left; bar.Nav = seg; bar.Buttons = buttons;
             bar.Init();
+            headerBar = bar;
 
             DockPanel.SetDock(bar, Dock.Top);
             dock.Children.Add(bar);
@@ -116,6 +142,16 @@ namespace ServerPerf
             StateChanged += (s, e) => UpdateFrame();
             SetChromeState("lost");
             return frame;
+        }
+
+        /// <summary>On Home the title bar shows only the logo and name: no server path, no page tabs.</summary>
+        void SetHomeChrome(bool home)
+        {
+            if (crumbs == null) return;
+            crumbs.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+            navSeg.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+            brandText.Foreground = home ? Theme.Text : Theme.Title;
+            headerBar.InvalidateMeasure();
         }
 
         Button CaptionButton(string glyph, string tip, Action click)

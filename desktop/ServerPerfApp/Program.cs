@@ -27,6 +27,12 @@ namespace ServerPerf
                 Environment.ExitCode = MainWindow.RenderPreview(args[1], args[2], args.Length > 3 ? args[3] : null);
                 return;
             }
+            // "--preview-home SAMPLE.json OUTDIR [WIDTHS]": draw the Home screen to PNGs (Preview.cs).
+            if (args.Length >= 3 && args[0].Equals("--preview-home", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = MainWindow.RenderHomePreview(args[1], args[2], args.Length > 3 ? args[3] : null);
+                return;
+            }
             // "--preview-security STATUS.json OUT.png": draw the Security window (Security.cs).
             if (args.Length >= 3 && args[0].Equals("--preview-security", StringComparison.OrdinalIgnoreCase))
             {

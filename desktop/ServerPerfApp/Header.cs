@@ -155,8 +155,10 @@ namespace ServerPerf
             double lg = Logo.DesiredSize.Width, b = Brand.DesiredSize.Width, s = Server.DesiredSize.Width, bw = Buttons.DesiredSize.Width;
             double W = double.IsInfinity(available.Width) ? lg + b + s + Nav.DesiredSize.Width + bw + 2 * Gap : available.Width;
 
-            double chrome = Nav.DesiredSize.Width - Tabs.DesiredSize.Width;   // segment border + padding
-            double navMin = Tabs.MinimumWidth + chrome;
+            // On Home the server path and the tabs are hidden (collapsed, so they measure 0 wide).
+            bool navOn = Nav.Visibility == Visibility.Visible;
+            double chrome = navOn ? Nav.DesiredSize.Width - Tabs.DesiredSize.Width : 0;   // segment border + padding
+            double navMin = navOn ? Tabs.MinimumWidth + chrome : 0;
             double leftRoom = Math.Max(0, W - bw - navMin - 2 * Gap - lg);
 
             brandShown = b + s <= leftRoom;
