@@ -194,7 +194,7 @@ namespace ServerPerf
             return sp;
         }
 
-        static FlowPanel CellRow(double minColumn = 165, int maxColumns = 7)
+        static FlowPanel CellRow(double minColumn = 150, int maxColumns = 7)
         {
             return new FlowPanel { MinColumn = minColumn, MaxColumns = maxColumns };
         }
