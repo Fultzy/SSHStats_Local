@@ -686,7 +686,7 @@ change anything on the server.
 
 `install.sh` sets it up as the `serverperf-web` service and asks you to choose a
 password the first time. At the end it prints the address, for example
-`http://10.0.0.154:8765/`.
+`http://192.168.1.50:8765/`.
 
 - **Home network only.** It listens only on the server's home-network address and
   refuses browsers that aren't on a private (LAN) address. If `ufw` is on,
