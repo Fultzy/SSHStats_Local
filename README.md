@@ -285,7 +285,10 @@ Every alert on the Overview has a **Mute** button, for problems you already
 know about (a power supply left unplugged on purpose, say). A muted alert stays
 quiet in the app, the tray and Discord while it stays at that level. It alerts
 again if it gets worse (warning to critical), and the mute is dropped by itself
-once the problem clears, so the same problem coming back later alerts as usual.
+once the problem has stayed fixed for 15 minutes, so the same problem coming
+back later alerts as usual. A reading that drops out for a moment (a restart,
+a check that hasn't finished yet) keeps the mute. A muted "failed services"
+alert still speaks up if a different service fails.
 Muted alerts leave the banner at the top and are listed in Settings > **Muted
 alerts**, each with an **Unmute** button. Mutes are
 kept on the server in `~/serverperf/alert-acks.json`; from a shell:

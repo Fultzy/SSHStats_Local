@@ -4083,6 +4083,9 @@ def summarize(r):
 
 # Alert messages for health keys, which are states rather than amounts.
 HEALTH_TEXT = {}
+# What a count alert is made of (failed_units -> unit names), so a mute covers
+# only the problems that were there when it was muted.
+ALERT_PARTS = {}
 
 
 def summarize_health(h, put):
@@ -4126,6 +4129,7 @@ def summarize_system(sy, put):
     if "failed_units" in sy:
         units = sy["failed_units"]
         put("failed_units", len(units))
+        ALERT_PARTS["failed_units"] = sorted(u["unit"] for u in units)
         HEALTH_TEXT["failed_units"] = "%d failed service%s: %s" % (
             len(units), "" if len(units) == 1 else "s", ", ".join(u["unit"] for u in units[:4]) + (" ..." if len(units) > 4 else ""))
         bk = [u for u in units if is_backup_unit(u)]
@@ -4490,10 +4494,15 @@ def fmt_value(k, v):
 
 # Muted ("known") alerts: {key: {"level": "warn", "at": t, "message": ...}}.
 # A muted alert stays quiet while it is at that level or below; it speaks up
-# again if it gets worse, and the mute is dropped once the alert clears, so the
-# same problem coming back later alerts as usual.
+# again if it gets worse, and the mute is dropped once the alert has stayed
+# clear for a while, so the same problem coming back much later alerts as usual.
+# A reading that is missing for a moment (a viewer just started and the
+# services check hasn't finished, an ipmitool hiccup, a restart) never drops
+# a mute: only a long, steady clear does.
 ACKS_FILE = os.path.expanduser("~/serverperf/alert-acks.json")
 LEVELS = {None: 0, "warn": 1, "crit": 2}
+MUTE_CLEAR_DROP = 15 * 60       # clear this long (readings present, fine) -> mute dropped
+MUTE_GONE_DROP = 7 * 86400      # reading missing this long -> mute dropped
 
 
 def load_acks(path):
@@ -4538,6 +4547,7 @@ class AlertEngine:
         self.acks_path = acks_path or os.path.join(os.path.dirname(path) or ".", "alert-acks.json")
         self.acks_mtime = None
         self.acks = {}
+        self.clear_since = {}  # muted key -> when it was first seen clear (or missing) in a row
         self.muted = []   # alerts quiet because they were muted, for the app to list
         self.reload()
 
@@ -4590,7 +4600,7 @@ class AlertEngine:
         self.reload_acks()
         events = []
         seen = set()
-        muted, unmute = [], []
+        muted, unmute, named = [], [], []
         for k, v in summ.items():
             r = self.rule_for(k)
             if r is None:
@@ -4616,8 +4626,24 @@ class AlertEngine:
             ack = self.acks.get(k)
             if ack:
                 if level is None:
-                    unmute.append(k)      # cleared: the next time is a new problem
-                elif LEVELS[level] <= LEVELS[ack["level"]]:
+                    # Cleared: once it stays clear for a while the next time is a
+                    # new problem. Until then a flap back keeps the mute.
+                    since = self.clear_since.setdefault(k, now)
+                    if now - since >= MUTE_CLEAR_DROP:
+                        unmute.append(k)
+                    else:
+                        muted.append({"key": k, "level": ack["level"], "since": ack.get("at"), "value": v,
+                                      "message": HEALTH_TEXT.get(k) or ack.get("message") or metric_name(k)})
+                elif LEVELS[level] <= LEVELS[ack["level"]] and not set(ALERT_PARTS.get(k) or []) - set(ack.get("parts") or ALERT_PARTS.get(k) or []):
+                    self.clear_since.pop(k, None)
+                    if (not ack.get("message") and HEALTH_TEXT.get(k)) or ("parts" not in ack and k in ALERT_PARTS):
+                        # Remember what was muted, so the list reads well while the
+                        # reading is missing and a new failed service still alerts.
+                        ack.setdefault("message", "")
+                        ack["message"] = ack["message"] or HEALTH_TEXT.get(k) or ""
+                        if k in ALERT_PARTS:
+                            ack.setdefault("parts", ALERT_PARTS[k])
+                        named.append(k)
                     muted.append({"key": k, "level": level, "since": ack.get("at"), "value": v,
                                   "message": HEALTH_TEXT.get(k) or ack.get("message") or metric_name(k)})
                     level = None          # known and accepted: stay quiet
@@ -4651,16 +4677,33 @@ class AlertEngine:
                 st = self.state.pop(k)
                 if st.get("level"):
                     events.append(dict(st["alert"], event="cleared", ended=now))
-        for k in list(self.acks):
-            if k not in seen:   # the reading is gone (UPS unplugged, ...)
+        for k, ack in list(self.acks.items()):
+            if k in seen:
+                continue
+            # The reading is missing. Usually for a moment (a viewer that just
+            # started, a slow check): keep the mute and keep listing it. Only a
+            # reading gone for days (UPS removed for good) drops it.
+            if now - self.clear_since.setdefault(k, now) >= MUTE_GONE_DROP:
                 unmute.append(k)
-        if unmute:
+            else:
+                muted.append({"key": k, "level": ack["level"], "since": ack.get("at"), "value": None,
+                              "message": HEALTH_TEXT.get(k) or ack.get("message") or metric_name(k)})
+        for k in list(self.clear_since):
+            if k not in self.acks:
+                self.clear_since.pop(k, None)
+        if unmute or named:
             for k in unmute:
                 self.acks.pop(k, None)
+                self.clear_since.pop(k, None)
             try:
                 fresh = load_acks(self.acks_path)
                 for k in unmute:
                     fresh.pop(k, None)
+                for k in named:
+                    if k in fresh:
+                        fresh[k]["message"] = fresh[k].get("message") or self.acks[k]["message"]
+                        if "parts" in self.acks[k]:
+                            fresh[k].setdefault("parts", self.acks[k]["parts"])
                 save_acks(self.acks_path, fresh)
                 self.acks_mtime = os.path.getmtime(self.acks_path)
             except OSError:
