@@ -212,7 +212,7 @@ namespace ServerPerf
             Dispatcher.BeginInvoke(new Action(() => CheckNewServer(srv)));
         }
 
-        /// <summary>Install or update ServerPerf on a server: Linux in a terminal (sudo asks for your password), Windows here with progress.</summary>
+        /// <summary>Install or update ServerPerf on a server, here with progress: Linux (see LinuxInstall.cs) or Windows.</summary>
         async void InstallCollector(string srv)
         {
             string os = ServerOs.Get(srv);
@@ -223,13 +223,7 @@ namespace ServerPerf
                 if (srv == server) ApplyServerOs();
             }
             if (os == null) { Tell("Couldn't tell which OS " + srv + " runs (neither uname nor ver answered).", "Install ServerPerf"); return; }
-            if (os == ServerOs.Linux)
-            {
-                OpenTerminal(srv, ServerOs.LinuxInstallCommand, "Install ServerPerf on " + srv.Substring(srv.IndexOf('@') + 1));
-                Tell("The installer is running in the terminal window. It asks for your sudo password once.\n\n"
-                    + "ServerPerf connects by itself when it's done.", "Install ServerPerf");
-                return;
-            }
+            if (os == ServerOs.Linux) { InstallLinuxWindow(srv); return; }
 
             var win = ToolWindow("Install ServerPerf on " + srv, 760, 520);
             var dock = new DockPanel { Margin = new Thickness(16) };

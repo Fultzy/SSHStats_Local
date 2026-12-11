@@ -169,6 +169,33 @@ namespace ServerPerf
             return result;
         }
 
+        /// <summary>A dark password question. Returns the password, or null if cancelled. Nothing is kept.</summary>
+        public static string Password(Window owner, string text, string title, string ok)
+        {
+            var dlg = new DarkWindow(title, false) { Width = 460, SizeToContent = SizeToContent.Height };
+            if (owner != null && owner.IsVisible) { dlg.Owner = owner; dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            string result = null;
+            var sp = new StackPanel { Margin = new Thickness(20, 14, 20, 18) };
+            sp.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13.5, Foreground = Theme.Text, LineHeight = 20 });
+            var box = new PasswordBox { Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(4), Background = Theme.ChartBack,
+                Foreground = Theme.Text, BorderBrush = Theme.CardEdge, CaretBrush = Theme.Text };
+            sp.Children.Add(box);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            var go = new Button { Content = ok, MinWidth = 86, Padding = new Thickness(12, 4, 12, 5), IsDefault = true, Tag = "on" };
+            var no = new Button { Content = "Cancel", MinWidth = 86, Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
+            go.Click += (s, e) => { result = box.Password; dlg.Close(); };
+            no.Click += (s, e) => dlg.Close();
+            row.Children.Add(go);
+            row.Children.Add(no);
+            sp.Children.Add(row);
+            dlg.Content = sp;
+            dlg.Loaded += (s, e) => box.Focus();
+            dlg.ShowDialog();
+            box.Clear();
+            return result;
+        }
+
         public static void Tell(Window owner, string text, string title)
         {
             Ask(owner, text, title, "OK");

@@ -112,6 +112,19 @@ if [ "$UNINSTALL" = 1 ]; then
     exit 0
 fi
 
+# The collector is Python 3. Ubuntu has it, but a minimal install may not.
+if ! command -v python3 >/dev/null; then
+    if command -v apt-get >/dev/null; then
+        echo "Installing Python 3 (needs sudo)"
+        export DEBIAN_FRONTEND=noninteractive
+        sudo apt-get install -y python3 >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y python3 >/dev/null; } || true
+    fi
+    if ! command -v python3 >/dev/null; then
+        echo "ServerPerf needs Python 3. Install it (sudo apt-get install python3) and run this again." >&2
+        exit 1
+    fi
+fi
+
 asme mkdir -p "$DIR"
 echo "Downloading serverstat.py ($BRANCH${COMMIT:+, commit ${COMMIT:0:7}})"
 fetch "$URL" "$DIR/serverstat.py.new"

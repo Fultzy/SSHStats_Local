@@ -374,7 +374,7 @@ namespace ServerPerf
             foreach (var s in st.Servers)
             {
                 if (s.Error != null) { row(s.Server, "couldn't check: " + s.Error, Theme.Orange); continue; }
-                string what = s.Needs ? (s.HasHelper ? "update ready" : "update ready, needs one update by hand first (see below)") : "up to date";
+                string what = s.Needs ? (s.HasHelper ? "update ready" : "update ready, asks for your sudo password once") : "up to date";
                 row(s.Server, Short(s.Sha) + "  (" + what + ")", s.Needs ? Theme.Yellow : Theme.Green);
             }
             row("Last checked", st.Checked.ToString(Fmt.Tf("HH:mm")) + (updateChecking ? "  (checking ...)" : ""), DimColor);
@@ -474,10 +474,9 @@ namespace ServerPerf
                 go.IsEnabled = st.Any;
                 status.Text = st.Any ? "A new version is ready" : "Everything is up to date";
                 var notes = new List<string>();
-                var manual = st.Servers.Where(s => s.Needs && !s.HasHelper).ToList();
-                if (manual.Count > 0)
-                    notes.Add("Servers marked \"needs one update by hand first\" don't have the updater yet. In PowerShell, run this once per server, "
-                        + "then the button does it from then on:\n" + string.Join("\n", manual.Select(s => "ssh -t " + s.Server + " \"" + ServerInstallCmd + "\"")));
+                if (st.Servers.Any(s => s.Needs && !s.HasHelper))
+                    notes.Add("Servers that don't have ServerPerf's updater yet ask for your sudo password on them once (it isn't saved). "
+                        + "After that the button updates them without one.");
                 if (st.PcNeeds)
                     notes.Add("Updating this PC closes ServerPerf, runs the installer in a PowerShell window, and starts the new version"
                         + (st.Building ? ". GitHub is still building the new app, so it waits for that first." : "."));
@@ -505,9 +504,41 @@ namespace ServerPerf
                     append("==== " + v.Server);
                     if (!v.HasHelper)
                     {
-                        append("This server doesn't have the updater yet. Run this once in PowerShell, then use the Update button next time:");
-                        append("  ssh -t " + v.Server + " \"" + ServerInstallCmd + "\"");
-                        failed = true;
+                        // No updater on it yet: run install.sh as root, the same way "Install or repair" does.
+                        string lsrv = v.Server;
+                        try
+                        {
+                            var probe = await Task.Run(() => LinuxSetup.Probe(lsrv));
+                            string password = null;
+                            if (probe.Helper) { }
+                            else if (!probe.NoPass)
+                            {
+                                string bad = "";
+                                while (bad != null)
+                                {
+                                    password = DarkWindow.Password(win, (bad.Length > 0 ? bad + "\n\n" : "") + lsrv + " doesn't have ServerPerf's updater yet, so this "
+                                        + "update needs your sudo password on it, once. It's only used for this update and isn't saved.",
+                                        "ServerPerf - Update " + lsrv, "Update");
+                                    if (password == null) break;
+                                    append("Checking the sudo password ...");
+                                    bad = await LinuxSetup.CheckSudo(lsrv, password);
+                                    if (bad != null && !bad.StartsWith("That password")) { append(bad); password = null; break; }
+                                }
+                                if (password == null) { append("Skipped " + lsrv + "."); failed = true; continue; }
+                            }
+                            bool lok = await RunLinuxInstall(lsrv, st.MainSha, probe.Helper, probe.NoPass, password,
+                                probe.Options, line => { if (!closed) append(line); });
+                            password = null;
+                            if (!lok) failed = true;
+                            else if (lsrv == server) currentUpdated = true;
+                            else updatedWatches.Add(lsrv);
+                        }
+                        catch (Exception ex)
+                        {
+                            var inner = ex is AggregateException && ex.InnerException != null ? ex.InnerException : ex;
+                            append("Failed: " + inner.Message);
+                            failed = true;
+                        }
                         continue;
                     }
                     try

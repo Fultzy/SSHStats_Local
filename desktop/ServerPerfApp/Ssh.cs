@@ -95,6 +95,31 @@ namespace ServerPerf
             });
         }
 
+        /// <summary>Run a command that prints plain text (like install.sh), handing on every line of its
+        /// output and errors as they arrive (on worker threads). Can send one line on stdin, for a sudo
+        /// password, which then never appears on a command line. Returns ssh's exit code (255: couldn't connect).</summary>
+        public static Task<int> RunText(string server, string remoteCmd, string stdinLine, Action<string> onLine)
+        {
+            return Task.Run(() =>
+            {
+                using (var p = Process.Start(StartRaw(server, remoteCmd)))
+                {
+                    if (stdinLine != null) p.StandardInput.WriteLine(stdinLine);
+                    p.StandardInput.Close();
+                    var errs = Task.Run(() =>
+                    {
+                        string l;
+                        while ((l = p.StandardError.ReadLine()) != null) onLine(l);
+                    });
+                    string line;
+                    while ((line = p.StandardOutput.ReadLine()) != null) onLine(line);
+                    p.WaitForExit();
+                    errs.Wait(2000);
+                    return p.ExitCode;
+                }
+            });
+        }
+
         public static string Clean(string err, int code)
         {
             err = (err ?? "").Trim();
