@@ -57,7 +57,15 @@ More: [Overview](docs/screenshots/app-overview.png) · [Files](docs/screenshots/
 
 ## Server setup (Ubuntu)
 
-Easiest: paste this into Windows PowerShell. It downloads `serverstat.py` to
+Easiest, from the desktop app: add the server (title bar server menu > Add a server; SSH key
+login has to work first). The app asks the server what it runs, and when ServerPerf isn't there
+it opens an install window: tick the parts you want, type your sudo password on the server once,
+and the installer runs right there with its output in the window. The password goes to `sudo`
+over the SSH connection and isn't saved. The server menu's *Install or repair ServerPerf* opens
+the same window later; once the server has the admin helper (server controls), a reinstall needs
+no password at all. The web dashboard's password is made up for you and shown in the window.
+
+Or paste this into Windows PowerShell. It downloads `serverstat.py` to
 `~/serverperf` on the server and installs the history recorder service (it asks
 for your sudo password once). Run it again any time to update.
 
@@ -158,8 +166,9 @@ Settings > **ServerPerf updates** shows what's installed where, with **Check
 now**. Both installers now write down the commit they installed
 (`~/serverperf/version.json` on the server, `$HOME\serverperf\installed.json`
 and the `.exe`'s version on the PC), which is what the check compares. A server
-installed before this needs the `ssh -t ... install.sh | bash` line above once;
-after that the button does it.
+without the admin helper yet (installed before it existed, or with `--no-controls`)
+asks for your sudo password on it once, in the app, and is then updated the same way
+as a first install.
 
 ## Usage
 
