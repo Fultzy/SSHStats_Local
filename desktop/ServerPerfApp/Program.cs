@@ -39,6 +39,12 @@ namespace ServerPerf
                 Environment.ExitCode = MainWindow.RenderSecurityPreview(args[1], args[2]);
                 return;
             }
+            // "--preview-backup-disks SAMPLE.json OUT.png": draw the Backup disks card (BackupDisks.cs).
+            if (args.Length >= 3 && args[0].Equals("--preview-backup-disks", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = MainWindow.RenderBackupDisksPreview(args[1], args[2]);
+                return;
+            }
             // "--preview-settings CONFIG.json OUT.png": draw an instance's Settings window (InstanceSettings.cs).
             if (args.Length >= 3 && args[0].Equals("--preview-settings", StringComparison.OrdinalIgnoreCase))
             {

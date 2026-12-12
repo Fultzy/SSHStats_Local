@@ -175,6 +175,17 @@ namespace ServerPerf
             }
             FlowPanel.SetWide(sum, true);
             backupTop.Children.Add(sum);
+            // Used / free bars for each disk that holds backup files (server jobs and this PC's restic repos).
+            try
+            {
+                var disksCard = BackupDisksCard(GroupBackupDisks(BackupFolders(jobs), Json.Arr(lastSample, "disks")));
+                if (disksCard != null)
+                {
+                    FlowPanel.SetWide(disksCard, true);
+                    backupTop.Children.Add(disksCard);
+                }
+            }
+            catch (Exception) { }   // the bars are extra: never let them break the tab
             var orderCard = OrderCardHolder();
             if (orderCard != null) backupTop.Children.Add(orderCard);
 

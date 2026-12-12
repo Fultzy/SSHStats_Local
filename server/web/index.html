@@ -80,6 +80,8 @@ main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(sa
 .facts { flex: 1; min-width: 0; font-size: 13px; }
 .bar { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.sbar { display: flex; height: 14px; border-radius: 7px; background: #2c313a; overflow: hidden; margin: 6px 0; } .sbar > i { display: block; height: 100%; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 5px 0 0; vertical-align: -1px; }
 .cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(14px, 1fr)); gap: 3px; margin-top: 12px; }
 .cores i { height: 26px; border-radius: 3px; background: var(--track); position: relative; overflow: hidden; }
 .cores i b { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
@@ -861,8 +863,47 @@ async function loadBackups() {
       ${runs.length ? `<div class="dim" style="font-size:12px;margin-top:8px">Last ${runs.length} runs, oldest first</div><div class="runs">${runs.map(r => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}" title="${when(r.start)}${r.end ? " · " + dur(r.end - r.start) : ""} · ${r.ok === true ? "ok" : r.ok === false ? "failed" : "running"}"></i>`).join("")}</div>` : ""}
       ${j.result === "failed" && (j.output || []).length ? `<pre class="out">${esc(j.output.join("\n"))}</pre>` : ""}</div>`;
   };
-  $("#backBody").innerHTML = (jobs.length ? `<div class="grid">${jobs.map(card).join("")}</div>` : '<div class="empty">No backup jobs found on this server.</div>')
+  $("#backBody").innerHTML = backupDisksCard(jobs) + (jobs.length ? `<div class="grid">${jobs.map(card).join("")}</div>` : '<div class="empty">No backup jobs found on this server.</div>')
     + ((b.errors || []).length ? `<p class="dim" style="font-size:12px">${b.errors.map(esc).join("<br>")}</p>` : "");
+}
+
+/* Used / free bars for each disk that holds backup files: the jobs' target folders, placed on the
+   live reading's filesystems (longest mount), or the backup scan's own statvfs when there is no match. */
+function backupDisksCard(jobs) {
+  const folders = [];
+  jobs.forEach(j => (j.targets || []).forEach(t => { if (t.path && !folders.some(f => f.path === t.path)) folders.push({ ...t, label: j.name }); }));
+  const mounts = ((last && last.disks) || []).filter(d => !d.pool);
+  const list = [];
+  folders.forEach(f => {
+    if (folders.some(o => o !== f && o.path !== f.path && f.path.startsWith(o.path.replace(/\/$/, "") + "/"))) return;   // counted in its parent
+    const k = mounts.filter(m => m.mount === "/" || f.path === m.mount || f.path.startsWith(m.mount.replace(/\/$/, "") + "/")).sort((a, b) => b.mount.length - a.mount.length)[0];
+    let d;
+    if (k) {
+      d = list.find(x => x.mount === k.mount);
+      if (!d) list.push(d = { mount: k.mount, device: k.device, fs: k.fs, total: k.total_bytes, used: k.used_bytes, free: k.free_bytes, folders: [] });
+    } else if (f.disk_total) {
+      d = list.find(x => !x.mount && x.total === f.disk_total && x.free === f.disk_free);
+      if (!d) list.push(d = { total: f.disk_total, free: f.disk_free || 0, used: Math.max(0, f.disk_total - (f.disk_free || 0)), folders: [] });
+    } else return;
+    d.folders.push(f);
+  });
+  if (!list.length) return "";
+  const TEAL = "#3dd6c6", OTHER = "#5b6472", FREE = "#2c313a";
+  const tight = list.slice().sort((a, b) => a.free / a.total - b.free / b.total)[0], tp = 100 * tight.free / tight.total;
+  const rows = list.map(d => {
+    const bk = Math.min(d.used, d.folders.reduce((s, f) => s + (f.size || 0), 0)), other = Math.max(0, d.used - bk), sum = bk + other + d.free || 1;
+    const p = d.used + d.free ? 100 * d.used / (d.used + d.free) : 0;
+    const unk = d.folders.some(f => f.size == null);
+    return `<div style="margin-top:12px">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><b>${esc(d.mount || d.folders[0].path)}</b>${d.device ? ` <span class="faint" style="font-size:12px">${esc(d.device)}${d.fs ? " · " + esc(d.fs) : ""}</span>` : ""}</span>
+        <span><span class="dim" style="font-size:12.5px">${bytes(d.used)} used · ${bytes(d.free)} free · ${bytes(d.total)} total</span> <b style="color:${p >= 90 ? STATUS.crit : p >= 75 ? STATUS.warn : STATUS.good}">${Math.round(p)}% used</b></span></div>
+      <div class="sbar" title="Backups ${bytes(bk)} · other files ${bytes(other)} · free ${bytes(d.free)}"><i style="width:${bk ? Math.max(0.4, 100 * bk / sum) : 0}%;background:${TEAL}"></i><i style="width:${100 * other / sum}%;background:${OTHER};border-right:1px solid var(--bg, #141619)"></i></div>
+      <div style="font-size:12.5px"><span style="margin-right:16px"><i class="sw" style="background:${TEAL}"></i>Backups ${bytes(bk)}${unk ? "+" : ""}</span><span style="margin-right:16px"><i class="sw" style="background:${OTHER}"></i>Other files ${bytes(other)}</span><span><i class="sw" style="background:${FREE}"></i>Free ${bytes(d.free)}</span></div>
+      ${d.folders.map(f => `<div class="row"><span>${esc(f.path)} <span class="faint">${esc(f.label || "")}</span></span><span class="num dim">${f.size != null ? bytes(f.size) : "size unknown"}</span></div>`).join("")}</div>`;
+  }).join("");
+  return `<div class="card" style="margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b style="font-size:15px">Backup disks</b><b style="font-size:18px;color:${tp < 10 ? STATUS.crit : tp < 20 ? STATUS.warn : STATUS.good}">${bytes(tight.free)} free</b></div>
+    <div class="dim" style="font-size:13px">${list.length === 1 ? "The disk that holds backup files" : list.length + " disks hold backup files · the headline is the fullest one"}</div>${rows}</div>`;
 }
 
 /* ---------- security (read-only; changes are made in the desktop app) ---------- */
