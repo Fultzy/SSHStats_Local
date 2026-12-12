@@ -95,6 +95,12 @@ jobs:
             $p = Start-Process desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe -ArgumentList '--preview-settings',"docs/demo/instance-settings-$k.json","preview/settings-$k.png" -Wait -PassThru -NoNewWindow
             if ($p.ExitCode -ne 0) { throw "settings preview failed: $($p.ExitCode)" }
           }
+      - name: Draw the Backup disks preview
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force preview | Out-Null
+          $p = Start-Process desktop/ServerPerfApp/bin/Release/net48/ServerPerfApp.exe -ArgumentList '--preview-backup-disks','docs/demo/app/sample.json','preview/backup-disks.png' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "backup disks preview failed: $($p.ExitCode)" }
       # Each branch gets a release tagged app-<branch> holding the latest .exe,
       # which windows/install.ps1 downloads (app-main for the main branch).
       - name: Publish the .exe
