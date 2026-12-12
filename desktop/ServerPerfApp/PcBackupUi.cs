@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using WinForms = System.Windows.Forms;
 
 namespace ServerPerf
 {
@@ -250,8 +249,8 @@ namespace ServerPerf
             var addF = SmallButton("Add folder...");
             addF.Click += (s, e) =>
             {
-                using (var d = new WinForms.FolderBrowserDialog { Description = "Pick a folder to back up", ShowNewFolderButton = false })
-                    if (d.ShowDialog() == WinForms.DialogResult.OK && !folders.Items.Contains(d.SelectedPath)) folders.Items.Add(d.SelectedPath);
+                string picked = FolderPicker.Pick(Window.GetWindow(addF), "Pick a folder to back up", null, "Add folder");
+                if (!string.IsNullOrEmpty(picked) && !folders.Items.Contains(picked)) folders.Items.Add(picked);
             };
             var remF = SmallButton("Remove");
             remF.Click += (s, e) => { if (folders.SelectedItem != null) folders.Items.Remove(folders.SelectedItem); };
