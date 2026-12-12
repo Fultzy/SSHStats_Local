@@ -8,7 +8,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using WinForms = System.Windows.Forms;
 
 namespace ServerPerf
 {
@@ -597,18 +596,14 @@ namespace ServerPerf
 
         void PickUploadFolder()
         {
-            using (var dlg = new WinForms.FolderBrowserDialog { Description = "Pick a folder to upload into " + fPath, ShowNewFolderButton = false })
+            string picked = FolderPicker.Pick(this, "Pick a folder to upload into " + fPath, null, "Upload folder");
+            if (string.IsNullOrEmpty(picked)) return;
+            if (Path.GetPathRoot(picked) == picked)
             {
-                if (dlg.ShowDialog() == WinForms.DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
-                {
-                    if (Path.GetPathRoot(dlg.SelectedPath) == dlg.SelectedPath)
-                    {
-                        Tell("Pick a folder rather than a whole drive.", "Upload folder");
-                        return;
-                    }
-                    StartUpload(new List<string> { dlg.SelectedPath }, fPath);
-                }
+                Tell("Pick a folder rather than a whole drive.", "Upload folder");
+                return;
             }
+            StartUpload(new List<string> { picked }, fPath);
         }
 
         void FilesDragOver(object sender, DragEventArgs e)
@@ -662,16 +657,11 @@ namespace ServerPerf
         {
             var sel = SelectedEntries();
             if (sel.Count == 0 || fRootView) return;
-            string dest;
-            using (var dlg = new WinForms.FolderBrowserDialog
-            {
-                Description = "Download " + (sel.Count == 1 ? Json.Str(sel[0], "name") : sel.Count + " items") + " into which folder on this PC?",
-                SelectedPath = string.IsNullOrEmpty(settings.DownloadDir) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") : settings.DownloadDir,
-            })
-            {
-                if (dlg.ShowDialog() != WinForms.DialogResult.OK || string.IsNullOrEmpty(dlg.SelectedPath)) return;
-                dest = dlg.SelectedPath;
-            }
+            string dest = FolderPicker.Pick(this,
+                "Download " + (sel.Count == 1 ? Json.Str(sel[0], "name") : sel.Count + " items") + " into which folder?",
+                string.IsNullOrEmpty(settings.DownloadDir) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") : settings.DownloadDir,
+                "Download here");
+            if (string.IsNullOrEmpty(dest)) return;
             settings.DownloadDir = dest;
             settings.Save();
             var names = sel.Select(e => Json.Str(e, "name")).ToList();
