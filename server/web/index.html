@@ -142,6 +142,8 @@ main { padding: 18px max(20px, env(safe-area-inset-right)) 48px max(20px, env(sa
 .well { position: relative; background: var(--well); border-radius: 8px; overflow: hidden; }
 .well svg { display: block; width: 100%; }
 .well .scale { position: absolute; left: 7px; top: 4px; font-size: 10.5px; color: var(--dim); pointer-events: none; }
+.well .lx { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--dim); opacity: .6; pointer-events: none; }
+.well .tip { top: 4px; padding: 5px 9px; font-size: 12px; }
 .well .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin: 2px 0 8px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
@@ -425,6 +427,8 @@ function unitStep() { return (UNITS[DISPLAY.units] || UNITS.windows)[0]; }
 function hm(d, extra) { return d.toLocaleTimeString([], Object.assign({ hour: "numeric", minute: "2-digit", hour12: DISPLAY.clock === "12" }, extra || {})); }
 function bytes(n, d) { if (n == null) return "–"; const [step, u] = UNITS[DISPLAY.units] || UNITS.windows; let i = 0; n = +n;
   while (Math.abs(n) >= step && i < u.length - 1) { n /= step; i++; } return (i ? n.toFixed(d == null ? (n < 10 ? 1 : 0) : d) : n.toFixed(0)) + " " + u[i]; }
+// A percent reading shown as a size: "12.4 GB of 31.3 GB", in the chosen units.
+function ofSize(total) { return v => bytes(v / 100 * total, 1) + " of " + bytes(total); }
 function rate(n) { return n == null ? "–" : bytes(n) + "/s"; }
 function pct(n) { return n == null ? "–" : (+n).toFixed(n < 10 ? 1 : 0) + "%"; }
 function deg(n) { return n == null ? "–" : Math.round(n) + "°C"; }
@@ -505,6 +509,9 @@ function bar(v, color) { return `<div class="bar"><i style="width:${clamp(v)}%;b
 
 // A live chart: lines with a soft fill in a dark well, the scale in the corner.
 let gradN = 0;
+/* Live charts remember what they draw, so pointing at one shows the readings under the pointer.
+   The page redraws every reading, so the pointer's spot is kept and the readout put back after each redraw. */
+const LIVE = {}; let liveHover = null;
 function liveChart(series, o) {
   o = o || {};
   const W = 300, H = o.h || 92, n = Math.max(2, ...series.map(s => s.values.length));
@@ -520,9 +527,36 @@ function liveChart(series, o) {
     paths += `<path d="${d}L${W},${H}L${pts[0][0].toFixed(1)},${H}Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
   });
   const fmt = o.fmt || (v => Math.round(v) + "%");
-  return `<div class="well" style="height:${H}px"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px"><defs>${defs}</defs>
+  if (o.key) LIVE[o.key] = { series, n, fmt, times: o.times };
+  return `<div class="well"${o.key ? ` data-live="${o.key}"` : ""} style="height:${H}px"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px"><defs>${defs}</defs>
     <line x1="0" x2="${W}" y1="${y(top / 2)}" y2="${y(top / 2)}" stroke="#2a2e36" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>${paths}</svg>
-    <span class="scale">${esc(fmt(top))}</span>${o.msg ? `<div class="msg">${esc(o.msg)}</div>` : ""}</div>`;
+    <span class="scale">${esc(fmt(top))}</span>${o.msg ? `<div class="msg">${esc(o.msg)}</div>` : ""}${o.key ? '<i class="lx hidden"></i><div class="tip hidden"></div>' : ""}</div>`;
+}
+function liveTip(well, frac) {
+  const c = LIVE[well.dataset.live], tip = well.querySelector(".tip"), lx = well.querySelector(".lx");
+  if (!c || !tip) return;
+  const i = Math.max(0, Math.min(c.n - 1, Math.round(frac * (c.n - 1)))), w = well.clientWidth, px = i / (c.n - 1) * w;
+  const rows = c.series.map(s => { const vi = i - (c.n - s.values.length), v = s.values[vi];
+    return vi < 0 || v == null ? "" : `<div><i style="background:${s.color}"></i>${s.name ? esc(s.name) + " " : ""}<b class="num">${esc((s.tip || c.fmt)(v))}</b></div>`; }).join("");
+  if (!rows) { tip.classList.add("hidden"); lx.classList.add("hidden"); return; }
+  const t = c.times && c.times[i - (c.n - c.times.length)];
+  tip.innerHTML = (t ? `<div class="t">${esc(hm(new Date(t * 1000), { second: "2-digit" }))}</div>` : "") + rows;
+  tip.classList.remove("hidden"); lx.classList.remove("hidden"); lx.style.left = px + "px";
+  const tw = tip.offsetWidth; tip.style.left = Math.max(4, px + 12 + tw > w ? px - tw - 12 : px + 12) + "px";
+}
+function liveMove(ev) {
+  const well = ev.target.closest && ev.target.closest(".well[data-live]");
+  if (!well) { if (liveHover) { liveHover = null; document.querySelectorAll(".well[data-live] .tip, .well[data-live] .lx").forEach(e => e.classList.add("hidden")); } return; }
+  const rect = well.getBoundingClientRect();
+  liveHover = { key: well.dataset.live, frac: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) };
+  liveTip(well, liveHover.frac);
+}
+document.addEventListener("pointermove", liveMove);
+document.addEventListener("pointerdown", liveMove);
+function liveRestore() {
+  if (!liveHover) return;
+  const well = document.querySelector(`.well[data-live="${liveHover.key}"]`);
+  if (well) liveTip(well, liveHover.frac);
 }
 function miniSpark(values, color, max) {
   const W = 200, H = 26, n = Math.max(2, values.length); let top = max || Math.max(1, ...values) * 1.1;
@@ -636,14 +670,15 @@ function renderOverview(r) {
     ? `<div class="cores">${cores.map((v, i) => `<div title="Core ${i}: ${pct(v)}"><span class="n">${i}</span>${bar(v, lvColor(level(v, 90, 98), STATUS.good))}<span class="v">${pct(v)}</span></div>`).join("")}</div>`
     : `<div class="coreBars" title="Each core">${cores.map((v, i) => `<i title="Core ${i}: ${pct(v)}"><b style="height:${clamp(v)}%;background:${lvColor(level(v, 90, 98), STATUS.good)}"></b></i>`).join("")}</div>`;
   cards.push({ k: "cpu", html: head("Processor", [esc(c.model || ""), c.count ? plural(c.count, "thread") : ""].filter(Boolean).join(" · "), pct(c.usage_percent), tone(cl))
-    + liveChart([{ values: recent.map(x => x.cpu), color: COL.cpu }], { max: 100, floor: 10 })
+    + liveChart([{ name: "CPU", values: recent.map(x => x.cpu), color: COL.cpu }], { max: 100, floor: 10, key: "cpu", times: recent.map(x => x.t) })
     + `<div class="sub" style="margin-top:5px">last ${dur(recent.length * 2)}</div>` + coreHtml
     + `<div class="stats4">${stat("Frequency", c.freq_mhz ? Math.round(c.freq_mhz) + " MHz" : "–")}${stat("Load 1 / 5 / 15", (c.load_avg || []).map(x => x.toFixed(2)).join("&nbsp; "), "", "1, 5 and 15 minute load average", true)}
       ${stat("Temperature", deg(t.cpu_celsius), tl ? tone(tl) : "good")}</div>` });
 
   // Memory
   cards.push({ k: "mem", html: head("Memory", bytes(m.total_bytes) + " installed", pct(m.used_percent), tone(ml))
-    + liveChart([{ values: recent.map(x => x.mem), color: COL.mem }].concat(m.swap_total_bytes ? [{ values: recent.map(x => x.swap), color: COL.swap }] : []), { max: 100, floor: 20 })
+    + liveChart([{ name: "Memory", values: recent.map(x => x.mem), color: COL.mem, tip: ofSize(m.total_bytes) }]
+      .concat(m.swap_total_bytes ? [{ name: "Swap", values: recent.map(x => x.swap), color: COL.swap, tip: ofSize(m.swap_total_bytes) }] : []), { max: 100, floor: 20, key: "mem", times: recent.map(x => x.t) })
     + `<div class="legend" style="margin:8px 0 0"><span><i style="background:${COL.mem}"></i>Memory</span>${m.swap_total_bytes ? `<span><i style="background:${COL.swap}"></i>Swap</span>` : ""}<span class="faint">last ${dur(recent.length * 2)}</span></div>`
     + `<div class="stats4">${stat("Used", bytes(m.used_bytes))}${stat("Available", bytes(m.available_bytes))}${stat("Cache", bytes(m.cached_bytes))}
       ${stat("Swap", m.swap_total_bytes ? bytes(m.swap_used_bytes) : "none", "", m.swap_total_bytes ? `${Math.round(100 * m.swap_used_bytes / m.swap_total_bytes)}% of ${bytes(m.swap_total_bytes)} swap` : "")}</div>` });
@@ -652,7 +687,7 @@ function renderOverview(r) {
   (r.gpus || []).forEach((g, gi) => {
     const gl = level(g.usage_percent, 95, 101), gt = tempLevel(g.celsius);
     cards.push({ k: "gpu" + gi, html: head("GPU " + g.index, esc(g.name || g.vendor), pct(g.usage_percent), tone(gl))
-      + liveChart([{ values: recent.map(x => (x.gpus || [])[gi] || 0), color: COL.gpu }], { max: 100, floor: 10, h: 70 })
+      + liveChart([{ name: "GPU", values: recent.map(x => (x.gpus || [])[gi] || 0), color: COL.gpu }], { max: 100, floor: 10, h: 70, key: "gpu" + gi, times: recent.map(x => x.t) })
       + `<div class="stats4">${stat(g.mem_total_bytes ? "VRAM of " + bytes(g.mem_total_bytes) : "VRAM", g.mem_total_bytes ? bytes(g.mem_used_bytes) : "–", "", "", true)}
         ${stat("Temperature", deg(g.celsius), gt ? tone(gt) : "")}
         ${stat("Power", g.power_watts != null ? Math.round(g.power_watts) + " W" + (g.power_limit_watts ? ` <span class="faint">/ ${Math.round(g.power_limit_watts)}</span>` : "") : "–")}
@@ -663,11 +698,11 @@ function renderOverview(r) {
   const peak = k => Math.max(0, ...recent.map(x => x[k] || 0));
   const nics = (r.network || []).filter(x => x.counted !== false).map(x => x.name);
   cards.push({ k: "net", html: head("Network", `<span title="Bridges and VM taps are left out of the total: their traffic also crosses the physical cards">${esc(nics.join(", ") || "no network cards")}</span>`)
-    + liveChart([{ values: recent.map(x => x.rx), color: COL.down }, { values: recent.map(x => x.tx), color: COL.up }], { fmt: rate, h: 84 })
+    + liveChart([{ name: "Down", values: recent.map(x => x.rx), color: COL.down }, { name: "Up", values: recent.map(x => x.tx), color: COL.up }], { fmt: rate, h: 84, key: "net", times: recent.map(x => x.t) })
     + `<div class="stats4"><div><div class="lab">Download</div><b style="color:${COL.down}">${rate(netSum(r.network, "rx_bps"))}</b></div><div><div class="lab">Upload</div><b style="color:${COL.up}">${rate(netSum(r.network, "tx_bps"))}</b></div>
       ${stat("Peak down", rate(peak("rx")))}${stat("Peak up", rate(peak("tx")))}</div>` });
   cards.push({ k: "io", html: head("Disk activity", esc((r.disk_io || []).map(x => x.name).join(", ")))
-    + liveChart([{ values: recent.map(x => x.rd), color: COL.read }, { values: recent.map(x => x.wr), color: COL.write }], { fmt: rate, h: 84 })
+    + liveChart([{ name: "Read", values: recent.map(x => x.rd), color: COL.read }, { name: "Write", values: recent.map(x => x.wr), color: COL.write }], { fmt: rate, h: 84, key: "io", times: recent.map(x => x.t) })
     + `<div class="stats4"><div><div class="lab">Read</div><b style="color:${COL.read}">${rate(sum(r.disk_io, "read_bps"))}</b></div><div><div class="lab">Write</div><b style="color:${COL.write}">${rate(sum(r.disk_io, "write_bps"))}</b></div>
       ${stat("Peak read", rate(peak("rd")))}${stat("Peak write", rate(peak("wr")))}</div>` });
 
@@ -690,6 +725,7 @@ function renderOverview(r) {
   if (r.system) cards.push({ k: "sys", html: systemCard(r.system) });
   if (r.logins) cards.push({ k: "logins", html: loginsCard(r.logins) });
   masonry($("#cards"), cards);
+  liveRestore();
 }
 
 function okDot(ok) { return ok === 2 ? "crit" : ok === 1 ? "warn" : "good"; }

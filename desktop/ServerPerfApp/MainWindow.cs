@@ -206,6 +206,14 @@ namespace ServerPerf
         static string DegF(double v) { return v.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "\u00b0"; }
         static string RateF(double v) { return Fmt.Rate(v); }
 
+        /// <summary>Hover shows a percent series as a size: "Memory  12.4 GB of 31.3 GB" (in the chosen units).</summary>
+        static void SizeReadout(Series s, double? total)
+        {
+            if (total == null || total.Value <= 0) return;
+            double t = total.Value;
+            s.Readout = i => s.Name + "  " + Fmt.Bytes(s.Values[i] / 100.0 * t) + " of " + Fmt.Bytes(t);
+        }
+
         static Tuple<string, string, Color> L(string name, string key, Color c) { return Tuple.Create(name, key, c); }
 
         // ------------------------------------------------------------ layout
@@ -547,7 +555,7 @@ namespace ServerPerf
                 "cpu", 20, 0, Theme.Accent));
             tiles.Children.Add(Tile("Memory", mp, Fmt.Num(mp, "0") + "%", Theme.PctColor(mp ?? 0),
                 Fmt.Bytes(Json.Num(mem, "used_bytes")) + " used", "of " + Fmt.Bytes(Json.Num(mem, "total_bytes")),
-                "mem", 20, 0, Theme.Purple));
+                "mem", 20, 0, Theme.Purple, Json.Num(mem, "total_bytes")));
             if (ct != null)
                 tiles.Children.Add(Tile("CPU temp", ct, Fmt.Num(ct, "0") + "°", Theme.TempColor(ct.Value),
                     TempWord(ct.Value), MaxTempText(temps), "cpu_temp", 50, 0, Theme.Orange));
@@ -602,7 +610,10 @@ namespace ServerPerf
             bool hasSwap = (Json.Num(mem, "swap_total_bytes") ?? 0) > 0;
             cards.Children.Add(G(TitledCard("Memory", Fmt.Pct(mp), Theme.PctColor(mp ?? 0), out body,
                 Fmt.Bytes(Json.Num(mem, "total_bytes")) + " installed")));
-            body.Children.Add(Live(110, 20, PctF, L("Memory", "mem", Theme.Purple), L("Swap", "swap", Theme.Pink)));
+            var memChart = Live(110, 20, PctF, L("Memory", "mem", Theme.Purple), L("Swap", "swap", Theme.Pink));
+            SizeReadout(memChart.Series[0], Json.Num(mem, "total_bytes"));
+            SizeReadout(memChart.Series[1], Json.Num(mem, "swap_total_bytes"));
+            body.Children.Add(memChart);
             var legend = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
             legend.Children.Add(Dot(Theme.Purple, "Memory"));
             if (hasSwap) legend.Children.Add(Dot(Theme.Pink, "Swap"));
@@ -921,7 +932,7 @@ namespace ServerPerf
         }
 
         Border Tile(string title, double? value, string big, Color color, string line1, string line2,
-                    string chartKey, double min, double max, Color chartColor)
+                    string chartKey, double min, double max, Color chartColor, double? sizeTotal = null)
         {
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -936,6 +947,7 @@ namespace ServerPerf
             if (chartKey != null)
             {
                 var c = LiveChart(28, 0, 0, L(title, chartKey, chartColor));
+                if (sizeTotal != null) SizeReadout(c.Series[0], sizeTotal);
                 c.MinRange = min;
                 c.Margin = new Thickness(0, 6, 0, 0);
                 right.Children.Add(c);
