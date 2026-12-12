@@ -2,7 +2,7 @@
 // It keeps a copy of the page shell so the home-screen app opens even when the
 // server can't be reached, and shows its own "can't reach" status. Readings
 // (/api/) are never cached: they always come live from the server.
-const SHELL = "serverperf-shell-v1";
+const SHELL = "serverperf-shell-v2";
 const FILES = ["/", "/manifest.webmanifest", "/favicon.svg", "/icons/icon-192.png", "/icons/apple-touch-icon.png"];
 
 self.addEventListener("install", e => {

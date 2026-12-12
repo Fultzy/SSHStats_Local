@@ -26,7 +26,7 @@
    },
    {
     "action": "allow",
-    "text": "allow port 8765/tcp from 10.0.0.0/24  # ServerPerf web",
+    "text": "allow port 8765/tcp from 192.168.1.0/24  # ServerPerf web",
     "state": "ok",
     "note": null,
     "vm_network": false
@@ -151,7 +151,7 @@
    "state": "ok",
    "notes": [],
    "verdict": "allowed-some",
-   "rule": "allow port 8765/tcp from 10.0.0.0/24"
+   "rule": "allow port 8765/tcp from 192.168.1.0/24"
   },
   {
    "proto": "udp",
@@ -284,7 +284,7 @@
   "logins": {
    "key_login": {
     "when": "2026-12-08T20:11:02+00:00",
-    "from": "10.0.0.37"
+    "from": "192.168.1.31"
    },
    "password_logins": 0,
    "password_users": [],
