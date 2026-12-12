@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#111317">
+<meta name="theme-color" content="#121418">
 <title>ServerPerf</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -14,212 +14,335 @@
 <meta name="apple-mobile-web-app-title" content="ServerPerf">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
+/* Colours and shapes follow the desktop app: dark cards, status-coloured headline numbers, chart wells. */
 :root {
-  --back: #14161a; --card: #1e2127; --edge: #2a2e36; --hover: #2a2f38;
+  --back: #15171b; --card: #1e2126; --well: #171a1e; --edge: #2a2e36; --line: #262a31; --hover: #262b33;
   --text: #e8eaed; --dim: #8b939e; --faint: #5d6570; --accent: #4fc3f7;
-  --btn: #262b33; --btn-edge: #3b4350; --track: #2b3038; --grid: #2a2e36;
-  --good: #0aac23; --warn: #fbb315; --serious: #f18a59; --crit: #dc3c3d;
+  --btn: #252a32; --btn-edge: #363d48; --track: #2b3038; --grid: #262a31;
+  --good: #3ccf6e; --warn: #f4b63f; --serious: #f18a59; --crit: #ef5350;
+  --cpu: #4fc3f7; --mem: #a78bfa; --down: #3ccf6e; --up: #ff9f5a; --read: #4fc3f7; --write: #c084fc; --teal: #3dd6c6;
   --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
   --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --r: 12px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--back); color: var(--text);
-  font: 14px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, Ubuntu, sans-serif;
+  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Ubuntu, sans-serif;
   -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
 button { font: inherit; color: var(--text); background: var(--btn); border: 1px solid var(--btn-edge);
-  border-radius: 6px; padding: 5px 12px; cursor: pointer; touch-action: manipulation; }
-@media (hover: hover) { button:hover { background: #313844; border-color: #5a6576; } }
-button.on { background: #1d4258; border-color: var(--accent); }
+  border-radius: 7px; padding: 5px 12px; cursor: pointer; touch-action: manipulation; }
+@media (hover: hover) { button:hover { background: #2e343e; border-color: #4a5464; } }
+button.on { background: #1b3a4d; border-color: #2f6e92; }
+input { font: inherit; color: var(--text); background: var(--well); border: 1px solid var(--btn-edge); border-radius: 8px; padding: 7px 11px; outline: none; }
+input:focus { border-color: var(--accent); }
+code { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 12.5px; background: var(--well); padding: 1px 5px; border-radius: 4px; }
 .hidden { display: none !important; }
 .dim { color: var(--dim); } .faint { color: var(--faint); }
 .num { font-variant-numeric: tabular-nums; }
+.good { color: var(--good); } .warn { color: var(--warn); } .crit { color: var(--crit); } .info { color: var(--accent); }
+.mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 12.5px; }
 
-/* header */
-header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
-  padding: max(10px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 10px max(18px, env(safe-area-inset-left));
-  background: linear-gradient(#111317, #14161a); border-bottom: 1px solid var(--edge); }
-.brand > div:last-child { min-width: 0; }
-.host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hdrBtns { display: flex; gap: 6px; align-items: center; }
-.iconBtn { display: inline-flex; align-items: center; gap: 6px; }
-.iconBtn svg, nav svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+/* ---------- header: brand path, tab strip, sign out ---------- */
+header { position: sticky; top: 0; z-index: 5; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px 16px;
+  padding: max(9px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 9px max(20px, env(safe-area-inset-left));
+  background: rgba(18, 20, 24, .92); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border-bottom: 1px solid var(--edge); }
+.brand { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 12.5px; }
+.brand b { font-weight: 700; letter-spacing: .08em; }
+.brand .sep { color: var(--faint); }
+.brand .bhost { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logo { display: flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
+.logo i { width: 4px; border-radius: 1.5px; background: var(--accent); }
+nav { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: #1a1d22; border: 1px solid var(--edge); }
+nav button { background: transparent; border-color: transparent; color: var(--dim); padding: 5px 16px; border-radius: 7px; white-space: nowrap; }
+@media (hover: hover) { nav button:hover { color: var(--text); background: #232831; border-color: transparent; } }
+nav button.on { color: var(--text); background: #1d3a4f; border-color: #275a78; }
+nav svg, .iconBtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 nav svg { display: none; }
-.brand { display: flex; align-items: center; gap: 10px; }
-.logo { display: flex; align-items: flex-end; gap: 3px; height: 22px; }
-.logo i { width: 5px; border-radius: 2px; background: var(--accent); }
-.host { font-size: 17px; font-weight: 600; }
-.status { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
-.dot.ok { background: var(--good); } .dot.warn { background: var(--warn); } .dot.crit { background: var(--crit); }
-nav { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
-nav button { background: transparent; border-color: transparent; color: var(--dim); }
-nav button.on { color: var(--text); background: var(--btn); border-color: var(--btn-edge); }
-main { padding: 16px max(18px, env(safe-area-inset-right)) 40px max(18px, env(safe-area-inset-left)); max-width: 1500px; margin: 0 auto; }
-.tip-install { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin-bottom: 14px; border-radius: 8px;
+.hdrBtns { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.iconBtn { display: inline-flex; align-items: center; gap: 6px; background: transparent; border-color: transparent; color: var(--dim); }
+@media (hover: hover) { .iconBtn:hover { color: var(--text); } }
+
+main { padding: 18px max(20px, env(safe-area-inset-right)) 48px max(20px, env(safe-area-inset-left)); max-width: 1520px; margin: 0 auto; }
+.pagehead { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 20px; margin: 4px 0 16px; }
+.pagehead h1 { margin: 0; font-size: 27px; font-weight: 600; letter-spacing: -.01em; line-height: 1.15; overflow-wrap: anywhere; }
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 5px; font-size: 13px; color: var(--dim); }
+.status .sep { color: var(--faint); }
+#statusText { flex: 1; min-width: 0; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+.dot.ok, .dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.crit { background: var(--crit); } .dot.info { background: var(--accent); }
+.dot.live { box-shadow: 0 0 0 0 rgba(60, 207, 110, .6); animation: pulse 2.4s infinite; }
+@keyframes pulse { 70% { box-shadow: 0 0 0 7px rgba(60, 207, 110, 0); } 100% { box-shadow: 0 0 0 0 rgba(60, 207, 110, 0); } }
+@media (prefers-reduced-motion: reduce) { .dot.live { animation: none; } }
+.tip-install { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin-bottom: 14px; border-radius: 10px;
   background: #16242d; border: 1px solid #24526c; font-size: 13px; }
 .tip-install img { width: 32px; height: 32px; border-radius: 7px; flex: none; }
 .tip-install span { flex: 1; }
 .tip-install button { background: transparent; border-color: transparent; color: var(--dim); padding: 4px 8px; }
 
-/* cards */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; align-items: start; }
-.card { background: var(--card); border: 1px solid var(--edge); border-radius: 10px; padding: 14px 16px; min-width: 0; }
-.card h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
-  display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.card h3 span { text-transform: none; letter-spacing: 0; font-weight: 400; text-align: right; min-width: 0; }
+/* ---------- alerts: rounded banners like the desktop app ---------- */
+.alerts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.alerts:empty { display: none; }
+.alert { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 14px; border-radius: 10px; border: 1px solid; font-weight: 600; max-width: 100%; }
+.alert.warn { background: #2a2414; border-color: #6a5420; }
+.alert.crit { background: #2e1619; border-color: #7a3036; }
+.alert.info { background: #16242d; border-color: #24526c; font-weight: 400; }
+.alert .when { font-weight: 400; font-size: 12.5px; color: var(--dim); }
+
+/* ---------- cards ---------- */
+.card { background: var(--card); border: 1px solid var(--edge); border-radius: var(--r); padding: 16px 18px; min-width: 0; }
+.ch { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+.ch > div:first-child { min-width: 0; }
+.ct { font-size: 16px; font-weight: 600; line-height: 1.25; }
+.cs { font-size: 12.5px; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
+.cv { font-size: 22px; font-weight: 600; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.card h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.card h3 span { font-size: 12.5px; color: var(--dim); font-weight: 400; text-align: right; min-width: 0; }
+.cols { display: flex; gap: 16px; align-items: flex-start; }
+.cols > .col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; align-items: start; }
 .wide { grid-column: 1 / -1; }
-#histCharts { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
-@media (max-width: 600px) { #histCharts { grid-template-columns: 1fr; } }
-.row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
-.row + .row { border-top: 1px solid #262a31; }
+.lab { font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--dim); }
+.sub { font-size: 12px; color: var(--dim); }
+.stats4 { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; margin-top: 12px; }
+.stats4.fit { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+.stats4 .s2 { grid-column: span 2; }
+.stats4 .lab { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stats4 b { display: block; font-size: 15.5px; font-weight: 500; margin-top: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 4px 0; }
+.row + .row { border-top: 1px solid var(--line); }
+.row > span:first-child { min-width: 0; }
 .row > span:last-child { text-align: right; }
-.row > span:last-child:has(.pill) { white-space: nowrap; }
-.gaugeRow { display: flex; align-items: center; gap: 16px; }
-.ring { flex: none; }
-.ring text { fill: var(--text); font-weight: 600; }
-.facts { flex: 1; min-width: 0; font-size: 13px; }
-.bar { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
-.bar > i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
-.sbar { display: flex; height: 14px; border-radius: 7px; background: #2c313a; overflow: hidden; margin: 6px 0; } .sbar > i { display: block; height: 100%; }
-.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 5px 0 0; vertical-align: -1px; }
-.cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(14px, 1fr)); gap: 3px; margin-top: 12px; }
-.cores i { height: 26px; border-radius: 3px; background: var(--track); position: relative; overflow: hidden; }
-.cores i b { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
-.disk { padding: 6px 0; } .disk + .disk { border-top: 1px solid #262a31; }
-.disk .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 5px; }
-.disk .top > span:last-child { white-space: nowrap; font-size: 13px; }
-.disk .mount { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nest { margin: 0 0 4px 6px; padding-left: 14px; border-left: 2px solid #3a404b; }
-.nest .disk { padding: 4px 0; } .nest .disk + .disk { border-top: none; }
-.nest .disk .mount { font-weight: 500; } .nest .bar { height: 5px; }
+.rows-plain .row { border-top: 0; padding: 3px 0; }
+.section-lab { margin: 14px 0 4px; }
+.bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.bar > i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .6s ease; }
+.sbar { display: flex; height: 14px; border-radius: 7px; background: var(--track); overflow: hidden; margin: 8px 0 6px; } .sbar > i { display: block; height: 100%; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 6px 0 0; vertical-align: -1px; }
+.tag { display: inline-block; font-size: 11px; font-weight: 500; line-height: 16px; padding: 0 6px; border-radius: 5px; border: 1px solid; vertical-align: 1px; white-space: nowrap; }
+.tag.vm { color: #c4b5fd; background: #2a2343; border-color: #4a3c7a; } .tag.ct { color: #6ee7d8; background: #12302d; border-color: #1f5a52; }
+.tag.dk { color: #7dd3fc; background: #132a3a; border-color: #1f4f6e; } .tag.bk { color: #6ee7d8; background: transparent; border-color: #1f5a52; }
+.tag.pool { color: var(--dim); background: transparent; border-color: var(--btn-edge); }
+.pill { display: inline-block; font-size: 11.5px; padding: 1px 9px; border-radius: 10px; border: 1px solid var(--btn-edge); color: var(--dim); white-space: nowrap; font-weight: 500; }
+.pill.good { color: #7fdc9c; border-color: #2c5a3a; background: #15281d; } .pill.warn { color: #ffd27a; border-color: #6a5420; background: #2a2414; }
+.pill.crit { color: #ffb3b8; border-color: #7a3036; background: #2e1619; } .pill.info { color: #9fdcfa; border-color: #24526c; background: #16242d; }
+.empty { color: var(--dim); padding: 36px 0; text-align: center; }
+
+/* summary tiles at the top of a tab */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.tile { display: flex; align-items: center; gap: 14px; padding: 14px 16px; }
+.tile .tx { flex: 1; min-width: 0; }
+.tile .tx b { display: block; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .tx .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .big { font-size: 24px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.tile .mini { display: block; width: 100%; height: 26px; margin-top: 6px; }
+.ring { flex: none; display: block; }
+.ring text { fill: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* live charts: a dark well with the scale written in its corner */
+.well { position: relative; background: var(--well); border-radius: 8px; overflow: hidden; }
+.well svg { display: block; width: 100%; }
+.well .scale { position: absolute; left: 7px; top: 4px; font-size: 10.5px; color: var(--dim); pointer-events: none; }
+.well .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin: 2px 0 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+/* cores */
+.cores { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px 14px; margin-top: 12px; font-size: 12px; }
+.cores > div { display: grid; grid-template-columns: 18px 1fr 34px; align-items: center; gap: 6px; }
+.cores .bar { height: 5px; }
+.cores .n { color: var(--faint); } .cores .v { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.coreBars { display: grid; grid-template-columns: repeat(auto-fill, minmax(10px, 1fr)); gap: 3px; margin-top: 12px; }
+.coreBars i { height: 24px; border-radius: 3px; background: var(--track); position: relative; overflow: hidden; }
+.coreBars i b { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 3px; }
+
+/* storage: filesystems with pools, instances and backups nested under them */
+.disk { padding: 7px 0; }
+.disk + .disk { border-top: 1px solid var(--line); }
+.disk .top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 5px; }
+.disk .mount { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.disk .amt { white-space: nowrap; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.disk .amt b { display: inline-block; min-width: 42px; text-align: right; font-size: 13.5px; margin-left: 8px; }
+.disk .sub { margin-top: 4px; }
 .disk.off { opacity: .55; }
-.tag { display: inline-block; font-size: 10px; font-weight: 600; padding: 0 5px; margin-left: 7px; border: 1px solid #2a2e36; border-radius: 4px; color: var(--dim, #8b939e); vertical-align: 1px; }
-.tag.vm { color: #b388ff; } .tag.ct { color: #4fc3f7; } .tag.bk { color: #3dd6c6; }
-.disk .sub { font-size: 11px; color: var(--dim, #8b939e); margin-top: 3px; }
-.spark { display: block; width: 100%; height: 46px; margin-top: 6px; }
-.big { font-size: 22px; font-weight: 600; }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin: 2px 0 6px; }
-.legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
-.legend i.band { height: 9px; background: color-mix(in srgb, var(--c) 30%, transparent) !important; border-top: 2px solid var(--c); border-radius: 2px; }
+.nest { margin: 0 0 6px 4px; padding-left: 14px; border-left: 2px solid #323843; }
+.nest .disk { padding: 5px 0; } .nest .disk + .disk { border-top: none; }
+.nest .disk .mount { font-weight: 400; } .nest .bar { height: 4px; }
+
+/* lists with status dots (disk health, instances, temperatures) */
+.dl { display: flex; align-items: center; gap: 9px; padding: 4px 0; min-width: 0; }
+.dl .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl .vl { white-space: nowrap; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.dl.lvl2 { padding-left: 18px; font-size: 13px; }
+.tbar { width: 64px; flex: none; }
+.dl .tv { width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* instances */
+.inst { display: flex; flex-direction: column; gap: 10px; }
+.inst.stopped .dimmable { opacity: .6; }
+.inst .name { font-weight: 600; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inst .line2 { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12.5px; color: var(--dim); min-width: 0; }
+.inst .line2 span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inst .memrow { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: 13px; }
+.inst .snap { font-size: 12.5px; color: var(--teal); }
+.inst .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.cardgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; align-items: stretch; }
+h2.section { font-size: 17px; font-weight: 600; margin: 26px 0 12px; }
+h2.section .dim { font-weight: 400; }
+.more { position: relative; }
+.more > button { padding: 2px 10px; font-size: 16px; line-height: 1.2; letter-spacing: 1px; }
+.menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 4; min-width: 230px; padding: 5px; background: #23272e; border: 1px solid var(--btn-edge);
+  border-radius: 10px; box-shadow: 0 10px 30px #000a; }
+.menu button { display: block; width: 100%; text-align: left; background: transparent; border-color: transparent; padding: 7px 10px; border-radius: 6px; }
+@media (hover: hover) { .menu button:hover { background: #2e343e; } }
+.menu button[disabled] { color: var(--faint); cursor: default; background: transparent; }
+.menu .note { font-size: 11.5px; color: var(--faint); padding: 6px 10px 4px; border-top: 1px solid var(--edge); margin-top: 4px; }
+
+/* sheet (snapshot list and other details) */
+#sheet { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 20px; background: #000a; }
+#sheet .card { width: 100%; max-width: 520px; max-height: 80vh; overflow: auto; box-shadow: 0 20px 60px #000c; }
+#sheet .x { background: transparent; border-color: transparent; color: var(--dim); padding: 2px 8px; font-size: 16px; }
+
+/* history */
+#histCharts { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); align-items: stretch; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 16px; }
+.toolbar .sp { flex: 1; }
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: #1a1d22; border: 1px solid var(--edge); }
+.seg button { background: transparent; border-color: transparent; color: var(--dim); padding: 4px 13px; border-radius: 7px; }
+.seg button.on { color: var(--text); background: #1d3a4f; border-color: #275a78; }
+.spanBtns .sm { display: none; }
+.stats { font-size: 12.5px; color: var(--dim); }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; }
+.chart .axis { fill: var(--dim); font-size: 11px; }
 .legend [data-i] { cursor: default; border-radius: 5px; padding: 1px 4px; margin: 0 -4px; }
 .legend [data-i]:hover { background: #262a31; }
 .legend .grp { cursor: pointer; }
 .legend .chev { color: var(--dim); font-weight: normal; margin-left: 6px; }
 .legend .members { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 14px; padding-left: 16px; font-size: 12px; }
 .legend .members.hidden { display: none; }
-.card .note { font-size: 12px; color: var(--dim); margin: -4px 0 6px; }
+.legend i.band { height: 9px; background: color-mix(in srgb, var(--c) 30%, transparent) !important; border-top: 2px solid var(--c); border-radius: 2px; }
+#histCharts .legend i { height: 3px; border-radius: 2px; vertical-align: middle; }
+#histCharts .legend i.band { height: 9px; }
+.card .note { font-size: 12px; color: var(--dim); margin: -6px 0 6px; }
 .chart .ser.ghost { display: none; }
 .chart svg.focus .ser { opacity: .25; }
 .chart svg.focus .ser.on { opacity: 1; display: inline; }
 .chart svg.focus .ser.on .ln { stroke-width: 2.6; }
 .chart .peak { display: none; }
 .chart svg.focus .ser.on .peak { display: inline; }
-.pill { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--btn-edge); color: var(--dim); white-space: nowrap; }
-.pill.good { color: #7fdc8c; border-color: #2c5a33; } .pill.warn { color: #ffd27a; border-color: #6a5420; }
-.pill.crit { color: #ffb3b8; border-color: #7a3036; } .pill.info { color: #9fdcfa; border-color: #24526c; }
-
-/* alerts */
-.alerts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
-.alert { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 8px 12px; border-radius: 8px; border: 1px solid; }
-.alert.warn { background: #2b2414; border-color: #6a5420; }
-.alert.crit { background: #2e1619; border-color: #7a3036; }
-.alert b { font-size: 11px; letter-spacing: .06em; }
-.alert.warn b { color: var(--warn); } .alert.crit b { color: #ff8a8f; }
-
-/* charts */
-.chart { position: relative; }
-.chart svg { display: block; width: 100%; }
-.chart .axis { fill: var(--dim); font-size: 11px; }
-.tip { position: absolute; pointer-events: none; background: #22262d; border: 1px solid var(--btn-edge); border-radius: 8px;
-  padding: 6px 10px; font-size: 12.5px; white-space: nowrap; z-index: 3; box-shadow: 0 4px 14px #0008; }
-.tip .t { color: var(--dim); margin-bottom: 2px; }
+.tip { position: absolute; pointer-events: none; background: #23272e; border: 1px solid var(--btn-edge); border-radius: 9px;
+  padding: 7px 11px; font-size: 12.5px; white-space: nowrap; z-index: 3; box-shadow: 0 6px 20px #000a; }
+.tip .t { color: var(--dim); margin-bottom: 3px; }
 .tip i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 14px; }
-.toolbar .sp { flex: 1; }
-.spanBtns { display: flex; gap: 6px; }
-.spanBtns .sm { display: none; }
-.stats { font-size: 12px; color: var(--dim); }
 
-/* instances */
-.inst { display: flex; flex-direction: column; gap: 8px; }
-.inst.stopped { opacity: .55; }
-#instBody .grid { align-items: stretch; }   /* cards in a row line up at the bottom */
-.inst .name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inst .meta { font-size: 12.5px; color: var(--dim); }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
-.kv dt { color: var(--dim); } .kv dd { margin: 0; text-align: right; }
-h2.section { font-size: 13px; color: var(--dim); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; margin: 22px 0 10px; }
-.empty { color: var(--dim); padding: 30px 0; text-align: center; }
+/* tables (network, security) */
 table.net { width: 100%; border-collapse: collapse; font-size: 13px; }
-table.net th { text-align: left; font-weight: 500; color: var(--dim); font-size: 12px; padding: 3px 8px 5px 0; border-bottom: 1px solid var(--edge); }
-table.net td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--edge); vertical-align: top; overflow-wrap: anywhere; }
+table.net th { text-align: left; font-weight: 600; color: var(--dim); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; padding: 4px 10px 7px 0; border-bottom: 1px solid var(--edge); }
+table.net td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+table.net tr:last-child td { border-bottom: 0; }
+@media (hover: hover) { table.net tr:not(.hd):hover td { background: #22262c; } }
 table.net .r { text-align: right; white-space: nowrap; }
-@media (max-width: 700px) { table.net th:nth-child(n+7), table.net td:nth-child(n+7) { display: none; } }
-.runs { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 4px; }
-.runs i { width: 10px; height: 14px; border-radius: 2px; background: var(--track); }
-.runs i.ok { background: var(--good); } .runs i.bad { background: var(--crit); }
-pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px; padding: 8px; font-size: 12px; color: var(--dim);
-  white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; margin: 8px 0 0; }
+.dir { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.dir.in { color: #7fdc9c; } .dir.out { color: #ffbf8a; }
+@media (max-width: 760px) { table.net th:nth-child(n+7), table.net td:nth-child(n+7) { display: none; } }
+.ifs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.ifc { background: var(--well); border: 1px solid var(--edge); border-radius: 10px; padding: 11px 13px; }
+.ifc.off { opacity: .7; }
+.ifc .rates { display: flex; gap: 18px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.prog { padding: 5px 0; }
+.prog .top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; font-size: 13px; margin-bottom: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* backups */
+.runs { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 6px; }
+.runs i { width: 9px; height: 18px; border-radius: 3px; background: var(--track); }
+.runs i.ok { background: #2fae5b; } .runs i.bad { background: var(--crit); }
+pre.out { background: var(--well); border: 1px solid #4a2a2e; border-radius: 8px; padding: 9px 11px; font-size: 12px; color: #ffb3b8;
+  white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; margin: 10px 0 0; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
+
+/* security */
+.check { display: flex; gap: 12px; padding: 10px 0; }
+.check + .check { border-top: 1px solid var(--line); }
+.check .ico { flex: none; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; margin-top: 1px; }
+.ico.good { background: #15281d; color: var(--good); } .ico.warn { background: #2a2414; color: var(--warn); }
+.ico.crit { background: #2e1619; color: var(--crit); } .ico.info { background: #16242d; color: var(--accent); }
+.check .body { flex: 1; min-width: 0; }
+.check .why { font-size: 12.5px; color: var(--dim); margin-top: 2px; }
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); column-gap: 32px; }
+.checks .check + .check { border-top: 0; }
+.checks .check { border-bottom: 1px solid var(--line); }
+.rules { background: var(--well); border-radius: 8px; padding: 6px 12px; }
+.rules .row { font-size: 12.5px; }
 
 /* login */
-#login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-#login form { width: 100%; max-width: 340px; background: var(--card); border: 1px solid var(--edge); border-radius: 12px; padding: 26px; }
-#login h1 { font-size: 20px; margin: 14px 0 4px; }
-#login input { width: 100%; margin: 16px 0 10px; padding: 9px 11px; font: inherit; color: var(--text); background: #15181d;
-  border: 1px solid var(--btn-edge); border-radius: 6px; outline: none; }
-#login input:focus { border-color: var(--accent); }
-#login button { width: 100%; padding: 9px; background: #1d4258; border-color: #2f6e92; }
+#login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+  background: radial-gradient(ellipse at 50% 0%, #1b2b37 0%, var(--back) 60%); }
+#login form { width: 100%; max-width: 360px; background: var(--card); border: 1px solid var(--edge); border-radius: 16px; padding: 30px 28px; box-shadow: 0 20px 60px #0008; }
+#login .logo { height: 26px; gap: 3px; } #login .logo i { width: 6px; border-radius: 2px; }
+#login h1 { font-size: 22px; margin: 16px 0 4px; }
+#login input { width: 100%; margin: 18px 0 10px; padding: 10px 12px; }
+#login button { width: 100%; padding: 10px; background: #1d4258; border-color: #2f6e92; font-weight: 600; }
 #loginErr { color: #ff9aa0; min-height: 20px; font-size: 13px; }
 
-@media (max-width: 900px) { .hdrBtns .lbl { display: none; } .hdrBtns { margin-left: auto; } nav { margin-left: 0; } }
+@media (max-width: 1000px) { header { grid-template-columns: auto 1fr auto; } .hdrBtns .lbl { display: none; } nav button { padding: 5px 11px; } }
+@media (max-width: 760px) and (min-width: 601px) { .brand .bhost, .brand .sep { display: none; } }
 
 /* touch screens: bigger targets, and text boxes at 16px so iPhones don't zoom in on them */
 @media (pointer: coarse) {
   button { min-height: 40px; padding: 8px 14px; }
+  .more > button { min-height: 36px; }
   input { font-size: 16px !important; }
 }
 
 /* phones: tabs move to a bar along the bottom, within thumb reach */
 @media (max-width: 600px) {
-  header { gap: 8px; padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
-    flex-wrap: nowrap; justify-content: space-between; }
-  .brand { min-width: 0; }
-  .host { font-size: 16px; }
-  .hdrBtns { margin-left: auto; }
-  .hdrBtns .lbl { display: none; }
+  /* no backdrop blur here: it would make the header the frame of the fixed tab bar inside it */
+  header { display: flex; justify-content: space-between; gap: 8px; background: #121418; -webkit-backdrop-filter: none; backdrop-filter: none;
+    padding: max(8px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left)); }
   .hdrBtns button { padding: 8px 10px; }
-  main { padding: 12px max(10px, env(safe-area-inset-right)) calc(84px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
-  .grid, #histCharts { grid-template-columns: 1fr; gap: 10px; }
-  .card { padding: 12px 13px; }
-  nav { position: fixed; z-index: 6; left: 0; right: 0; bottom: 0; margin: 0; gap: 2px;
+  main { padding: 12px max(12px, env(safe-area-inset-right)) calc(88px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+  .status .model { display: none; }
+  .pagehead { margin: 2px 0 12px; } .pagehead h1 { font-size: 23px; }
+  .grid, #histCharts, .cardgrid { grid-template-columns: 1fr; gap: 12px; }
+  .cols { gap: 12px; } .cols > .col { gap: 12px; }
+  .card { padding: 14px 14px; }
+  .tiles { grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .tile { padding: 12px; gap: 10px; flex-direction: column; align-items: flex-start; }
+  .tile .mini { display: none; }
+  .tile .big { font-size: 20px; }
+  .cores { grid-template-columns: repeat(2, 1fr); }
+  .stats4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats4.tight { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #netBody .seg { flex-basis: 100%; }
+  .seg button { min-height: 36px; }
+  nav { position: fixed; z-index: 6; left: 0; right: 0; bottom: 0; margin: 0; gap: 2px; border-radius: 0; border: 0;
     display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
     padding: 5px max(6px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
     background: rgba(17, 19, 23, .96); border-top: 1px solid var(--edge); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
   nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-    min-height: 52px; padding: 5px 0; font-size: 11px; border-radius: 10px; min-width: 0; }
+    min-height: 52px; padding: 5px 0; font-size: 10.5px; border-radius: 10px; min-width: 0; }
   nav button.on { color: var(--accent); background: #1b2630; border-color: transparent; }
   nav svg { display: block; width: 22px; height: 22px; }
   .toolbar { flex-direction: column; align-items: stretch; }
   .toolbar .sp { display: none; }
-  .spanBtns { gap: 0; border: 1px solid var(--btn-edge); border-radius: 8px; overflow: hidden; }
-  .spanBtns button { flex: 1; border: 0; border-radius: 0; padding-left: 0; padding-right: 0; background: var(--btn); }
-  .spanBtns button + button { border-left: 1px solid var(--btn-edge); }
-  .spanBtns button.on { background: #1d4258; }
+  .seg { display: flex; } .seg button { flex: 1; padding-left: 0; padding-right: 0; }
   .spanBtns .lg { display: none; } .spanBtns .sm { display: inline; }
   #histNote { font-size: 12px; text-align: center; }
-  .disk .top { flex-wrap: wrap; } .disk .top > span:last-child { white-space: normal; }
-  .alert .sp { display: none; } .alert > span:last-child { width: 100%; font-size: 12px; }
+  .alert { width: 100%; } .alert .when { width: 100%; }
   .row { flex-wrap: wrap; column-gap: 12px; } .row > span:last-child { min-width: 0; margin-left: auto; }
+  .disk .top { flex-wrap: wrap; } .disk .amt { margin-left: auto; }
+  .menu { position: fixed; left: 10px; right: 10px; bottom: calc(76px + env(safe-area-inset-bottom)); min-width: 0; }
+  #sheet { align-items: flex-end; padding: 0; } #sheet .card { max-width: none; border-radius: 16px 16px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
   /* tables become stacked rows */
   table.net, table.net tbody { display: block; }
   table.net tr.hd { display: none; }
-  table.net tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 8px 0; border-bottom: 1px solid var(--edge); }
+  table.net tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  table.net tr:last-child { border-bottom: 0; }
   table.net td { display: block; padding: 0; border: 0; }
   table.net td.main { flex: 1 1 60%; min-width: 0; }
   table.net td.r { text-align: left; }
   table.net td[data-l]::before { content: attr(data-l) " "; color: var(--faint); }
   #netFilter { min-width: 0 !important; flex-basis: 100% !important; }
-  [data-netshow] { flex: 1; padding-left: 4px; padding-right: 4px; }
 }
 </style>
 </head>
@@ -227,7 +350,7 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
 
 <div id="login" class="hidden">
   <form id="loginForm" autocomplete="on">
-    <div class="logo"><i style="height:9px;background:#26a69a"></i><i style="height:14px;background:#29b6c6"></i><i style="height:18px;background:#3fb0e8"></i><i style="height:22px"></i></div>
+    <div class="logo"><i style="height:10px;background:#26a69a"></i><i style="height:16px;background:#29b6c6"></i><i style="height:21px;background:#3fb0e8"></i><i style="height:26px"></i></div>
     <h1>ServerPerf</h1>
     <div class="dim" id="loginHost">Sign in to see this server.</div>
     <input type="text" name="username" autocomplete="username" value="serverperf" hidden>
@@ -240,11 +363,8 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
 <div id="app" class="hidden">
   <header>
     <div class="brand">
-      <div class="logo" id="logo"><i style="height:9px;background:#26a69a"></i><i style="height:14px;background:#29b6c6"></i><i style="height:18px;background:#3fb0e8"></i><i style="height:22px"></i></div>
-      <div>
-        <div class="host" id="host">server</div>
-        <div class="status"><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></div>
-      </div>
+      <div class="logo" id="logo"><i style="height:6px;background:#26a69a"></i><i style="height:10px;background:#29b6c6"></i><i style="height:13px;background:#3fb0e8"></i><i style="height:16px"></i></div>
+      <b>SERVERPERF</b><span class="sep">›</span><span class="bhost" id="bhost">server</span>
     </div>
     <nav id="tabs">
       <button data-tab="overview" class="on"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Overview</button>
@@ -261,19 +381,25 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
   </header>
   <main>
     <div id="installTip" class="tip-install hidden"><img src="/icons/icon-192.png" alt=""><span id="installTipText"></span><button id="installTipClose" title="Don't show this again" aria-label="Dismiss">✕</button></div>
+    <div class="pagehead">
+      <div>
+        <h1 id="host">server</h1>
+        <div class="status"><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></div>
+      </div>
+    </div>
     <section id="overview">
       <div class="alerts" id="alerts"></div>
-      <div class="grid" id="cards"></div>
+      <div class="tiles" id="tiles"></div>
+      <div id="cards"></div>
     </section>
     <section id="history" class="hidden">
-      <div class="toolbar" id="spans">
-        <div class="spanBtns">
-        <button data-span="1h"><span class="lg">1 hour</span><span class="sm">1h</span></button><button data-span="6h"><span class="lg">6 hours</span><span class="sm">6h</span></button><button data-span="24h" class="on"><span class="lg">24 hours</span><span class="sm">24h</span></button>
-        <button data-span="7d"><span class="lg">7 days</span><span class="sm">7d</span></button><button data-span="30d"><span class="lg">30 days</span><span class="sm">30d</span></button><button data-span="1y"><span class="lg">1 year</span><span class="sm">1y</span></button>
+      <div class="toolbar">
+        <div class="seg spanBtns" id="spans">
+        <button data-span="1h"><span class="lg">1 hour</span><span class="sm">1h</span></button><button data-span="6h"><span class="lg">6 hours</span><span class="sm">6h</span></button><button data-span="24h" class="on"><span class="lg">24 hours</span><span class="sm">24h</span></button><button data-span="7d"><span class="lg">7 days</span><span class="sm">7d</span></button><button data-span="30d"><span class="lg">30 days</span><span class="sm">30d</span></button><button data-span="1y"><span class="lg">1 year</span><span class="sm">1y</span></button>
         </div>
         <span class="sp"></span><span class="dim" id="histNote"></span>
       </div>
-      <div class="alerts" id="histAlerts"></div>
+      <div id="histAlerts"></div>
       <div class="grid" id="histCharts"></div>
     </section>
     <section id="instances" class="hidden"><div id="instBody"></div></section>
@@ -282,12 +408,13 @@ pre.out { background: #15181d; border: 1px solid var(--edge); border-radius: 6px
     <section id="security" class="hidden"><div id="secBody"><div class="empty">Reading the firewall, open ports and SSH settings…</div></div></section>
   </main>
 </div>
+<div id="sheet" class="hidden"></div>
 
 <script>
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
 const PALETTE = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"].map(v => getComputedStyle(document.documentElement).getPropertyValue(v).trim());
-const STATUS = { good: "#0aac23", warn: "#fbb315", serious: "#f18a59", crit: "#dc3c3d" };
+const STATUS = { good: "#3ccf6e", warn: "#f4b63f", serious: "#f18a59", crit: "#ef5350" };
 const ACCENT = "#4fc3f7";
 
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
@@ -303,14 +430,6 @@ function pct(n) { return n == null ? "–" : (+n).toFixed(n < 10 ? 1 : 0) + "%";
 function deg(n) { return n == null ? "–" : Math.round(n) + "°C"; }
 function dur(s) { if (s == null) return "–"; s = Math.max(0, Math.round(s)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m ? m + "m" : s + "s"; }
-// An instance's snapshots, newest first: name, age, and whether Incus will delete it or it is kept.
-function snapList(i) {
-  const sn = (i.snapshots || []).filter(x => x && x.name).map(x => Object.assign({ t: Date.parse(x.created || "") / 1000 || 0 }, x))
-    .sort((a, b) => b.t - a.t);
-  if (!sn.length) return "";
-  return `<details class="snaps"><summary class="dim">Snapshot list</summary>${sn.map(x => `<div class="row"><span>${esc(x.name)}</span>
-    <span class="faint">${x.t ? ago(x.t) : ""} · ${x.expires ? "deleted by Incus " + ago(x.expires) : "kept"}</span></div>`).join("")}</details>`;
-}
 function ago(t) { if (!t) return "never"; const s = Date.now() / 1000 - t; return s < 0 ? "in " + dur(-s) : dur(s) + " ago"; }
 function when(t) { if (!t) return "–"; const d = new Date(t * 1000), now = new Date();
   const time = hm(d);
@@ -319,7 +438,6 @@ function when(t) { if (!t) return "–"; const d = new Date(t * 1000), now = new
   const t2 = new Date(now); t2.setDate(t2.getDate() + 1); if (d.toDateString() === t2.toDateString()) return "tomorrow " + time;
   return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + time; }
 function level(v, warn, crit) { return v == null ? null : v >= crit ? "crit" : v >= warn ? "warn" : null; }
-function lvColor(lv) { return lv === "crit" ? STATUS.crit : lv === "warn" ? STATUS.warn : ACCENT; }
 
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({ credentials: "same-origin", headers: { "Content-Type": "application/json" } }, opts || {}));
@@ -346,44 +464,78 @@ $("#logout").addEventListener("click", async () => { await api("/api/logout", { 
 let tab = "overview";
 $("#tabs").addEventListener("click", e => {
   const b = e.target.closest("button[data-tab]"); if (!b) return;
-  tab = b.dataset.tab; location.hash = tab === "overview" ? "" : tab;
+  tab = b.dataset.tab; location.hash = tab === "overview" ? "" : tab; instMenu = null;
   document.querySelectorAll("#tabs button[data-tab]").forEach(x => x.classList.toggle("on", x === b));
   ["overview","history","instances","network","backups","security"].forEach(id => $("#" + id).classList.toggle("hidden", id !== tab));
   if (tab === "history") loadHistory();
   if (tab === "network") loadNetwork();
   if (tab === "backups") loadBackups();
   if (tab === "security") loadSecurity();
-  if (tab === "overview" || tab === "instances") render();
+  if (tab === "overview" || tab === "instances") { layout.key = ""; render(); }
   if (window.scrollY > 0) window.scrollTo(0, 0);
 });
+function goTab(t) { const b = document.querySelector(`#tabs button[data-tab="${t}"]`); if (b) b.click(); }
 
-/* ---------- small SVG pieces ---------- */
-function ring(v, label, color, size) {
-  size = size || 96; const r = size / 2 - 7, c = 2 * Math.PI * r, f = Math.max(0, Math.min(100, v || 0)) / 100;
-  return `<svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="${esc(label)} ${pct(v)}">
-    <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="#2b3038" stroke-width="8"/>
-    <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round"
-      stroke-dasharray="${(c * f).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${size/2} ${size/2})"/>
-    <text x="50%" y="48%" text-anchor="middle" dominant-baseline="middle" font-size="${size/5}">${v == null ? "–" : Math.round(v) + "%"}</text>
-    <text x="50%" y="70%" text-anchor="middle" font-size="10.5" style="fill:#8b939e;font-weight:400">${esc(label)}</text></svg>`;
+/* ---------- small pieces ---------- */
+const COL = { cpu: "#4fc3f7", mem: "#a78bfa", swap: "#f472b6", gpu: "#f4b63f", temp: "#ff9f5a", down: "#3ccf6e", up: "#ff9f5a", read: "#4fc3f7", write: "#c084fc", teal: "#3dd6c6" };
+const clamp = v => Math.max(0, Math.min(100, +v || 0));
+// Status colour for a value: green when fine, as the desktop app's headline numbers.
+function tone(lv) { return lv === "crit" ? "crit" : lv === "warn" ? "warn" : "good"; }
+function toneColor(lv) { return lv === "crit" ? STATUS.crit : lv === "warn" ? STATUS.warn : STATUS.good; }
+function lvColor(lv, normal) { return lv === "crit" ? STATUS.crit : lv === "warn" ? STATUS.warn : (normal || ACCENT); }
+function tempLevel(c) { return level(c, 80, 90); }
+function tempWord(c) { return c == null ? "no reading" : c >= 90 ? "very hot" : c >= 80 ? "hot" : c >= 65 ? "warm" : "cool"; }
+function plural(n, one, many) { return n + " " + (n === 1 ? one : (many || one + "s")); }
+function stat(label, value, cls, title, span) { return `<div${span ? ' class="s2"' : ""}${title ? ` title="${esc(title)}"` : ""}><div class="lab">${label}</div><b class="${cls || ""}">${value}</b></div>`; }
+function head(title, sub, value, cls) {
+  return `<div class="ch"><div><div class="ct">${title}</div>${sub ? `<div class="cs">${sub}</div>` : ""}</div>${value != null && value !== "" ? `<div class="cv ${cls || ""}">${value}</div>` : ""}</div>`;
 }
-function bar(v, color) { return `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v || 0))}%;background:${color || ACCENT}"></i></div>`; }
-function sparkSvg(series, max) {
-  // series: [{values, color}] over the same recent samples
-  const W = 300, H = 46, n = Math.max(2, ...series.map(s => s.values.length));
-  let top = max || 0; if (!max) series.forEach(s => s.values.forEach(v => { if (v > top) top = v; })); top = top || 1;
-  const paths = series.map(s => {
-    const pts = s.values.map((v, i) => [(i + (n - s.values.length)) / (n - 1) * W, H - 2 - (v / top) * (H - 6)]);
-    if (pts.length < 2) return "";
-    const d = "M" + pts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join("L");
-    return `<path d="${d}L${W},${H}L${pts[0][0].toFixed(1)},${H}Z" fill="${s.color}" opacity=".12"/><path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
-  }).join("");
-  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${paths}</svg>`;
+const DOTS = '<span class="sep">·</span>';
+
+// A 270° gauge like the desktop app's, open at the bottom.
+function ring(v, color, size, text, label) {
+  size = size || 64; const sw = size >= 80 ? 8 : 6, r = size / 2 - sw / 2 - 1, c = 2 * Math.PI * r, arc = c * .75, f = clamp(v) / 100, m = size / 2;
+  return `<svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="${esc(label || "")} ${esc(text)}">
+    <circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="#2b3038" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${arc.toFixed(1)} ${c.toFixed(1)}" transform="rotate(135 ${m} ${m})"/>
+    ${v == null ? "" : `<circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${(arc * f).toFixed(1)} ${c.toFixed(1)}" transform="rotate(135 ${m} ${m})"/>`}
+    <text x="50%" y="${label ? "46%" : "52%"}" text-anchor="middle" dominant-baseline="central" font-size="${(size / 4.3).toFixed(1)}">${esc(text)}</text>
+    ${label ? `<text x="50%" y="70%" text-anchor="middle" dominant-baseline="central" font-size="${Math.max(9, size / 9).toFixed(1)}" style="fill:#8b939e;font-weight:400">${esc(label)}</text>` : ""}</svg>`;
+}
+function bar(v, color) { return `<div class="bar"><i style="width:${clamp(v)}%;background:${color || ACCENT}"></i></div>`; }
+
+// A live chart: lines with a soft fill in a dark well, the scale in the corner.
+let gradN = 0;
+function liveChart(series, o) {
+  o = o || {};
+  const W = 300, H = o.h || 92, n = Math.max(2, ...series.map(s => s.values.length));
+  let top = 0; series.forEach(s => s.values.forEach(v => { if (v > top) top = v; }));
+  top = o.max ? Math.min(o.max, Math.max(o.floor || 0, niceMax(top * 1.15 || 1))) : Math.max(o.floor || 0, niceMax(top * 1.15 || 1));
+  const y = v => H - 2 - Math.min(1, v / top) * (H - 18);
+  let defs = "", paths = "";
+  series.forEach(s => {
+    const pts = s.values.map((v, i) => [(i + (n - s.values.length)) / (n - 1) * W, y(v || 0)]);
+    if (pts.length < 2) return;
+    const id = "lg" + (++gradN), d = "M" + pts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join("L");
+    defs += `<linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.color}" stop-opacity=".32"/><stop offset="1" stop-color="${s.color}" stop-opacity=".02"/></linearGradient>`;
+    paths += `<path d="${d}L${W},${H}L${pts[0][0].toFixed(1)},${H}Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+  });
+  const fmt = o.fmt || (v => Math.round(v) + "%");
+  return `<div class="well" style="height:${H}px"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px"><defs>${defs}</defs>
+    <line x1="0" x2="${W}" y1="${y(top / 2)}" y2="${y(top / 2)}" stroke="#2a2e36" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>${paths}</svg>
+    <span class="scale">${esc(fmt(top))}</span>${o.msg ? `<div class="msg">${esc(o.msg)}</div>` : ""}</div>`;
+}
+function miniSpark(values, color, max) {
+  const W = 200, H = 26, n = Math.max(2, values.length); let top = max || Math.max(1, ...values) * 1.1;
+  const pts = values.map((v, i) => [(i + (n - values.length)) / (n - 1) * W, H - 1 - Math.min(1, (v || 0) / top) * (H - 3)]);
+  if (pts.length < 2) return `<svg class="mini"></svg>`;
+  const d = "M" + pts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join("L");
+  return `<svg class="mini" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${d}L${W},${H}L${pts[0][0].toFixed(1)},${H}Z" fill="${color}" opacity=".16"/><path d="${d}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 /* ---------- live ---------- */
 let es = null, last = null, lastAt = 0, staleTimer = null;
 const recent = []; const RECENT = 150;   // about five minutes at one reading per 2 s
+const instRecent = {};                    // instance name -> its recent CPU readings
 function stopLive() { if (es) { es.close(); es = null; } clearInterval(staleTimer); }
 function startLive() {
   stopLive();
@@ -392,10 +544,13 @@ function startLive() {
     let r; try { r = JSON.parse(ev.data); } catch (e) { return; }
     if (r.error && !r.cpu) { setStatus("warn", r.error); return; }
     last = r; lastAt = Date.now();
-    recent.push({ t: r.time, cpu: r.cpu.usage_percent, mem: r.memory.used_percent,
+    recent.push({ t: r.time, cpu: r.cpu.usage_percent, mem: r.memory.used_percent, swap: r.memory.swap_total_bytes ? 100 * r.memory.swap_used_bytes / r.memory.swap_total_bytes : 0,
+      temp: r.temps && r.temps.cpu_celsius,
       rx: netSum(r.network, "rx_bps"), tx: netSum(r.network, "tx_bps"), rd: sum(r.disk_io, "read_bps"), wr: sum(r.disk_io, "write_bps"),
       gpus: (r.gpus || []).map(g => g.usage_percent) });
     if (recent.length > RECENT) recent.shift();
+    (r.instances || []).forEach(i => { const a = instRecent[i.name] || (instRecent[i.name] = []);
+      a.push(i.status === "running" ? i.cpu_percent || 0 : 0); if (a.length > 90) a.shift(); });
     render();
   };
   es.onerror = async () => {
@@ -407,14 +562,19 @@ function startLive() {
 function sum(a, k) { return (a || []).reduce((s, x) => s + (x[k] || 0), 0); }
 // Server total = physical cards only: VM traffic also crosses the bridge and tap, so adding those counts it twice or more.
 function netSum(a, k) { return sum((a || []).filter(x => x.counted !== false), k); }
-function setStatus(lv, text) { $("#dot").className = "dot " + (lv || ""); $("#statusText").textContent = text; }
+function setStatus(lv, text, html) {
+  $("#dot").className = "dot " + (lv || "") + (lv === "ok" ? " live" : "");
+  if (html) $("#statusText").innerHTML = html; else $("#statusText").textContent = text;
+}
 
 function render() {
   const r = last; if (!r) return;
-  $("#host").textContent = r.host; document.title = r.host + " · ServerPerf";
+  $("#host").textContent = r.host; $("#bhost").textContent = r.host; document.title = r.host + " · ServerPerf";
   const al = r.alerts || [];
   const worst = al.some(a => a.level === "crit") ? "crit" : al.length ? "warn" : "ok";
-  setStatus(worst, "Live · up " + dur(r.uptime_seconds) + (al.length ? " · " + al.length + " alert" + (al.length > 1 ? "s" : "") : ""));
+  setStatus(worst, "", [worst === "ok" ? "Live" : `<span class="${worst}">${plural(al.length, "alert")}</span>`, "up " + dur(r.uptime_seconds),
+    "updated " + esc(hm(new Date((r.time || Date.now() / 1000) * 1000), { second: "2-digit" })), r.cpu && r.cpu.model ? `<span class="faint model">${esc(r.cpu.model)}</span>` : ""]
+    .filter(Boolean).map(x => `<span>${x}</span>`).join(DOTS));
   const bars = $("#logo").children, lc = worst === "crit" ? STATUS.crit : worst === "warn" ? STATUS.warn : null;
   for (let i = 0; i < bars.length; i++) bars[i].style.background = lc || ["#26a69a","#29b6c6","#3fb0e8",ACCENT][i];
   $("#instTab").classList.toggle("hidden", !r.instances || (!r.instances.length && !(r.instance_errors || []).length));
@@ -423,167 +583,220 @@ function render() {
 }
 
 function alertsHtml(al) {
-  return al.map(a => `<div class="alert ${a.level === "crit" ? "crit" : "warn"}"><b>${a.level === "crit" ? "CRITICAL" : "WARNING"}</b>
-    <span>${esc(a.message)}</span><span class="sp" style="flex:1"></span><span class="dim">${a.since ? "since " + when(a.since) : ""}</span></div>`).join("");
+  return al.map(a => `<div class="alert ${a.level === "crit" ? "crit" : "warn"}"><span class="dot ${a.level === "crit" ? "crit" : "warn"}"></span>
+    <span>${esc(a.message)}</span>${a.since ? `<span class="when">${a.level === "crit" ? "critical" : "warning"} since ${when(a.since)}</span>` : ""}</div>`).join("");
 }
+
+/* Cards go into balanced columns, like the desktop app. The split is worked out from the cards' heights and kept
+   until the set of cards or the column count changes, so cards don't hop between columns every reading. */
+const layout = { key: "", assign: {}, h: {} };
+function masonry(el, cards) {
+  const w = el.clientWidth || window.innerWidth, n = w >= 1120 ? 3 : w >= 700 ? 2 : 1;
+  const key = n + "|" + cards.map(c => c.k).join(",");
+  if (key !== layout.key) {
+    const hs = Array(n).fill(0); layout.assign = {};
+    cards.forEach(c => { const j = hs.indexOf(Math.min(...hs)); layout.assign[c.k] = j; hs[j] += (layout.h[c.k] || 280) + 16; });
+  }
+  const cols = Array.from({ length: n }, () => []);
+  cards.forEach(c => cols[Math.min(n - 1, layout.assign[c.k] || 0)].push(c));
+  el.innerHTML = `<div class="cols">${cols.map(cs => `<div class="col">${cs.map(c => `<div class="card" data-k="${c.k}">${c.html}</div>`).join("")}</div>`).join("")}</div>`;
+  let unknown = false;
+  el.querySelectorAll("[data-k]").forEach(d => { if (!layout.h[d.dataset.k]) unknown = true; layout.h[d.dataset.k] = d.offsetHeight; });
+  if (key !== layout.key && unknown) { layout.key = ""; requestAnimationFrame(() => { if (!layout.key) masonry(el, cards); }); }
+  else layout.key = key;
+}
+let rzL; window.addEventListener("resize", () => { clearTimeout(rzL); rzL = setTimeout(() => { layout.key = ""; render(); }, 150); });
 
 function renderOverview(r) {
   $("#alerts").innerHTML = alertsHtml(r.alerts || []);
-  const c = r.cpu, m = r.memory, t = r.temps, cards = [];
-  const cl = level(c.usage_percent, 90, 98);
-  cards.push(`<div class="card"><h3>CPU <span>${esc(c.model || "")}</span></h3>
-    <div class="gaugeRow">${ring(c.usage_percent, "busy", lvColor(cl))}
-      <div class="facts">
-        <div class="row"><span class="dim">Cores</span><span class="num">${c.count || "–"}</span></div>
-        <div class="row"><span class="dim">Speed</span><span class="num">${c.freq_mhz ? (c.freq_mhz / 1000).toFixed(2) + " GHz" : "–"}</span></div>
-        <div class="row"><span class="dim" title="1, 5 and 15 minute load average">Load</span><span class="num">${(c.load_avg || []).map(x => x.toFixed(2)).join("  ")}</span></div>
-        <div class="row"><span class="dim">Temperature</span><span class="num" style="color:${t.cpu_celsius >= 80 ? STATUS.warn : "inherit"}">${deg(t.cpu_celsius)}</span></div>
-      </div></div>
-    <div class="cores" title="Each core">${(c.per_core_percent || []).map((v, i) => `<i title="Core ${i}: ${pct(v)}"><b style="height:${v}%;background:${lvColor(level(v, 90, 98))}"></b></i>`).join("")}</div>
-    ${sparkSvg([{ values: recent.map(x => x.cpu), color: ACCENT }], 100)}
-    <div class="dim" style="font-size:12px">Last ${dur(recent.length * 2)}</div></div>`);
+  const c = r.cpu, m = r.memory, t = r.temps || {}, cards = [];
+  const cl = level(c.usage_percent, 90, 98), ml = level(m.used_percent, 90, 97), tl = tempLevel(t.cpu_celsius);
+  const disks = (r.disks || []).filter(d => !d.pool);
+  const fullest = disks.slice().sort((a, b) => (b.used_percent || 0) - (a.used_percent || 0))[0];
+  const fl = fullest && level(fullest.used_percent, 90, 95);
+  const sens = (t.sensors || []).filter(s => s.celsius != null).slice().sort((a, b) => b.celsius - a.celsius);
+  const hot = sens[0];
 
-  const ml = level(m.used_percent, 90, 97);
-  cards.push(`<div class="card"><h3>Memory <span>${bytes(m.total_bytes)}</span></h3>
-    <div class="gaugeRow">${ring(m.used_percent, "used", lvColor(ml))}
-      <div class="facts">
-        <div class="row"><span class="dim">Used</span><span class="num">${bytes(m.used_bytes)}</span></div>
-        <div class="row"><span class="dim">Available</span><span class="num">${bytes(m.available_bytes)}</span></div>
-        <div class="row"><span class="dim">Cache</span><span class="num">${bytes(m.cached_bytes)}</span></div>
-        <div class="row"><span class="dim">Swap</span><span class="num">${m.swap_total_bytes ? bytes(m.swap_used_bytes) + " of " + bytes(m.swap_total_bytes) : "none"}</span></div>
-      </div></div>
-    ${sparkSvg([{ values: recent.map(x => x.mem), color: ACCENT }], 100)}</div>`);
+  // Summary tiles
+  $("#tiles").innerHTML = [
+    `<div class="card tile">${ring(c.usage_percent, toneColor(cl), 64, pct(c.usage_percent))}<div class="tx"><div class="lab">CPU</div>
+      <b>${c.freq_mhz ? (c.freq_mhz / 1000).toFixed(2) + " GHz" : plural(c.count || 0, "thread")}</b><div class="sub">load ${(c.load_avg || [])[0] != null ? c.load_avg[0].toFixed(2) : "–"}</div>
+      ${miniSpark(recent.map(x => x.cpu), COL.cpu, 100)}</div></div>`,
+    `<div class="card tile">${ring(m.used_percent, toneColor(ml), 64, pct(m.used_percent))}<div class="tx"><div class="lab">Memory</div>
+      <b>${bytes(m.used_bytes)} used</b><div class="sub">of ${bytes(m.total_bytes)}</div>${miniSpark(recent.map(x => x.mem), COL.mem, 100)}</div></div>`,
+    `<div class="card tile">${ring(t.cpu_celsius, toneColor(tl), 64, t.cpu_celsius == null ? "–" : Math.round(t.cpu_celsius) + "°")}<div class="tx"><div class="lab">CPU temp</div>
+      <b class="${tl ? tone(tl) : ""}">${tempWord(t.cpu_celsius)}</b><div class="sub">${hot ? "hottest " + deg(hot.celsius) : "&nbsp;"}</div>${miniSpark(recent.map(x => x.temp || 0), COL.temp, 100)}</div></div>`,
+    `<div class="card tile">${ring(fullest ? fullest.used_percent : null, toneColor(fl), 64, fullest ? pct(fullest.used_percent) : "–")}<div class="tx"><div class="lab">Storage</div>
+      <b title="${esc(fullest ? fullest.mount : "")}">fullest ${esc(fullest ? fullest.mount : "–")}</b><div class="sub">${fullest ? bytes(fullest.free_bytes != null ? fullest.free_bytes : fullest.total_bytes - fullest.used_bytes) + " free" : ""}</div></div></div>`,
+  ].join("");
 
-  for (const g of r.gpus || []) {
-    const vram = g.mem_total_bytes ? 100 * g.mem_used_bytes / g.mem_total_bytes : null;
-    cards.push(`<div class="card"><h3>GPU ${g.index} <span>${esc(g.name || g.vendor)}</span></h3>
-      <div class="gaugeRow">${ring(g.usage_percent, "busy", lvColor(level(g.usage_percent, 95, 101)))}
-        <div class="facts">
-          <div class="row"><span class="dim">Memory</span><span class="num">${g.mem_total_bytes ? bytes(g.mem_used_bytes) + " of " + bytes(g.mem_total_bytes) : "–"}</span></div>
-          <div class="row"><span class="dim">Temperature</span><span class="num">${deg(g.celsius)}</span></div>
-          <div class="row"><span class="dim">Power</span><span class="num">${g.power_watts != null ? Math.round(g.power_watts) + " W" + (g.power_limit_watts ? " of " + Math.round(g.power_limit_watts) : "") : "–"}</span></div>
-          <div class="row"><span class="dim">Fan</span><span class="num">${g.fan_percent != null ? pct(g.fan_percent) : "–"}</span></div>
-        </div></div>${vram != null ? `<div style="margin-top:10px">${bar(vram)}</div>` : ""}</div>`);
+  // Processor
+  const cores = c.per_core_percent || [];
+  const coreHtml = !cores.length ? "" : cores.length <= 16
+    ? `<div class="cores">${cores.map((v, i) => `<div title="Core ${i}: ${pct(v)}"><span class="n">${i}</span>${bar(v, lvColor(level(v, 90, 98), STATUS.good))}<span class="v">${pct(v)}</span></div>`).join("")}</div>`
+    : `<div class="coreBars" title="Each core">${cores.map((v, i) => `<i title="Core ${i}: ${pct(v)}"><b style="height:${clamp(v)}%;background:${lvColor(level(v, 90, 98), STATUS.good)}"></b></i>`).join("")}</div>`;
+  cards.push({ k: "cpu", html: head("Processor", [esc(c.model || ""), c.count ? plural(c.count, "thread") : ""].filter(Boolean).join(" · "), pct(c.usage_percent), tone(cl))
+    + liveChart([{ values: recent.map(x => x.cpu), color: COL.cpu }], { max: 100, floor: 10 })
+    + `<div class="sub" style="margin-top:5px">last ${dur(recent.length * 2)}</div>` + coreHtml
+    + `<div class="stats4">${stat("Frequency", c.freq_mhz ? Math.round(c.freq_mhz) + " MHz" : "–")}${stat("Load 1 / 5 / 15", (c.load_avg || []).map(x => x.toFixed(2)).join("&nbsp; "), "", "1, 5 and 15 minute load average", true)}
+      ${stat("Temperature", deg(t.cpu_celsius), tl ? tone(tl) : "good")}</div>` });
+
+  // Memory
+  cards.push({ k: "mem", html: head("Memory", bytes(m.total_bytes) + " installed", pct(m.used_percent), tone(ml))
+    + liveChart([{ values: recent.map(x => x.mem), color: COL.mem }].concat(m.swap_total_bytes ? [{ values: recent.map(x => x.swap), color: COL.swap }] : []), { max: 100, floor: 20 })
+    + `<div class="legend" style="margin:8px 0 0"><span><i style="background:${COL.mem}"></i>Memory</span>${m.swap_total_bytes ? `<span><i style="background:${COL.swap}"></i>Swap</span>` : ""}<span class="faint">last ${dur(recent.length * 2)}</span></div>`
+    + `<div class="stats4">${stat("Used", bytes(m.used_bytes))}${stat("Available", bytes(m.available_bytes))}${stat("Cache", bytes(m.cached_bytes))}
+      ${stat("Swap", m.swap_total_bytes ? bytes(m.swap_used_bytes) : "none", "", m.swap_total_bytes ? `${Math.round(100 * m.swap_used_bytes / m.swap_total_bytes)}% of ${bytes(m.swap_total_bytes)} swap` : "")}</div>` });
+
+  // GPUs
+  (r.gpus || []).forEach((g, gi) => {
+    const gl = level(g.usage_percent, 95, 101), gt = tempLevel(g.celsius);
+    cards.push({ k: "gpu" + gi, html: head("GPU " + g.index, esc(g.name || g.vendor), pct(g.usage_percent), tone(gl))
+      + liveChart([{ values: recent.map(x => (x.gpus || [])[gi] || 0), color: COL.gpu }], { max: 100, floor: 10, h: 70 })
+      + `<div class="stats4">${stat(g.mem_total_bytes ? "VRAM of " + bytes(g.mem_total_bytes) : "VRAM", g.mem_total_bytes ? bytes(g.mem_used_bytes) : "–", "", "", true)}
+        ${stat("Temperature", deg(g.celsius), gt ? tone(gt) : "")}
+        ${stat("Power", g.power_watts != null ? Math.round(g.power_watts) + " W" + (g.power_limit_watts ? ` <span class="faint">/ ${Math.round(g.power_limit_watts)}</span>` : "") : "–")}
+        ${stat("Fan", g.fan_percent != null ? pct(g.fan_percent) : "–")}</div>` });
+  });
+
+  // Network and disk activity
+  const peak = k => Math.max(0, ...recent.map(x => x[k] || 0));
+  const nics = (r.network || []).filter(x => x.counted !== false).map(x => x.name);
+  cards.push({ k: "net", html: head("Network", `<span title="Bridges and VM taps are left out of the total: their traffic also crosses the physical cards">${esc(nics.join(", ") || "no network cards")}</span>`)
+    + liveChart([{ values: recent.map(x => x.rx), color: COL.down }, { values: recent.map(x => x.tx), color: COL.up }], { fmt: rate, h: 84 })
+    + `<div class="stats4"><div><div class="lab">Download</div><b style="color:${COL.down}">${rate(netSum(r.network, "rx_bps"))}</b></div><div><div class="lab">Upload</div><b style="color:${COL.up}">${rate(netSum(r.network, "tx_bps"))}</b></div>
+      ${stat("Peak down", rate(peak("rx")))}${stat("Peak up", rate(peak("tx")))}</div>` });
+  cards.push({ k: "io", html: head("Disk activity", esc((r.disk_io || []).map(x => x.name).join(", ")))
+    + liveChart([{ values: recent.map(x => x.rd), color: COL.read }, { values: recent.map(x => x.wr), color: COL.write }], { fmt: rate, h: 84 })
+    + `<div class="stats4"><div><div class="lab">Read</div><b style="color:${COL.read}">${rate(sum(r.disk_io, "read_bps"))}</b></div><div><div class="lab">Write</div><b style="color:${COL.write}">${rate(sum(r.disk_io, "write_bps"))}</b></div>
+      ${stat("Peak read", rate(peak("rd")))}${stat("Peak write", rate(peak("wr")))}</div>` });
+
+  cards.push({ k: "disks", html: storageCard(r, disks) });
+  if (r.disk_health) cards.push({ k: "health", html: healthCard(r.disk_health) });
+  if (sens.length) {
+    const tl2 = tempLevel(hot.celsius);
+    cards.push({ k: "temps", html: head("Temperatures", plural(sens.length, "sensor"), deg(hot.celsius), tl2 ? tone(tl2) : "good")
+      + sens.slice(0, 12).map(s => { const lv = tempLevel(s.celsius); return `<div class="dl"><span class="nm" title="${esc(s.chip)}${s.label ? " · " + esc(s.label) : ""}">${esc(sensorBase(s.chip || "", s.label || ""))}</span>
+        <span class="tbar">${bar(s.celsius, lvColor(lv, COL.temp))}</span><span class="tv ${lv ? tone(lv) : ""}">${deg(s.celsius)}</span></div>`; }).join("")
+      + (sens.length > 12 ? `<div class="sub" style="margin-top:4px">+${sens.length - 12} cooler sensors</div>` : "") });
   }
+  const ip = r.ipmi;
+  if (ip && ((ip.fans || []).length || ip.power_watts != null)) cards.push({ k: "ipmi", html: head("Fans and power", "from the iDRAC" + (ip.age_seconds > 120 ? " · " + ago(ip.time) : ""), ip.power_watts != null ? Math.round(ip.power_watts) + " W" : "")
+    + (ip.fans || []).map(f => `<div class="dl"><span class="dot ${okDot(f.ok)}"></span><span class="nm">${esc(f.name)}</span><span class="vl">${f.rpm} rpm</span></div>`).join("")
+    + (ip.temps || []).map(f => `<div class="dl"><span class="dot ${okDot(f.ok)}"></span><span class="nm">${esc(f.name)}</span><span class="vl">${deg(f.celsius)}</span></div>`).join("")
+    + (ip.psus || []).map(p => `<div class="dl"><span class="dot ${p.ac_lost ? "warn" : okDot(p.ok)}"></span><span class="nm">${esc(p.name)}</span><span class="vl">${p.ac_lost ? '<span class="pill warn">no power</span>' : statusPill(p.ok)}</span></div>`).join("") });
+  if (r.ups) cards.push({ k: "ups", html: upsCard(r.ups) });
+  if (r.instances && r.instances.length) cards.push({ k: "inst", html: instSummary(r.instances) });
+  if (r.system) cards.push({ k: "sys", html: systemCard(r.system) });
+  if (r.logins) cards.push({ k: "logins", html: loginsCard(r.logins) });
+  masonry($("#cards"), cards);
+}
 
-  // Filesystems, with Incus storage pools nested under the filesystem they live on (or on their
-  // own) and each pool's containers and VMs nested under the pool.
-  const pools = r.storage_pools || [];
-  const disks = (r.disks || []).filter(d => !pools.length || !d.pool);
-  const diskRow = (name, tag, tagCls, used, total, p, title, off, free, text, sub) => { const lv = tagCls === "bk" ? null : level(p, 90, 95); return `<div class="disk${off ? " off" : ""}">
-      <div class="top"><span class="mount" title="${esc(title)}">${esc(name)}${tag ? `<span class="tag ${tagCls}">${esc(tag)}</span>` : ""}</span>
-        <span class="num"><b style="color:${lv ? lvColor(lv) : "inherit"}">${pct(p)}</b> <span class="dim">· ${text != null ? esc(text) : total ? bytes(free != null ? free : total - (used || 0)) + " free of " + bytes(total) : used != null ? bytes(used) + " used" : ""}</span></span></div>
-      ${bar(p, tagCls === "bk" ? "#3dd6c6" : lvColor(lv))}${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>`; };
-  const backups = r.backup_sets || [];
+function okDot(ok) { return ok === 2 ? "crit" : ok === 1 ? "warn" : "good"; }
+function statusPill(ok) { return ok === 2 ? '<span class="pill crit">failed</span>' : ok === 1 ? '<span class="pill warn">attention</span>' : '<span class="pill good">ok</span>'; }
+
+// Filesystems, with Incus storage pools nested under the filesystem they live on (or on their
+// own), each pool's containers and VMs nested under the pool, and backup sets under their disk.
+function storageCard(r, disks) {
+  const pools = r.storage_pools || [], backups = r.backup_sets || [];
+  disks = (r.disks || []).filter(d => !pools.length || !d.pool);
+  const diskRow = (name, tag, tagCls, used, total, p, title, off, free, text, sub) => {
+    const lv = tagCls === "bk" ? null : level(p, 90, 95);
+    const color = tagCls === "bk" ? COL.teal : lvColor(lv, STATUS.good);
+    const amt = text != null ? esc(text) : total ? `${bytes(used != null ? used : total - (free || 0))} / ${bytes(total)}` : used != null ? bytes(used) + " used" : "";
+    return `<div class="disk${off ? " off" : ""}">
+      <div class="top"><span class="mount" title="${esc(title)}">${esc(name)}${tag ? ` <span class="tag ${tagCls}">${esc(tag)}</span>` : ""}</span>
+        <span class="amt">${amt}<b style="color:${p == null ? "var(--faint)" : tagCls === "bk" ? COL.teal : toneColor(lv)}">${p == null ? "–" : pct(p)}</b></span></div>
+      ${bar(p, color)}${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>`; };
   const backupHtml = (b, fsTotal) => { const share = b.size_bytes != null && fsTotal ? 100 * b.size_bytes / fsTotal : null;
     return diskRow(b.name, "backup", "bk", null, null, share, `Server backup job: ${b.name} · ${b.path}${b.tool ? " · " + b.tool : ""}${share != null ? " · " + share.toFixed(1) + "% of this filesystem" : ""}`,
-      false, null, `${b.size_bytes == null ? "size unknown" : (b.size_partial ? "≥ " : "") + bytes(b.size_bytes)} · ${b.newest ? "newest " + ago(b.newest) : "no copy yet"}`,
-      b.instance ? "backs up " + b.instance : ""); };
-  const poolHtml = p => diskRow(p.name, "pool" + (p.driver ? " · " + p.driver : ""), "", p.used_bytes, p.total_bytes, p.used_percent,
+      false, null, `${b.size_bytes == null ? "size unknown" : (b.size_partial ? "≥ " : "") + bytes(b.size_bytes)}`,
+      (b.newest ? "newest copy " + ago(b.newest) : "no copy yet") + (b.instance ? " · backs up " + b.instance : "")); };
+  const poolHtml = p => diskRow(p.name, "pool" + (p.driver ? " · " + p.driver : ""), "pool", p.used_bytes, p.total_bytes, p.used_percent,
       `Storage pool ${p.name} (${p.driver}${p.backing ? ", on " + p.backing : ""})`) +
     ((p.instances || []).length ? `<div class="nest">${p.instances.map(i => diskRow(i.name, i.type === "vm" ? "VM" : "CT", i.type === "vm" ? "vm" : "ct",
       i.used_bytes, i.total_bytes, i.used_percent, `${i.type === "vm" ? "Virtual machine" : "Container"} ${i.name} (${i.status})${i.mount ? " · " + i.mount : ""}`,
-      i.status !== "running", null, null, i.snapshots ? `${i.snapshots} snapshot${i.snapshots === 1 ? "" : "s"}${i.snapshot_newest ? ", newest " + ago(i.snapshot_newest) : ""}` : "")).join("")}</div>` : "");
+      i.status !== "running", null, null, i.snapshots ? `${plural(i.snapshots, "snapshot")}${i.snapshot_newest ? ", newest " + ago(i.snapshot_newest) : ""}` : "")).join("")}</div>` : "");
   const mounts = new Set(disks.map(d => d.mount));
   const topPools = pools.filter(p => !p.parent_mount || !mounts.has(p.parent_mount));
-  cards.push(`<div class="card"><h3>Disk space <span>${disks.length} drive${disks.length === 1 ? "" : "s"}${pools.length ? ` · ${pools.length} pool${pools.length === 1 ? "" : "s"}` : ""}${backups.length ? ` · ${backups.length} backup${backups.length === 1 ? "" : "s"}` : ""}</span></h3>
-    ${disks.map(d => { const inside = pools.filter(p => p.parent_mount === d.mount), here = backups.filter(b => b.mount === d.mount);
+  const used = disks.reduce((s, d) => s + (d.used_bytes || 0), 0), total = disks.reduce((s, d) => s + (d.total_bytes || 0), 0);
+  const fullest = disks.slice().sort((a, b) => (b.used_percent || 0) - (a.used_percent || 0))[0], fl = fullest && level(fullest.used_percent, 90, 95);
+  return head("Storage", `${bytes(used)} used of ${bytes(total)} on ${plural(disks.length, "filesystem")}${pools.length ? " · " + plural(pools.length, "pool") : ""}${backups.length ? " · " + plural(backups.length, "backup") : ""}`,
+      fullest ? pct(fullest.used_percent) : "", tone(fl))
+    + disks.map(d => { const inside = pools.filter(p => p.parent_mount === d.mount), here = backups.filter(b => b.mount === d.mount);
       return diskRow(d.mount, "", "", d.used_bytes, d.total_bytes, d.used_percent, `${d.device} (${d.fs})`, false, d.free_bytes) +
-        (inside.length || here.length ? `<div class="nest">${inside.map(poolHtml).join("")}${here.map(b => backupHtml(b, d.total_bytes)).join("")}</div>` : ""); }).join("")}
-    ${topPools.map(poolHtml).join("")}
-    ${disks.length || pools.length ? "" : '<div class="dim">No disks found</div>'}</div>`);
-
-  const rx = recent.map(x => x.rx), tx = recent.map(x => x.tx), rd = recent.map(x => x.rd), wr = recent.map(x => x.wr);
-  cards.push(`<div class="card"><h3>Network <span title="Bridges and VM taps are left out of the total: their traffic also crosses the physical cards">${esc((r.network || []).filter(x => x.counted !== false).map(x => x.name).join(", "))}</span></h3>
-    <div class="legend"><span><i style="background:${PALETTE[0]}"></i>Down <b class="num" style="color:var(--text)">${rate(netSum(r.network, "rx_bps"))}</b></span>
-      <span><i style="background:${PALETTE[1]}"></i>Up <b class="num" style="color:var(--text)">${rate(netSum(r.network, "tx_bps"))}</b></span></div>
-    ${sparkSvg([{ values: rx, color: PALETTE[0] }, { values: tx, color: PALETTE[1] }])}
-    <h3 style="margin-top:14px">Disk activity</h3>
-    <div class="legend"><span><i style="background:${PALETTE[2]}"></i>Read <b class="num" style="color:var(--text)">${rate(sum(r.disk_io, "read_bps"))}</b></span>
-      <span><i style="background:${PALETTE[3]}"></i>Write <b class="num" style="color:var(--text)">${rate(sum(r.disk_io, "write_bps"))}</b></span></div>
-    ${sparkSvg([{ values: rd, color: PALETTE[2] }, { values: wr, color: PALETTE[3] }])}</div>`);
-
-  const sens = (t.sensors || []).slice().sort((a, b) => (b.celsius || 0) - (a.celsius || 0));
-  if (sens.length) cards.push(`<div class="card"><h3>Temperatures <span>${sens.length} sensors</span></h3>
-    ${sens.slice(0, 14).map(s => { const lv = level(s.celsius, 80, 90); return `<div class="row"><span class="dim">${esc(s.chip)} · ${esc(s.label)}</span>
-      <span class="num" style="color:${lv ? lvColor(lv) : "inherit"}">${deg(s.celsius)}${lv ? " " + (lv === "crit" ? "critical" : "hot") : ""}</span></div>`; }).join("")}
-    ${sens.length > 14 ? `<div class="dim" style="font-size:12px;margin-top:4px">+${sens.length - 14} cooler sensors</div>` : ""}</div>`);
-
-  const ip = r.ipmi;
-  if (ip && ((ip.fans || []).length || ip.power_watts != null)) cards.push(`<div class="card"><h3>Fans and power <span>from the iDRAC${ip.age_seconds > 120 ? " · " + ago(ip.time) : ""}</span></h3>
-    ${ip.power_watts != null ? `<div class="row"><span class="dim">Power draw</span><span class="big num">${Math.round(ip.power_watts)} W</span></div>` : ""}
-    ${(ip.fans || []).map(f => `<div class="row"><span class="dim">${esc(f.name)}</span><span class="num">${f.rpm} rpm ${f.ok ? statusPill(f.ok) : ""}</span></div>`).join("")}
-    ${(ip.temps || []).map(f => `<div class="row"><span class="dim">${esc(f.name)}</span><span class="num">${deg(f.celsius)} ${f.ok ? statusPill(f.ok) : ""}</span></div>`).join("")}
-    ${(ip.psus || []).map(p => `<div class="row"><span class="dim">${esc(p.name)}</span><span>${p.ac_lost ? '<span class="pill warn">no power</span>' : statusPill(p.ok)}</span></div>`).join("")}</div>`);
-  if (r.ups) cards.push(upsCard(r.ups));
-  if (r.logins) cards.push(loginsCard(r.logins));
-
-  const h = r.disk_health;
-  if (h) cards.push(healthCard(h));
-  if (r.system) cards.push(systemCard(r.system));
-  if (r.instances && r.instances.length) {
-    const run = r.instances.filter(i => i.status === "running");
-    cards.push(`<div class="card"><h3>Instances <span>${run.length} of ${r.instances.length} running</span></h3>
-      ${run.slice().sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0)).slice(0, 8).map(i => `<div class="row"><span>${esc(i.name)} <span class="faint">${i.type === "vm" ? "VM" : esc(i.source)}</span></span>
-        <span class="num dim">${pct(i.cpu_percent)} · ${bytes(i.mem_used_bytes)}</span></div>`).join("")}
-      ${run.length > 8 ? `<div class="dim" style="font-size:12px">+${run.length - 8} more on the Instances tab</div>` : ""}</div>`);
-  }
-  $("#cards").innerHTML = cards.join("");
+        (inside.length || here.length ? `<div class="nest">${inside.map(poolHtml).join("")}${here.map(b => backupHtml(b, d.total_bytes)).join("")}</div>` : ""); }).join("")
+    + topPools.map(poolHtml).join("")
+    + (disks.length || pools.length ? "" : '<div class="dim">No disks found</div>');
 }
 
 function upsCard(up) {
   const units = up.units || [];
   const mins = s => s == null ? "–" : s >= 60 ? Math.round(s / 60) + " min" : Math.round(s) + " s";
-  const rows = units.map(u => u.lost ? `<div class="row"><span>${esc(u.model || u.name)}</span><span class="pill warn">no contact</span></div>` :
-    `<div class="row"><span>${esc(u.model || u.name)}</span><span>${u.low_battery ? '<span class="pill crit">battery low</span>' : u.on_battery ? '<span class="pill warn">on battery</span>' : '<span class="pill good">on mains</span>'}</span></div>
-     <div style="margin:6px 0">${bar(u.charge_percent, lvColor(u.charge_percent <= 30 ? "crit" : u.charge_percent <= 60 ? "warn" : null))}</div>
-     <div class="row"><span class="dim">Battery</span><span class="num">${pct(u.charge_percent)}</span></div>
-     <div class="row"><span class="dim">Runtime left</span><span class="num">${mins(u.runtime_seconds)}</span></div>
-     <div class="row"><span class="dim">Load</span><span class="num">${pct(u.load_percent)}${u.power_watts != null ? " · " + (u.power_estimated ? "~" : "") + Math.round(u.power_watts) + " W" : ""}</span></div>
-     ${u.replace_battery ? '<div class="row"><span class="dim">Battery</span><span class="pill warn">replace</span></div>' : ""}`);
   const sd = up.shutdown || {};
   const plan = sd.managed ? `Shuts down safely at ${sd.charge}% battery or ${mins(sd.runtime)} left${sd.stop_instances ? ", VMs first" : ""}` : "Shutdown as set up in /etc/nut";
-  return `<div class="card"><h3>UPS <span>${esc(plan)}</span></h3>${rows.join("") || '<div class="dim">No UPS found. Plug its USB cable into the server, then set it up in the desktop app (Settings › UPS).</div>'}</div>`;
+  const u0 = units.find(u => !u.lost);
+  const hv = !units.length ? "" : !u0 ? "No contact" : u0.low_battery ? "Battery low" : u0.on_battery ? "On battery" : "On mains";
+  const hc = !u0 ? "warn" : u0.low_battery ? "crit" : u0.on_battery ? "warn" : "good";
+  const rows = units.map(u => u.lost ? `<div class="dl"><span class="dot warn"></span><span class="nm">${esc(u.model || u.name)}</span><span class="pill warn">no contact</span></div>` :
+    `<div class="dl"><span class="dot ${u.low_battery ? "crit" : u.on_battery ? "warn" : "good"}"></span><span class="nm">${esc(u.model || u.name)}</span>${u.replace_battery ? '<span class="pill warn">replace battery</span>' : ""}</div>
+     <div style="margin:8px 0 2px">${bar(u.charge_percent, toneColor(u.charge_percent <= 30 ? "crit" : u.charge_percent <= 60 ? "warn" : null))}</div>
+     <div class="stats4">${stat("Battery", pct(u.charge_percent))}${stat("Runtime left", mins(u.runtime_seconds))}${stat("Load", pct(u.load_percent))}
+       ${u.power_watts != null ? stat("Power", (u.power_estimated ? "~" : "") + Math.round(u.power_watts) + " W") : ""}</div>`);
+  return head("UPS", esc(plan), hv, hc) + (rows.join("") || '<div class="dim">No UPS found. Plug its USB cable into the server, then set it up in the desktop app (Settings › UPS).</div>');
 }
 
 function loginsCard(lg) {
   const how = (m, k) => (m || "?").replace("publickey", "key") + (k ? " " + k.split(" ")[0] : "");
   const stale = lg.error || (lg.age_seconds || 0) > 180;
-  const head = stale ? (lg.error ? "can't read the log" : "not up to date") : lg.failed_recent ? lg.failed_recent + " failed in " + Math.round((lg.window || 600) / 60) + " min" : (lg.logins_today || 0) + " today";
-  const news = (lg.new || []).map(n => `<div class="row"><span>${esc(n.user)} from ${esc(n.ip)} <span class="faint">${esc(how(n.method, n.key))} · ${ago(n.t)}</span></span><span class="pill warn">new address</span></div>`);
-  const src = (lg.sources || []).slice(0, 6).map(s => `<div class="row"><span>${esc(s.user)} from ${esc(s.ip)} <span class="faint">${s.today ? s.today + " today" : s.count + " in " + (lg.days || 7) + " days"} · ${esc(how((s.methods || []).join("/"), s.key))}</span></span><span class="num dim" style="white-space:nowrap">${ago(s.last)}</span></div>`);
-  const fl = (lg.failed || []).slice(0, 5).map(f => `<div class="row"><span>${esc(f.ip)} <span class="faint">${f.users && f.users.length ? "as " + esc(f.users.slice(0, 3).join(", ")) + " · " : ""}${ago(f.last)}</span></span><span>${f.recent ? `<span class="pill ${f.recent >= 20 ? "crit" : "warn"}">${f.tries} tries</span>` : `<span class="num dim">${f.tries} ${f.tries === 1 ? "try" : "tries"}</span>`}</span></div>`);
-  return `<div class="card"><h3>SSH logins <span>${esc(head)}</span></h3>
-    ${lg.error ? `<div class="dim">${esc(lg.error)}</div>` : ""}
-    ${news.join("")}
-    <div class="dim" style="font-size:12px;margin-top:6px">LOGGED IN · last ${lg.days || 7} days</div>
-    ${src.join("") || '<div class="dim">No SSH logins in this time</div>'}
-    <div class="dim" style="font-size:12px;margin-top:8px">FAILED TRIES · ${lg.failed_24h || 0} in 24 h from ${lg.failed_ips_24h || 0} address${lg.failed_ips_24h === 1 ? "" : "es"}</div>
-    ${fl.join("")}</div>`;
+  const hv = stale ? "" : lg.failed_recent ? lg.failed_recent + " failed" : (lg.logins_today || 0) + " today";
+  const news = (lg.new || []).map(n => `<div class="dl"><span class="dot warn"></span><span class="nm">${esc(n.user)} from ${esc(n.ip)} <span class="faint">${esc(how(n.method, n.key))} · ${ago(n.t)}</span></span><span class="pill warn">new address</span></div>`);
+  const src = (lg.sources || []).slice(0, 6).map(s => `<div class="dl"><span class="dot good"></span><span class="nm">${esc(s.user)} <span class="dim">from</span> ${esc(s.ip)} <span class="faint">${s.today ? s.today + " today" : s.count + " in " + (lg.days || 7) + " days"} · ${esc(how((s.methods || []).join("/"), s.key))}</span></span><span class="vl">${ago(s.last)}</span></div>`);
+  const fl = (lg.failed || []).slice(0, 5).map(f => `<div class="dl"><span class="dot ${f.recent ? (f.recent >= 20 ? "crit" : "warn") : ""}"></span><span class="nm">${esc(f.ip)} <span class="faint">${f.users && f.users.length ? "as " + esc(f.users.slice(0, 3).join(", ")) + " · " : ""}${ago(f.last)}</span></span><span class="vl">${f.recent ? `<span class="pill ${f.recent >= 20 ? "crit" : "warn"}">${f.tries} tries</span>` : plural(f.tries, "try", "tries")}</span></div>`);
+  return head("SSH logins", stale ? (lg.error ? "can't read the log" : "not up to date") : `last ${lg.days || 7} days`, hv, lg.failed_recent ? "warn" : "")
+    + (lg.error ? `<div class="dim">${esc(lg.error)}</div>` : "") + news.join("")
+    + `<div class="lab section-lab" style="margin-top:0">Logged in</div>` + (src.join("") || '<div class="dim">No SSH logins in this time</div>')
+    + `<div class="lab section-lab">Failed tries <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${lg.failed_24h || 0} in 24 h from ${plural(lg.failed_ips_24h || 0, "address", "addresses")}</span></div>` + fl.join("");
 }
 
-function statusPill(ok) { return ok === 2 ? '<span class="pill crit">failed</span>' : ok === 1 ? '<span class="pill warn">attention</span>' : '<span class="pill good">ok</span>'; }
-
 function healthCard(h) {
+  const bad = [].concat(h.controllers || [], h.volumes || [], h.drives || []).reduce((w, x) => Math.max(w, x.ok || 0, (x.battery && x.battery.ok) || 0), 0);
+  const ctl = (h.controllers || [])[0];
   const rows = [];
-  for (const c of h.controllers || []) rows.push(`<div class="row"><span>${esc(c.model || "RAID controller")}</span><span>${statusPill(c.ok)}</span></div>`
-    + (c.battery ? `<div class="row"><span class="dim">Cache battery (${esc(c.battery.type || "")})</span><span>${esc(c.battery.state || "")} ${statusPill(c.battery.ok)}</span></div>` : ""));
-  for (const v of h.volumes || []) rows.push(`<div class="row"><span>Volume ${esc(v.name || v.id)} <span class="faint">${esc(v.raid || "")} · ${esc(v.size || "")}</span></span><span>${esc(v.state || "")} ${statusPill(v.ok)}</span></div>`);
-  for (const d of h.drives || []) rows.push(`<div class="row"><span>${esc(d.slot)} <span class="faint">${esc(d.model || "")}</span></span>
-    <span class="num">${d.temp_c != null ? deg(d.temp_c) + " · " : ""}${esc(d.state || "")} ${statusPill(d.ok)}</span></div>`
-    + ((d.problems || []).length ? `<div class="dim" style="font-size:12px;padding:0 0 4px">${esc(d.problems.join(", "))}</div>` : ""));
-  return `<div class="card"><h3>Disk and RAID health <span>checked ${ago(h.time)}</span></h3>${rows.join("") || '<div class="dim">No RAID or drive data yet.</div>'}</div>`;
+  for (const c of h.controllers || []) {
+    rows.push(`<div class="dl"><span class="dot ${okDot(c.ok)}"></span><span class="nm">${esc(c.model || "RAID controller")}</span><span class="vl ${tone(["", "warn", "crit"][c.ok || 0] || null)}">${c.ok ? (c.ok === 2 ? "Failed" : "Attention") : "OK"}</span></div>`);
+    if (c.battery) rows.push(`<div class="dl lvl2"><span class="dot ${okDot(c.battery.ok)}"></span><span class="nm">Cache battery <span class="faint">${esc(c.battery.type || "")}</span></span><span class="vl">${esc(c.battery.state || "")}</span></div>`);
+  }
+  for (const v of h.volumes || []) rows.push(`<div class="dl"><span class="dot ${okDot(v.ok)}"></span><span class="nm">${esc(v.name || ("Volume " + v.id))} <span class="faint">${esc(v.raid || "")} · ${esc(v.size || "")}</span></span><span class="vl ${tone(["", "warn", "crit"][v.ok || 0] || null)}">${esc(v.state || "")}</span></div>`);
+  if ((h.drives || []).length) rows.push(`<div class="lab section-lab">Drives</div>`);
+  for (const d of h.drives || []) rows.push(`<div class="dl lvl2" style="padding-left:0"><span class="dot ${okDot(d.ok)}"></span><span class="nm"><span class="num">${esc(d.slot)}</span> <span class="dim">${esc(d.model || "")}</span>${d.size ? ` <span class="faint">${esc(d.size)}</span>` : ""}</span>
+    <span class="vl">${d.temp_c != null ? `<span class="${tempLevel(d.temp_c) ? tone(tempLevel(d.temp_c)) : ""}">${deg(d.temp_c)}</span>` : ""}${d.ok ? " · " + esc(d.state || "") : ""}</span></div>`
+    + ((d.problems || []).length ? `<div class="sub" style="padding:0 0 4px 18px">${esc(d.problems.join(", "))}</div>` : ""));
+  return head("Disk health", [ctl ? esc(ctl.model || "") : "", "checked " + ago(h.time)].filter(Boolean).join(" · "),
+    bad === 2 ? "Failed" : bad === 1 ? "Attention" : "Healthy", bad === 2 ? "crit" : bad === 1 ? "warn" : "good")
+    + (rows.join("") || '<div class="dim">No RAID or drive data yet.</div>');
 }
 
 function systemCard(s) {
-  const rows = [];
   const fu = s.failed_units || [];
-  rows.push(`<div class="row"><span class="dim">Failed services</span><span>${fu.length ? `<span class="pill crit">${fu.length} failed</span>` : '<span class="pill good">none</span>'}</span></div>`);
-  fu.forEach(u => rows.push(`<div class="row"><span>${esc(u.unit)}</span><span class="dim" style="text-align:right">${esc(u.description || u.sub)}</span></div>`));
-  if (s.updates != null) rows.push(`<div class="row"><span class="dim">Updates waiting</span><span class="num">${s.updates}${s.security_updates ? ` <span class="pill warn">${s.security_updates} security</span>` : ""}</span></div>`);
-  if (s.apt_checked) rows.push(`<div class="row"><span class="dim">Last checked</span><span>${ago(s.apt_checked)}</span></div>`);
-  rows.push(`<div class="row"><span class="dim">Restart needed</span><span>${s.reboot_required ? '<span class="pill warn">yes</span>' : '<span class="pill good">no</span>'}</span></div>`);
-  return `<div class="card"><h3>Services and updates</h3>${rows.join("")}</div>`;
+  const hv = fu.length ? plural(fu.length, "failed") : s.updates ? plural(s.updates, "update") : "Up to date";
+  const hc = fu.length ? "crit" : s.security_updates ? "warn" : s.updates ? "" : "good";
+  return head("Services and updates", s.apt_checked ? "updates checked " + ago(s.apt_checked) : "", hv, hc)
+    + `<div class="dl"><span class="dot ${fu.length ? "crit" : "good"}"></span><span class="nm">Failed services</span><span class="vl">${fu.length || "none"}</span></div>`
+    + fu.map(u => `<div class="dl lvl2"><span class="nm">${esc(u.unit)} <span class="faint">${esc(u.description || u.sub)}</span></span></div>`).join("")
+    + (s.updates != null ? `<div class="dl"><span class="dot ${s.security_updates ? "warn" : s.updates ? "info" : "good"}"></span><span class="nm">Updates waiting</span><span class="vl">${s.updates}${s.security_updates ? ` <span class="pill warn">${s.security_updates} security</span>` : ""}</span></div>` : "")
+    + `<div class="dl"><span class="dot ${s.reboot_required ? "warn" : "good"}"></span><span class="nm">Restart needed</span><span class="vl">${s.reboot_required ? '<span class="pill warn">yes</span>' : "no"}</span></div>`;
+}
+
+function typeTag(i) { return i.source === "docker" ? '<span class="tag dk">Docker</span>' : i.type === "vm" ? '<span class="tag vm">VM</span>' : '<span class="tag ct">Container</span>'; }
+function instSummary(all) {
+  const run = all.filter(i => i.status === "running");
+  const list = run.slice().sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0)).concat(all.filter(i => i.status !== "running"));
+  return head("Instances", `${run.length} of ${all.length} running`, "")
+    + list.slice(0, 10).map(i => `<div class="dl"><span class="dot ${i.status === "running" ? "good" : ""}"></span><span class="nm">${esc(i.name)}${i.type === "vm" ? ' <span class="faint">(VM)</span>' : i.source === "docker" ? ' <span class="faint">(Docker)</span>' : ""}</span>
+      <span class="vl">${i.status === "running" ? `${pct(i.cpu_percent)} CPU · ${bytes(i.mem_used_bytes)}` : `<span class="faint">${esc(i.status)}</span>`}</span></div>`).join("")
+    + (list.length > 10 ? `<div class="sub" style="margin-top:4px">+${list.length - 10} more on the Instances tab</div>` : "")
+    + `<div style="margin-top:10px"><button onclick="goTab('instances')">Open Instances ›</button></div>`;
 }
 
 /* ---------- instances ---------- */
@@ -591,31 +804,81 @@ function systemCard(s) {
 function agentPill(i) {
   if (i.agent !== false) return "";
   return i.reporter
-    ? `<span class="pill" title="The ServerPerf reporter inside Windows reports its own memory, processes and disk use. CPU is its QEMU process's time on the server.">Windows reporter</span>`
+    ? `<span class="pill info" title="The ServerPerf reporter inside Windows reports its own memory, processes and disk use. CPU is its QEMU process's time on the server.">Windows reporter</span>`
     : `<span class="pill warn" title="No agent inside, so CPU and memory are as the server sees them: CPU is its QEMU process's time on the server; memory is the server RAM it holds. Install agent in the desktop app fixes that.">No agent</span>`;
 }
-
+function snapsOf(i) { return (i.snapshots || []).filter(x => x && x.name).map(x => Object.assign({ t: Date.parse(x.created || "") / 1000 || 0 }, x)).sort((a, b) => b.t - a.t); }
+const AUTOSTART = { always: "Starts with the server", never: "Stays off at server start", last: "Starts if it was running" };
+let instMenu = null;
 function renderInstances(r) {
   const all = r.instances || [], errs = r.instance_errors || [];
   const run = all.filter(i => i.status === "running"), stop = all.filter(i => i.status !== "running");
-  const tile = i => `<div class="card inst ${i.status === "running" ? "" : "stopped"}">
-    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span class="name" title="${esc(i.name)}">${esc(i.name)}</span>
-      <span style="display:flex;gap:6px">${agentPill(i)}<span class="pill ${i.status === "running" ? "good" : ""}">${esc(i.status)}</span></span></div>
-    <div class="meta">${i.type === "vm" ? "Virtual machine" : "Container"} · ${esc(i.source)}${i.image ? " · " + esc(i.image) : ""}${i.ipv4 ? " · " + esc(i.ipv4) : ""}</div>
-    ${i.status === "running" ? `<div><div class="row" style="border:0"><span class="dim">CPU</span><span class="num">${pct(i.cpu_percent)} <span class="faint">of ${i.cpu_limit || "?"} core${i.cpu_limit === 1 ? "" : "s"}</span></span></div>${bar(i.cpu_percent)}</div>
-    <div><div class="row" style="border:0"><span class="dim">Memory</span><span class="num">${bytes(i.mem_used_bytes)}${i.mem_limit_bytes ? " <span class='faint'>of " + bytes(i.mem_limit_bytes) + "</span>" : ""}</span></div>
-      ${i.mem_limit_bytes ? bar(100 * i.mem_used_bytes / i.mem_limit_bytes) : ""}</div>` : ""}
-    <dl class="kv">${i.disk_used_bytes ? `<dt>Disk</dt><dd class="num">${bytes(i.disk_used_bytes)}</dd>` : ""}
-      ${i.status === "running" && i.rx_bps != null ? `<dt>Network</dt><dd class="num">↓ ${rate(i.rx_bps)} · ↑ ${rate(i.tx_bps)}</dd>` : ""}
-      ${i.processes != null ? `<dt>Processes</dt><dd class="num">${i.processes}</dd>` : ""}
-      ${(i.snapshots || []).length ? `<dt>Snapshots</dt><dd>${i.snapshots.length}</dd>` : ""}
-      ${i.autostart ? `<dt>Server start</dt><dd title="What happens to it when the server starts (change it in the desktop app: ••• > Settings)">${{always: "Always starts", never: "Stays off", last: "Starts if it was running"}[i.autostart] || esc(i.autostart)}</dd>` : ""}</dl>
-    ${snapList(i)}
+  const tile = i => {
+    const on = i.status === "running", sn = snapsOf(i), nsn = (i.snapshots || []).length;
+    const ml = i.mem_limit_bytes ? 100 * i.mem_used_bytes / i.mem_limit_bytes : null;
+    const color = i.type === "vm" ? COL.mem : i.source === "docker" ? COL.cpu : COL.teal;
+    const menu = instMenu === i.name ? `<div class="menu" role="menu">
+        <button data-act="snaps" data-n="${esc(i.name)}"${nsn ? "" : " disabled"}>Snapshots (${nsn})</button>
+        <button data-act="hist" data-n="${esc(i.name)}">CPU and memory history</button>
+        <button data-act="copy" data-n="${esc(i.name)}"${i.ipv4 ? "" : " disabled"}>Copy address${i.ipv4 ? " " + esc(i.ipv4) : ""}</button>
+        <div class="note">Start, stop, shells and settings are in the desktop app.</div></div>` : "";
+    return `<div class="card inst${on ? "" : " stopped"}">
+      <div class="ch" style="margin:0"><div><div style="display:flex;align-items:center;gap:8px;min-width:0"><span class="dot ${on ? "good" : ""}"></span><span class="name" title="${esc(i.name)}">${esc(i.name)}</span></div>
+        <div class="line2">${typeTag(i)}<span>${esc(i.image || i.source || "")}</span></div></div>
+        <div class="cv ${on ? tone(level(i.cpu_percent, 90, 98)) : "faint"}" style="font-size:20px">${on ? pct(i.cpu_percent) : "Stopped"}</div></div>
+      <div class="dimmable">${on ? liveChart([{ values: instRecent[i.name] || [], color }], { max: 100, floor: 5, h: 54 })
+        : `<div class="well" style="height:54px"><div class="msg">Not running</div></div>`}</div>
+      ${on ? `<div class="memrow"><span class="lab">Memory</span>${ml != null ? bar(ml, lvColor(level(ml, 90, 97), STATUS.good)) : "<span></span>"}<span class="num">${bytes(i.mem_used_bytes)}${i.mem_limit_bytes ? ` <span class="faint">/ ${bytes(i.mem_limit_bytes)}</span>` : ""}</span></div>
+        <div class="stats4 tight" style="margin-top:0">${i.rx_bps != null ? `<div><div class="lab">Down</div><b style="color:${COL.down}">${rate(i.rx_bps)}</b></div><div><div class="lab">Up</div><b style="color:${COL.up}">${rate(i.tx_bps)}</b></div>` : ""}
+          ${i.disk_used_bytes ? stat("Disk", bytes(i.disk_used_bytes)) : ""}${i.processes != null ? stat("Procs", i.processes) : ""}</div>`
+      : `<div class="stats4 tight dimmable" style="margin-top:0">${stat("CPU", i.cpu_limit ? plural(i.cpu_limit, "core") : "–")}${stat("Memory", i.mem_limit_bytes ? bytes(i.mem_limit_bytes) : "–")}
+          ${stat("Disk", i.disk_used_bytes ? bytes(i.disk_used_bytes) : "–")}${stat("Snapshots", nsn)}</div>`}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px"><span class="dim">${esc(i.ipv4 || (on ? "No address" : ""))}${on && i.cpu_limit ? ` · ${plural(i.cpu_limit, "core")}` : ""}</span>${agentPill(i)}</div>
+      <div class="snap">${i.source === "docker" ? '<span class="dim">No snapshots for Docker containers</span>' : nsn ? `${plural(nsn, "snapshot")}${sn[0] && sn[0].t ? " · newest " + ago(sn[0].t) : ""}` : '<span class="dim">No snapshots</span>'}</div>
+      <div class="foot"><span class="sub">${i.autostart ? esc(AUTOSTART[i.autostart] || i.autostart) : ""}</span>
+        <span class="more"><button data-act="menu" data-n="${esc(i.name)}" aria-label="More for ${esc(i.name)}" title="More">•••</button>${menu}</span></div>
     </div>`;
-  $("#instBody").innerHTML = (errs.length ? `<div class="alerts">${errs.map(e => `<div class="alert warn"><b>NOTE</b><span>${esc(e)}</span></div>`).join("")}</div>` : "")
-    + (run.length ? `<h2 class="section" style="margin-top:0">Running (${run.length})</h2><div class="grid">${run.map(tile).join("")}</div>` : "")
-    + (stop.length ? `<h2 class="section">Stopped (${stop.length})</h2><div class="grid">${stop.map(tile).join("")}</div>` : "")
+  };
+  $("#instBody").innerHTML = (errs.length ? `<div class="alerts">${errs.map(e => `<div class="alert info"><span>${esc(e)}</span></div>`).join("")}</div>` : "")
+    + (run.length ? `<h2 class="section" style="margin-top:0">Running <span class="dim">(${run.length})</span></h2><div class="cardgrid">${run.map(tile).join("")}</div>` : "")
+    + (stop.length ? `<h2 class="section">Stopped <span class="dim">(${stop.length})</span></h2><div class="cardgrid">${stop.map(tile).join("")}</div>` : "")
     + (!all.length ? '<div class="empty">No VMs or containers found.</div>' : "");
+}
+$("#instBody").addEventListener("click", e => {
+  const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
+  const name = b.dataset.n, i = ((last && last.instances) || []).find(x => x.name === name);
+  e.stopPropagation();
+  if (b.dataset.act === "menu") { instMenu = instMenu === name ? null : name; render(); return; }
+  instMenu = null;
+  if (b.dataset.act === "snaps" && i) {
+    const sn = snapsOf(i);
+    showSheet(`Snapshots of ${esc(name)}`, plural(sn.length, "snapshot") + ", newest first", sn.map(x => `<div class="row"><span>${esc(x.name)}</span>
+      <span class="sub">${x.t ? ago(x.t) : ""}${x.t ? " · " : ""}${x.expires ? "deleted by Incus " + ago(x.expires) : "kept"}</span></div>`).join(""));
+  }
+  if (b.dataset.act === "hist") { histFocus = "Instances CPU"; goTab("history"); }
+  if (b.dataset.act === "copy" && i && i.ipv4) copyText(i.ipv4);
+  render();
+});
+document.addEventListener("click", e => { if (instMenu && !e.target.closest(".more")) { instMenu = null; render(); } });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { hideSheet(); if (instMenu) { instMenu = null; render(); } } });
+function copyText(s) {
+  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(s).catch(() => {}); return; }
+  const t = document.createElement("textarea"); t.value = s; t.style.position = "fixed"; t.style.opacity = "0"; document.body.appendChild(t); t.select();
+  try { document.execCommand("copy"); } catch (e) {} t.remove();
+}
+function showSheet(title, sub, body) {
+  const s = $("#sheet");
+  s.innerHTML = `<div class="card" role="dialog" aria-modal="true"><div class="ch"><div><div class="ct">${title}</div>${sub ? `<div class="cs">${sub}</div>` : ""}</div><button class="x" aria-label="Close">✕</button></div>${body || '<div class="dim">Nothing here.</div>'}</div>`;
+  s.classList.remove("hidden");
+}
+function hideSheet() { $("#sheet").classList.add("hidden"); }
+$("#sheet").addEventListener("click", e => { if (e.target.id === "sheet" || e.target.closest(".x")) hideSheet(); });
+let histFocus = null;
+function focusHist() {
+  if (!histFocus) return;
+  const want = histFocus; histFocus = null;
+  const card = [...document.querySelectorAll("#histCharts .card")].find(c => (c.querySelector("h3") || {}).textContent.startsWith(want));
+  if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 /* ---------- history ---------- */
@@ -668,12 +931,13 @@ function drawHistory() {
     { note: drv.length >= 3 ? "Shaded from the coolest to the hottest drive. Open the row to see each bay." : "" });
   add("Instances CPU", "pct", group("inst_cpu:"));
   add("Instances memory", "bytes", group("inst_mem:"));
-  $("#histAlerts").innerHTML = (hist.alerts || []).length ? `<div class="card"><h3>Alerts in this period <span>${hist.alerts.length}</span></h3>${hist.alerts.slice(-12).reverse().map(a =>
+  $("#histAlerts").innerHTML = (hist.alerts || []).length ? `<div class="card" style="margin-bottom:16px"><h3>Alerts in this period <span>${hist.alerts.length}</span></h3>${hist.alerts.slice(-12).reverse().map(a =>
     `<div class="row"><span><span class="pill ${a.level === "crit" ? "crit" : "warn"}">${a.level === "crit" ? "critical" : "warning"}</span> ${esc(a.message)}</span>
      <span class="dim num" style="white-space:nowrap">${when(a.started)}${a.ended ? " – " + when(a.ended) : " · still on"}</span></div>`).join("")}</div>` : "";
   $("#histCharts").innerHTML = charts.length ? charts.map((c, i) => `<div class="card${c.list.length > 4 ? " wide" : ""}" id="hc${i}"><h3>${esc(c.title)}<span class="stats"></span></h3>${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}<div class="legend"></div><div class="chart"></div></div>`).join("")
     : '<div class="empty wide">No history yet. The recorder saves a reading every 15 s.</div>';
   charts.forEach((c, i) => lineChart($("#hc" + i), c));
+  focusHist();
 }
 
 /* Friendly sensor names, as in the desktop app: jc42 x4 -> RAM 1..4, pch_* -> Chipset. */
@@ -782,7 +1046,7 @@ function lineChart(card, c) {
   const x = i => L + (W - L - R) * (i / Math.max(1, T.length - 1)), y = v => Tp + (H - Tp - B) * (1 - Math.max(0, Math.min(1, (v - bottom) / ((top - bottom) || 1))));
   let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(c.title)} chart">`;
   for (let k = 0; k <= 4; k++) { const v = bottom + (top - bottom) * k / 4, yy = y(v);
-    svg += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#2a2e36" stroke-width="1"/><text class="axis" x="${L - 6}" y="${yy + 4}" text-anchor="end">${k % 2 && c.unit === "deg" ? "" : fmt(v)}</text>`; }
+    svg += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#2a2e36" stroke-width="1"${k ? ' stroke-dasharray="3 4"' : ""}/><text class="axis" x="${L - 6}" y="${yy + 4}" text-anchor="end">${k % 2 && c.unit === "deg" ? "" : fmt(v)}</text>`; }
   const spanS = T[T.length - 1] - T[0], ticks = Math.max(2, Math.floor((W - L - R) / 110));
   for (let k = 0; k <= ticks; k++) { const i = Math.round((T.length - 1) * k / ticks), d = new Date(T[i] * 1000);
     const lab = spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : hm(d);
@@ -809,7 +1073,7 @@ function lineChart(card, c) {
     const rect = box.querySelector("svg").getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
     const i = Math.max(0, Math.min(T.length - 1, Math.round((px / rect.width * W - L) / (W - L - R) * (T.length - 1))));
     const xx = x(i); cross.setAttribute("x1", xx); cross.setAttribute("x2", xx); cross.setAttribute("visibility", "visible");
-    marks.innerHTML = list.map(s => s.vals[i] == null ? "" : `<circle cx="${xx}" cy="${y(s.vals[i])}" r="4" fill="${s.color}" stroke="#1e2127" stroke-width="2"/>`).join("");
+    marks.innerHTML = list.map(s => s.vals[i] == null ? "" : `<circle cx="${xx}" cy="${y(s.vals[i])}" r="4" fill="${s.color}" stroke="#1e2126" stroke-width="2"/>`).join("");
     const t0 = new Date(T[i] * 1000), t1 = new Date((T[i] + step) * 1000);
     const tf = d => spanS > 2 * 86400 ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + hm(d) : hm(d);
     const text = s => { const v = s.vals[i];
@@ -848,28 +1112,41 @@ async function loadBackups() {
   backLoaded = Date.now();
   if (b.error) { $("#backBody").innerHTML = `<div class="empty">${esc(b.error)}</div>`; return; }
   const jobs = b.jobs || [];
-  const res = j => j.result === "running" ? '<span class="pill info">running now</span>' : j.result === "failed" ? '<span class="pill crit">last run failed</span>'
-    : j.result === "success" ? '<span class="pill good">ok</span>' : '<span class="pill">never run</span>';
+  const RES = { running: ["info", "Running"], failed: ["crit", "Failed"], success: ["good", "OK"] };
   const card = j => {
-    const runs = (j.runs || []).slice(-30);
-    const tg = (j.targets || []).map(t => `<div class="row"><span class="dim" title="${esc(t.path)}">To ${esc(t.path)}</span><span class="num">${t.size != null ? bytes(t.size) + (t.size_partial ? "+" : "") : ""}${t.disk_free != null ? ` <span class="faint">· ${bytes(t.disk_free)} free</span>` : ""}</span></div>`).join("");
+    const runs = (j.runs || []).slice(-30), [cls, word] = RES[j.result] || ["", "Never run"];
+    const tg = (j.targets || []).map(t => `<div class="dl"><span class="nm dim" title="${esc(t.path)}">To <span style="color:var(--text)">${esc(t.path)}</span></span>
+      <span class="vl">${t.size != null ? bytes(t.size) + (t.size_partial ? "+" : "") : "size unknown"}${t.disk_free != null ? ` <span class="faint">· ${bytes(t.disk_free)} free</span>` : ""}</span></div>`).join("");
+    const okRuns = runs.filter(r => r.ok === true).length;
     return `<div class="card">
-      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:6px"><b style="font-size:15px">${esc(j.name)}</b>${res(j)}</div>
-      <div class="dim" style="font-size:13px;margin-bottom:6px">${esc(j.schedule_text || j.schedule || "No schedule")}${j.paused ? ' <span class="pill warn">paused</span>' : ""}</div>
-      <div class="row"><span class="dim">Last run</span><span>${j.last_start ? when(j.last_start) + (j.last_end ? ` <span class="faint">· took ${dur(j.last_end - j.last_start)}</span>` : "") : "never"}</span></div>
-      <div class="row"><span class="dim">Next run</span><span>${j.next_run ? when(j.next_run) : "–"}</span></div>
-      ${j.count != null ? `<div class="row"><span class="dim">Snapshots kept</span><span class="num">${j.count}${j.expiry ? ` <span class="faint">· kept ${esc(j.expiry)}</span>` : ""}</span></div>` : ""}
-      ${tg}
-      ${runs.length ? `<div class="dim" style="font-size:12px;margin-top:8px">Last ${runs.length} runs, oldest first</div><div class="runs">${runs.map(r => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}" title="${when(r.start)}${r.end ? " · " + dur(r.end - r.start) : ""} · ${r.ok === true ? "ok" : r.ok === false ? "failed" : "running"}"></i>`).join("")}</div>` : ""}
+      <div class="ch"><div><div style="display:flex;align-items:center;gap:8px"><span class="dot ${cls}"></span><span class="ct">${esc(j.name)}</span></div>
+        <div class="cs">${esc(j.schedule_text || j.schedule || "No schedule")}${j.paused ? ' <span class="pill warn">paused</span>' : ""}</div></div>
+        <div class="cv ${cls}" style="font-size:19px">${word}</div></div>
+      <div class="stats4 fit" style="margin-top:0">${stat("Last run", j.last_start ? when(j.last_start) : "never")}${stat("Took", j.last_start && j.last_end ? dur(j.last_end - j.last_start) : "–")}
+        ${stat("Next run", j.next_run ? when(j.next_run) : "–")}${j.count != null ? stat("Kept", j.count + (j.expiry ? ` <span class="faint" style="font-size:12px">${esc(j.expiry)}</span>` : "")) : ""}</div>
+      ${tg ? `<div style="margin-top:10px">${tg}</div>` : ""}
+      ${runs.length ? `<div class="lab section-lab">Last ${runs.length} runs <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${okRuns} ok, oldest first</span></div>
+        <div class="runs">${runs.map(r => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}" title="${when(r.start)}${r.end ? " · " + dur(r.end - r.start) : ""} · ${r.ok === true ? "ok" : r.ok === false ? "failed" : "running"}"></i>`).join("")}</div>` : ""}
       ${j.result === "failed" && (j.output || []).length ? `<pre class="out">${esc(j.output.join("\n"))}</pre>` : ""}</div>`;
   };
-  $("#backBody").innerHTML = backupDisksCard(jobs) + (jobs.length ? `<div class="grid">${jobs.map(card).join("")}</div>` : '<div class="empty">No backup jobs found on this server.</div>')
+  const failed = jobs.filter(j => j.result === "failed"), okN = jobs.filter(j => j.result === "success").length;
+  const next = jobs.filter(j => j.next_run && !j.paused).sort((a, b) => a.next_run - b.next_run)[0];
+  const newest = jobs.filter(j => j.result === "success" && j.last_end).sort((a, b) => b.last_end - a.last_end)[0];
+  const disks = backupDisks(jobs), tight = disks.slice().sort((a, b) => a.free / a.total - b.free / b.total)[0];
+  const tp = tight ? 100 * tight.free / tight.total : null;
+  const tiles = jobs.length ? `<div class="tiles">
+    <div class="card tile"><div class="tx"><div class="lab">Jobs</div><div class="big ${failed.length ? "crit" : "good"}">${failed.length ? plural(failed.length, "failed") : "All OK"}</div><div class="sub">${okN} of ${plural(jobs.length, "job")} ok on the last run</div></div></div>
+    <div class="card tile"><div class="tx"><div class="lab">Newest good copy</div><div class="big">${newest ? ago(newest.last_end) : "–"}</div><div class="sub">${newest ? esc(newest.name) : "no successful run yet"}</div></div></div>
+    <div class="card tile"><div class="tx"><div class="lab">Next run</div><div class="big">${next ? when(next.next_run) : "–"}</div><div class="sub">${next ? esc(next.name) : "nothing scheduled"}</div></div></div>
+    ${tight ? `<div class="card tile"><div class="tx"><div class="lab">Backup space</div><div class="big ${tp < 10 ? "crit" : tp < 20 ? "warn" : "good"}">${bytes(tight.free)} free</div><div class="sub">on ${esc(tight.mount || tight.folders[0].path)}${disks.length > 1 ? ", the fullest" : ""}</div></div></div>` : ""}
+  </div>` : "";
+  $("#backBody").innerHTML = tiles + backupDisksCard(disks) + (jobs.length ? `<h2 class="section">Jobs <span class="dim">(${jobs.length})</span></h2><div class="cardgrid">${jobs.map(card).join("")}</div>` : '<div class="empty">No backup jobs found on this server.</div>')
     + ((b.errors || []).length ? `<p class="dim" style="font-size:12px">${b.errors.map(esc).join("<br>")}</p>` : "");
 }
 
 /* Used / free bars for each disk that holds backup files: the jobs' target folders, placed on the
    live reading's filesystems (longest mount), or the backup scan's own statvfs when there is no match. */
-function backupDisksCard(jobs) {
+function backupDisks(jobs) {
   const folders = [];
   jobs.forEach(j => (j.targets || []).forEach(t => { if (t.path && !folders.some(f => f.path === t.path)) folders.push({ ...t, label: j.name }); }));
   const mounts = ((last && last.disks) || []).filter(d => !d.pool);
@@ -887,31 +1164,35 @@ function backupDisksCard(jobs) {
     } else return;
     d.folders.push(f);
   });
+  return list;
+}
+function backupDisksCard(list) {
   if (!list.length) return "";
-  const TEAL = "#3dd6c6", OTHER = "#5b6472", FREE = "#2c313a";
+  const TEAL = COL.teal, OTHER = "#5b6472", FREE = "#2b3038";
   const tight = list.slice().sort((a, b) => a.free / a.total - b.free / b.total)[0], tp = 100 * tight.free / tight.total;
-  const rows = list.map(d => {
+  const rows = list.map((d, n) => {
     const bk = Math.min(d.used, d.folders.reduce((s, f) => s + (f.size || 0), 0)), other = Math.max(0, d.used - bk), sum = bk + other + d.free || 1;
     const p = d.used + d.free ? 100 * d.used / (d.used + d.free) : 0;
     const unk = d.folders.some(f => f.size == null);
-    return `<div style="margin-top:12px">
-      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><b>${esc(d.mount || d.folders[0].path)}</b>${d.device ? ` <span class="faint" style="font-size:12px">${esc(d.device)}${d.fs ? " · " + esc(d.fs) : ""}</span>` : ""}</span>
-        <span><span class="dim" style="font-size:12.5px">${bytes(d.used)} used · ${bytes(d.free)} free · ${bytes(d.total)} total</span> <b style="color:${p >= 90 ? STATUS.crit : p >= 75 ? STATUS.warn : STATUS.good}">${Math.round(p)}% used</b></span></div>
-      <div class="sbar" title="Backups ${bytes(bk)} · other files ${bytes(other)} · free ${bytes(d.free)}"><i style="width:${bk ? Math.max(0.4, 100 * bk / sum) : 0}%;background:${TEAL}"></i><i style="width:${100 * other / sum}%;background:${OTHER};border-right:1px solid var(--bg, #141619)"></i></div>
-      <div style="font-size:12.5px"><span style="margin-right:16px"><i class="sw" style="background:${TEAL}"></i>Backups ${bytes(bk)}${unk ? "+" : ""}</span><span style="margin-right:16px"><i class="sw" style="background:${OTHER}"></i>Other files ${bytes(other)}</span><span><i class="sw" style="background:${FREE}"></i>Free ${bytes(d.free)}</span></div>
-      ${d.folders.map(f => `<div class="row"><span>${esc(f.path)} <span class="faint">${esc(f.label || "")}</span></span><span class="num dim">${f.size != null ? bytes(f.size) : "size unknown"}</span></div>`).join("")}</div>`;
+    return `<div style="${n ? "margin-top:16px;padding-top:14px;border-top:1px solid var(--line)" : ""}">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap"><span><b style="font-weight:600">${esc(d.mount || d.folders[0].path)}</b>${d.device ? ` <span class="faint" style="font-size:12px">${esc(d.device)}${d.fs ? " · " + esc(d.fs) : ""}</span>` : ""}</span>
+        <span class="num"><span class="dim" style="font-size:12.5px">${bytes(d.used)} / ${bytes(d.total)}</span> <b style="margin-left:6px;color:${p >= 90 ? STATUS.crit : p >= 75 ? STATUS.warn : STATUS.good}">${Math.round(p)}%</b></span></div>
+      <div class="sbar" title="Backups ${bytes(bk)} · other files ${bytes(other)} · free ${bytes(d.free)}"><i style="width:${bk ? Math.max(0.4, 100 * bk / sum) : 0}%;background:${TEAL}"></i><i style="width:${100 * other / sum}%;background:${OTHER};border-left:${bk ? "2px solid var(--card)" : "0"}"></i></div>
+      <div class="legend" style="margin:0 0 6px"><span><i style="background:${TEAL}"></i>Backups ${bytes(bk)}${unk ? "+" : ""}</span><span><i style="background:${OTHER}"></i>Other files ${bytes(other)}</span><span><i style="background:${FREE};border:1px solid #3a404b"></i>Free ${bytes(d.free)}</span></div>
+      ${d.folders.map(f => `<div class="dl"><span class="nm">${esc(f.path)} <span class="faint">${esc(f.label || "")}</span></span><span class="vl">${f.size != null ? bytes(f.size) : "size unknown"}</span></div>`).join("")}</div>`;
   }).join("");
-  return `<div class="card" style="margin-bottom:12px">
-    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b style="font-size:15px">Backup disks</b><b style="font-size:18px;color:${tp < 10 ? STATUS.crit : tp < 20 ? STATUS.warn : STATUS.good}">${bytes(tight.free)} free</b></div>
-    <div class="dim" style="font-size:13px">${list.length === 1 ? "The disk that holds backup files" : list.length + " disks hold backup files · the headline is the fullest one"}</div>${rows}</div>`;
+  return `<div class="card">${head("Backup disks", list.length === 1 ? "The disk that holds backup files" : plural(list.length, "disk") + " hold backup files · the headline is the fullest one",
+    bytes(tight.free) + " free", tp < 10 ? "crit" : tp < 20 ? "warn" : "good")}${rows}</div>`;
 }
 
 /* ---------- security (read-only; changes are made in the desktop app) ---------- */
 let secLoaded = 0;
 const SEC_PILL = { crit: "crit", warn: "warn", info: "info", ok: "good" };
 const SEC_WORD = { crit: "fix this", warn: "look at this", info: "suggestion", ok: "ok" };
+const SEC_ICO = { crit: "!", warn: "!", info: "i", ok: "✓" };
 const VERDICT = { allowed: "allowed from anywhere", "allowed-some": "allowed for some", blocked: "blocked", open: "open, no firewall",
   unknown: "other firewall", local: "this server only", "vm-network": "VMs / containers" };
+const VERDICT_CLS = { allowed: "warn", open: "crit", blocked: "good", "allowed-some": "info" };
 async function loadSecurity() {
   if (Date.now() - secLoaded < 30000) return;
   let r; try { r = await api("/api/security"); } catch (e) { if (e.message !== "login") $("#secBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
@@ -919,32 +1200,43 @@ async function loadSecurity() {
   secLoaded = Date.now();
   const ssh = r.ssh || {}, fw = r.firewall, lg = ssh.logins || {}, kl = lg.key_login;
   const pill = st => `<span class="pill ${SEC_PILL[st] || ""}">${SEC_WORD[st] || esc(st)}</span>`;
-  const checks = (ssh.checks || []).map(c => `<div class="row"><span><b>${esc(c.title)}</b> <span class="faint" style="font-family:Consolas,monospace;font-size:12px">${esc(c.value)}</span>
-      <br><span class="dim" style="font-size:12.5px">${esc(c.why)}${c.ours ? " (set by ServerPerf)" : ""}${c.can_fix && c.blocked ? `<br><span style="color:#ffd27a">Can't fix yet: ${esc(c.blocked)}.</span>` : ""}</span></span><span>${pill(c.state)}</span></div>`).join("");
-  const sshCard = ssh.error ? `<div class="card"><b>SSH logins</b><p class="dim">${esc(ssh.error)}</p></div>` : `<div class="card">
-    <div style="margin-bottom:6px"><b style="font-size:15px">SSH logins</b></div>
-    <div class="dim" style="font-size:13px;margin-bottom:8px">You log in as ${esc(ssh.user || "?")}, ${ssh.keys || 0} key(s) in authorized_keys${kl ? `; last key login from ${esc(kl.from)}` : "; no key login in the last 30 days of logs"}.
-      ${lg.failed_24h || 0} failed login attempt(s) in 24 h${ssh.fail2ban ? " (fail2ban is running)" : ""}.</div>
-    ${ssh.pending ? `<p style="color:#ffd27a;font-size:13px">An SSH change is waiting to be confirmed; it undoes itself in ${dur(ssh.pending.left || 0)}.</p>` : ""}
-    ${checks}<p class="faint" style="font-size:12px;margin:8px 0 0">Fix buttons are in the desktop app (server menu → Security), which checks that your login still works after each change.</p></div>`;
+  const cks = (ssh.checks || []).slice().sort((a, b) => ({ crit: 0, warn: 1, info: 2 }[a.state] ?? 3) - ({ crit: 0, warn: 1, info: 2 }[b.state] ?? 3));
+  const checks = cks.map(c => `<div class="check"><span class="ico ${SEC_PILL[c.state] || "info"}">${SEC_ICO[c.state] || "i"}</span><div class="body">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b style="font-weight:600">${esc(c.title)}</b>${pill(c.state)}</div>
+      <div class="mono faint" style="margin-top:2px;overflow-wrap:anywhere">${esc(c.value)}</div>
+      <div class="why">${esc(c.why)}${c.ours ? " (set by ServerPerf)" : ""}${c.can_fix && c.blocked ? `<br><span class="warn">Can't fix yet: ${esc(c.blocked)}.</span>` : ""}</div></div></div>`).join("");
+  const nBad = cks.filter(c => c.state === "crit" || c.state === "warn").length, nTip = cks.filter(c => c.state === "info").length;
+  const sshCard = ssh.error ? `<div class="card">${head("SSH", esc(ssh.error))}</div>` : `<div class="card">
+    ${head("SSH", `You log in as ${esc(ssh.user || "?")} · ${plural(ssh.keys || 0, "key")} in authorized_keys${kl ? ` · last key login from ${esc(kl.from)}` : " · no key login in the last 30 days of logs"}`,
+      nBad ? plural(nBad, "to look at", "to look at") : "Hardened", nBad ? (cks.some(c => c.state === "crit") ? "crit" : "warn") : "good")}
+    ${ssh.pending ? `<div class="alert warn" style="margin-bottom:8px"><span>An SSH change is waiting to be confirmed; it undoes itself in ${dur(ssh.pending.left || 0)}.</span></div>` : ""}
+    <div class="checks">${checks}</div><div class="sub" style="margin-top:10px">Fix buttons are in the desktop app (server menu › Security), which checks that your login still works after each change.</div></div>`;
   const d = (fw && fw.defaults) || {};
-  const fwHead = !fw ? `<span class="pill warn">ufw isn't installed</span>` : fw.active
-    ? `<span class="pill good">ufw is on</span> <span class="dim" style="font-size:13px">incoming: ${esc(d.incoming || "?")} unless a rule allows it · outgoing: ${esc(d.outgoing || "?")} · forwarding: ${esc(d.routed || "?")}</span>`
-    : `<span class="pill warn">ufw is off</span> <span class="dim" style="font-size:13px">every port below that listens on the network can be reached. To turn it on without cutting off SSH, run on the server: <code>sudo ufw allow OpenSSH</code> then <code>sudo ufw enable</code></span>`;
   const ls = r.listeners || [], out = ls.filter(l => l.scope !== "local" && l.scope !== "bridge"), inner = ls.filter(l => l.scope === "local" || l.scope === "bridge");
   const rank = s => ({ crit: 0, warn: 1, info: 2 }[s] ?? 3);
   const addrs = l => (l.addrs || []).map(a => a === "0.0.0.0" || a === "*" ? "all IPv4" : a === "::" ? "all IPv6" : a).join(", ") + (l.iface && l.scope !== "all" ? ` (${l.iface})` : "");
-  const prow = l => `<tr><td style="white-space:nowrap"><b>${l.port}</b>/${esc(l.proto)}</td><td>${esc(l.process || "?")}${l.name ? ` <span class="faint">${esc(l.name)}</span>` : ""}</td><td class="dim">${esc(addrs(l))}</td>
-      <td title="${esc(l.rule || "")}">${esc(VERDICT[l.verdict] || l.verdict || "")}</td><td>${l.state !== "ok" ? pill(l.state) + " " : ""}<span class="dim">${esc((l.notes || []).join("; "))}</span></td></tr>`;
+  const prow = l => `<tr><td style="white-space:nowrap"><b class="num">${l.port}</b><span class="faint">/${esc(l.proto)}</span></td><td class="main">${esc(l.process || "?")}${l.name ? ` <span class="faint">${esc(l.name)}</span>` : ""}</td><td class="dim" data-l="on">${esc(addrs(l))}</td>
+      <td title="${esc(l.rule || "")}"><span class="${VERDICT_CLS[l.verdict] || "dim"}">${esc(VERDICT[l.verdict] || l.verdict || "")}</span></td><td>${l.state !== "ok" ? pill(l.state) + " " : ""}<span class="dim">${esc((l.notes || []).join("; "))}</span></td></tr>`;
   const table = rows => `<table class="net"><tr class="hd"><th>Port</th><th>Program</th><th>Listens on</th><th>Firewall</th><th>Notes</th></tr>${rows.map(prow).join("")}</table>`;
-  const rules = fw ? (fw.rules || []).map(x => `<div class="row"><span style="font-family:Consolas,monospace;font-size:12.5px${x.vm_network ? ";color:var(--dim)" : ""}">${esc(x.text)}</span><span class="dim" style="font-size:12.5px">${esc(x.note || "")}</span></div>`).join("") : "";
-  $("#secBody").innerHTML = `<div class="grid" style="grid-template-columns:1fr">${sshCard}
-    <div class="card"><div style="margin-bottom:8px"><b style="font-size:15px">Firewall</b></div>${fwHead}
-      ${r.docker ? `<p class="dim" style="font-size:12.5px">Docker is installed: ports it publishes skip ufw's rules.</p>` : ""}
-      <div style="margin:12px 0 4px"><b>Open ports</b> <span class="dim">(${out.length} reachable from the network)</span></div>
+  const rules = fw ? (fw.rules || []).map(x => `<div class="row"><span class="mono" style="${x.vm_network ? "color:var(--dim)" : ""}">${esc(x.text)}</span><span class="sub">${esc(x.note || "")}</span></div>`).join("") : "";
+  const portsBad = out.filter(l => l.state === "crit" || l.state === "warn").length;
+  const tiles = `<div class="tiles">
+    <div class="card tile"><span class="ico ${nBad ? "warn" : "good"}" style="width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700">${nBad ? "!" : "✓"}</span><div class="tx"><div class="lab">SSH settings</div><b class="${nBad ? "warn" : "good"}">${nBad ? plural(nBad, "thing", "things") + " to look at" : "All good"}</b><div class="sub">${nTip ? plural(nTip, "suggestion") : "no suggestions"}</div></div></div>
+    <div class="card tile"><span class="ico ${fw && fw.active ? "good" : "warn"}" style="width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700">${fw && fw.active ? "✓" : "!"}</span><div class="tx"><div class="lab">Firewall</div><b class="${fw && fw.active ? "good" : "warn"}">${!fw ? "Not installed" : fw.active ? "ufw is on" : "ufw is off"}</b><div class="sub">${fw ? plural((fw.rules || []).length, "rule") : "ufw isn't installed"}</div></div></div>
+    <div class="card tile"><div class="tx"><div class="lab">Open ports</div><div class="big">${out.length}</div><div class="sub">${portsBad ? `<span class="warn">${portsBad} to look at</span>` : "reachable from the network"}</div></div></div>
+    <div class="card tile"><div class="tx"><div class="lab">Failed logins, 24 h</div><div class="big ${(lg.failed_24h || 0) > 50 ? "warn" : ""}">${lg.failed_24h || 0}</div><div class="sub">${ssh.fail2ban ? "fail2ban is running" : "fail2ban isn't running"}</div></div></div>
+  </div>`;
+  const fwSub = !fw ? "ufw isn't installed" : fw.active
+    ? `incoming: ${esc(d.incoming || "?")} unless a rule allows it · outgoing: ${esc(d.outgoing || "?")} · forwarding: ${esc(d.routed || "?")}`
+    : "every port below that listens on the network can be reached";
+  $("#secBody").innerHTML = tiles + `<div style="display:flex;flex-direction:column;gap:16px">${sshCard}<div class="card">
+      ${head("Firewall", fwSub, !fw ? "Missing" : fw.active ? "On" : "Off", fw && fw.active ? "good" : "warn")}
+      ${fw && !fw.active ? `<div class="alert info" style="margin-bottom:10px"><span>To turn it on without cutting off SSH, run on the server: <code>sudo ufw allow OpenSSH</code> then <code>sudo ufw enable</code></span></div>` : ""}
+      ${r.docker ? `<div class="sub" style="margin-bottom:8px">Docker is installed: ports it publishes skip ufw's rules.</div>` : ""}
+      <div class="lab section-lab" style="margin-top:4px">Open ports <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${out.length} reachable from the network</span></div>
       ${out.length ? table(out.slice().sort((a, b) => rank(a.state) - rank(b.state) || a.port - b.port)) : '<p class="dim">None.</p>'}
-      ${inner.length ? `<details style="margin-top:10px"><summary class="dim">${inner.length} more that only this server or its VMs and containers can reach</summary>${table(inner)}</details>` : ""}
-      ${fw ? `<div style="margin:14px 0 4px"><b>Rules</b> <span class="dim">(${(fw.rules || []).length})</span></div>${rules || '<p class="dim">No rules.</p>'}` : ""}
+      ${inner.length ? `<details style="margin-top:10px"><summary class="dim" style="cursor:pointer">${inner.length} more that only this server or its VMs and containers can reach</summary>${table(inner)}</details>` : ""}
+      ${fw ? `<div class="lab section-lab" style="margin-top:16px">Rules <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${(fw.rules || []).length}</span></div>${rules ? `<div class="rules">${rules}</div>` : '<p class="dim">No rules.</p>'}` : ""}
     </div></div>`;
 }
 
@@ -959,6 +1251,7 @@ async function loadNetwork() {
   }
   netTimer = setTimeout(loadNetwork, 3000);
 }
+
 const KIND = { physical: "network card", bridge: "bridge", tap: "VM tap", veth: "container link", bond: "bond", vlan: "VLAN", virtual: "virtual" };
 const NOTE = {
   no_helper: "Program names are only shown for your own programs, and VM/container traffic isn't shown, until server controls are set up (run the server update).",
@@ -977,45 +1270,57 @@ function drawNetwork(n) {
   const keepFocus = document.activeElement && document.activeElement.id === "netFilter";
   const f = netFilter.toLowerCase();
   const match = x => !f || [x.remote, x.name, x.instance, x.inside, x.process, x.rport, x.lport, x.note].some(v => v != null && String(v).toLowerCase().includes(f));
-  const ifs = (n.interfaces || []).map(i => `<tr${i.counted ? "" : ' class="dim"'}><td class="main"><b>${esc(i.name)}</b>${i.master ? ` <span class="faint">in ${esc(i.master)}</span>` : ""}</td>
-      <td>${esc(KIND[i.kind] || i.kind)}${i.counted ? ' <span class="pill good" title="Part of the server total">total</span>' : ""}</td>
-      <td class="num">${esc((i.addresses || []).join(", "))}</td>
-      <td>${i.state === "up" ? "up" : `<span class="faint">${esc(i.state || "?")}</span>`}${i.speed_mbps ? ` <span class="faint">${i.speed_mbps >= 1000 ? i.speed_mbps / 1000 + " Gb/s" : i.speed_mbps + " Mb/s"}</span>` : ""}</td>
-      <td class="num r" data-l="↓">${rate(i.rx_bps)}</td><td class="num r" data-l="↑">${rate(i.tx_bps)}</td></tr>`).join("");
-  const progs = (n.programs || []).slice(0, 12).map(g => `<div class="row"><span>${esc(g.process === "?" ? "unknown (another user)" : g.process)} <span class="faint">· ${g.connections}</span></span>
-      <span class="num">↓ ${rate(g.rx_bps)} · ↑ ${rate(g.tx_bps)}</span></div>`).join("");
+  const ifl = n.interfaces || [], counted = ifl.filter(i => i.counted);
+  const down = counted.reduce((s, i) => s + (i.rx_bps || 0), 0), up = counted.reduce((s, i) => s + (i.tx_bps || 0), 0);
+  const ifs = ifl.map(i => `<div class="ifc${i.state === "up" ? "" : " off"}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span><span class="dot ${i.state === "up" ? "good" : ""}" style="margin-right:7px"></span><b style="font-weight:600">${esc(i.name)}</b>${i.master ? ` <span class="faint">in ${esc(i.master)}</span>` : ""}</span>
+        <span>${i.counted ? '<span class="pill good" title="Part of the server total">total</span> ' : ""}<span class="tag pool">${esc(KIND[i.kind] || i.kind)}</span></span></div>
+      <div class="sub" style="margin-top:5px">${esc((i.addresses || []).join(", ") || "no address")}${i.speed_mbps ? ` · ${i.speed_mbps >= 1000 ? i.speed_mbps / 1000 + " Gb/s" : i.speed_mbps + " Mb/s"}` : ""}${i.state !== "up" ? " · " + esc(i.state || "?") : ""}</div>
+      <div class="rates"><span><span class="lab">Down</span> <b style="color:${COL.down};font-weight:500">${rate(i.rx_bps)}</b></span><span><span class="lab">Up</span> <b style="color:${COL.up};font-weight:500">${rate(i.tx_bps)}</b></span></div></div>`).join("");
+  const pr = (n.programs || []).slice(0, 12), pmax = Math.max(1, ...pr.map(g => (g.rx_bps || 0) + (g.tx_bps || 0)));
+  const progs = pr.map(g => { const t = (g.rx_bps || 0) + (g.tx_bps || 0);
+    return `<div class="prog"><div class="top"><span>${esc(g.process === "?" ? "unknown (another user)" : g.process)} <span class="faint">· ${plural(g.connections, "connection")}</span></span>
+      <span class="num"><span style="color:${COL.down}">↓ ${rate(g.rx_bps)}</span> <span style="color:${COL.up};margin-left:6px">↑ ${rate(g.tx_bps)}</span></span></div>
+      <div class="bar" style="height:4px;display:flex"><i style="width:${100 * (g.rx_bps || 0) / pmax}%;background:${COL.down};border-radius:0"></i><i style="width:${100 * (g.tx_bps || 0) / pmax}%;background:${COL.up};border-radius:0"></i></div></div>`; }).join("");
   let conns = (n.connections || []).filter(match);
   if (netShow === "in") conns = conns.filter(x => x.direction === "in");
   if (netShow === "out") conns = conns.filter(x => x.direction === "out");
   if (netShow === "internet") conns = conns.filter(x => x.where === "internet");
-  const crow = x => `<tr><td>${x.direction === "in" ? '<span title="Incoming: something connected to this server">⇠ in</span>' : '<span title="Outgoing: this server connected out">⇢ out</span>'}</td>
+  const dir = d => d === "in" ? '<span class="dir in" title="Incoming: something connected to this server">↘ in</span>' : '<span class="dir out" title="Outgoing: this server connected out">↗ out</span>';
+  const crow = x => `<tr><td>${dir(x.direction)}</td>
       <td class="main">${peer(x)}${x.note ? ` <span class="pill warn">${esc(x.note)}</span>` : ""}</td>
       <td class="num" data-l="port">${x.direction === "in" ? x.lport : x.rport} <span class="faint">${esc(x.proto)}</span></td>
       <td>${esc(x.process || (n.root ? "kernel" : "–"))}${x.user ? ` <span class="faint">${esc(x.user)}</span>` : ""}</td>
-      <td class="num r" data-l="↓">${rate(x.rx_bps)}</td><td class="num r" data-l="↑">${rate(x.tx_bps)}</td>
+      <td class="num r" data-l="↓" style="color:${COL.down}">${rate(x.rx_bps)}</td><td class="num r" data-l="↑" style="color:${COL.up}">${rate(x.tx_bps)}</td>
       <td class="num r faint">${x.rx_bytes != null ? bytes(x.rx_bytes) + " / " + bytes(x.tx_bytes) : ""}</td></tr>`;
   const fw = (n.forwarded || []).filter(match);
-  const frow = x => `<tr><td>${x.direction === "in" ? "⇠ in" : "⇢ out"}</td><td><b>${esc(x.instance || x.inside)}</b></td><td class="main">${peer(x)}</td>
+  const frow = x => `<tr><td>${dir(x.direction)}</td><td><b style="font-weight:600">${esc(x.instance || x.inside)}</b></td><td class="main">${peer(x)}</td>
       <td class="num" data-l="port">${x.rport != null ? x.rport : ""} <span class="faint">${esc(x.proto)}</span></td>
-      <td class="num r" data-l="↓">${rate(x.rx_bps)}</td><td class="num r" data-l="↑">${rate(x.tx_bps)}</td></tr>`;
-  const listen = (n.listening || []).map(l => `<span class="pill" title="${esc(l.address)}">${l.port}/${esc(l.proto)} ${esc(l.process || "")}</span>`).join(" ");
+      <td class="num r" data-l="↓" style="color:${COL.down}">${rate(x.rx_bps)}</td><td class="num r" data-l="↑" style="color:${COL.up}">${rate(x.tx_bps)}</td></tr>`;
+  const listen = (n.listening || []).map(l => `<span class="pill" title="${esc(l.address)}"><b class="num" style="color:var(--text);font-weight:500">${l.port}</b>/${esc(l.proto)} ${esc(l.process || "")}</span>`).join("");
   const notes = (n.notes || []).map(k => NOTE[k]).filter(Boolean);
   if (n.conntrack === "acct_off") notes.push("VM/container connections are listed, but their speeds need byte counting turned on (Network tab in the desktop app, or: sudo sysctl net.netfilter.nf_conntrack_acct=1).");
   if (n.conntrack === "no_conntrack") notes.push(NOTE.no_conntrack_tool);
+  const internet = (n.connections || []).filter(x => x.where === "internet").length;
   $("#netBody").innerHTML = `
-    ${notes.length ? `<p class="dim" style="font-size:13px;margin-top:0">${notes.map(esc).join("<br>")}</p>` : ""}
-    <div class="grid">
-      <div class="card wide"><h3>Interfaces <span>the total on the Overview counts only the ones marked total</span></h3>
-        <table class="net"><tr class="hd"><th>Name</th><th>Kind</th><th>Address</th><th>Link</th><th class="r">Down</th><th class="r">Up</th></tr>${ifs}</table></div>
-      <div class="card"><h3>By program</h3>${progs || '<div class="dim">Nothing connected</div>'}</div>
-      <div class="card"><h3>Listening for connections <span>${(n.listening || []).length}</span></h3><div style="display:flex;flex-wrap:wrap;gap:5px">${listen || '<span class="dim">Nothing</span>'}</div></div>
-      <div class="card wide"><h3>Connections <span>${n.connections_total} open${n.time_wait ? ` · ${n.time_wait} closing` : ""}${n.loopback ? ` · ${n.loopback} inside the server not shown` : ""}</span></h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <input id="netFilter" placeholder="Filter by address, name, program or port" value="${esc(netFilter)}" style="flex:1;min-width:200px;padding:6px 9px;font:inherit;color:var(--text);background:#15181d;border:1px solid var(--btn-edge);border-radius:6px">
-          ${["all", "in", "out", "internet"].map(k => `<button data-netshow="${k}" class="${netShow === k ? "on" : ""}">${{ all: "All", in: "Incoming", out: "Outgoing", internet: "Internet only" }[k]}</button>`).join("")}</div>
+    ${notes.length ? `<div class="alerts">${notes.map(t => `<div class="alert info"><span>${esc(t)}</span></div>`).join("")}</div>` : ""}
+    <div class="tiles">
+      <div class="card tile"><div class="tx"><div class="lab">Download</div><div class="big" style="color:${COL.down}">${rate(down)}</div><div class="sub">${esc(counted.map(i => i.name).join(", ") || "no network cards")}</div></div></div>
+      <div class="card tile"><div class="tx"><div class="lab">Upload</div><div class="big" style="color:${COL.up}">${rate(up)}</div><div class="sub">bridges and VM taps left out</div></div></div>
+      <div class="card tile"><div class="tx"><div class="lab">Connections</div><div class="big">${n.connections_total || 0}</div><div class="sub">${internet} to the internet${n.time_wait ? ` · ${n.time_wait} closing` : ""}</div></div></div>
+      <div class="card tile"><div class="tx"><div class="lab">Listening</div><div class="big">${(n.listening || []).length}</div><div class="sub">${n.forwarded_total ? plural(n.forwarded_total, "VM/container connection") : "ports open for connections"}</div></div></div>
+    </div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit, minmax(330px, 1fr))">
+      <div class="card wide">${head("Interfaces", "The total counts only the ones marked total: VM traffic also crosses the bridge and its tap")}<div class="ifs">${ifs}</div></div>
+      <div class="card">${head("By program", "live traffic per program")}${progs || '<div class="dim">Nothing connected</div>'}</div>
+      <div class="card">${head("Listening for connections", plural((n.listening || []).length, "port"))}<div class="chips">${listen || '<span class="dim">Nothing</span>'}</div></div>
+      <div class="card wide">${head("Connections", `${n.connections_total || 0} open${n.time_wait ? ` · ${n.time_wait} closing` : ""}${n.loopback ? ` · ${n.loopback} inside the server not shown` : ""}`)}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+          <input id="netFilter" placeholder="Filter by address, name, program or port" value="${esc(netFilter)}" style="flex:1;min-width:200px">
+          <div class="seg">${["all", "in", "out", "internet"].map(k => `<button data-netshow="${k}" class="${netShow === k ? "on" : ""}">${{ all: "All", in: "Incoming", out: "Outgoing", internet: "Internet" }[k]}</button>`).join("")}</div></div>
         <table class="net"><tr class="hd"><th></th><th>Other end</th><th>Port</th><th>Program</th><th class="r">Down</th><th class="r">Up</th><th class="r">Total down / up</th></tr>
         ${conns.map(crow).join("") || '<tr><td colspan="7" class="dim">None</td></tr>'}</table></div>
-      ${n.forwarded != null && (fw.length || n.forwarded_total || n.root) ? `<div class="card wide"><h3>VMs and containers <span>${n.forwarded_total || 0} connections through this server</span></h3>
+      ${n.forwarded != null && (fw.length || n.forwarded_total || n.root) ? `<div class="card wide">${head("VMs and containers", plural(n.forwarded_total || 0, "connection") + " through this server")}
         <table class="net"><tr class="hd"><th></th><th>Instance</th><th>Other end</th><th>Port</th><th class="r">Down</th><th class="r">Up</th></tr>
         ${fw.map(frow).join("") || '<tr><td colspan="6" class="dim">None</td></tr>'}</table></div>` : ""}
     </div>`;
@@ -1024,6 +1329,7 @@ function drawNetwork(n) {
   if (keepFocus) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   document.querySelectorAll("[data-netshow]").forEach(b => b.onclick = () => { netShow = b.dataset.netshow; drawNetwork(n); });
 }
+
 
 /* ---------- phone: pause when hidden, home-screen app ---------- */
 // A phone keeps a backgrounded tab (or home-screen app) around; don't keep the server sampling for it.

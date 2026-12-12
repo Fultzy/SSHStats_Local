@@ -215,6 +215,8 @@ def history(span, points):
 def backups():
     now = int(time.time())
     today3 = now - (now % 86400) + 9 * 3600  # 3 AM Central-ish
+    if today3 > now:
+        today3 -= 86400  # the newest nightly run is in the past
     six = now - (now % 21600)
     runs = lambda n, bad=(): [{"start": today3 - (k - 1) * 86400, "end": today3 - (k - 1) * 86400 + 1500 + 37 * k, "ok": k not in bad} for k in range(n, 0, -1)]
     return {"jobs": [
