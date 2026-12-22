@@ -800,8 +800,9 @@ Tailscale certificates last 90 days: run the `tailscale cert` line again to rene
 ## Desktop app
 
 `ServerPerfApp.exe` is a small Windows app that sits in the tray. The install line
-above downloads it to `$HOME\serverperf`, adds "ServerPerf" to the Start menu and
-starts it (add `-NoApp` to skip it). It needs nothing else: .NET Framework 4.8 is
+above downloads it to `$HOME\serverperf`, adds "ServerPerf" to the Start menu, puts a
+ServerPerf icon on your Desktop (add `-NoDesktopIcon` to skip or remove it) and
+starts it (add `-NoApp` to skip the app). It needs nothing else: .NET Framework 4.8 is
 part of Windows 10 and 11. It uses the same server as the console view
 (`server.txt`) and the same SSH key login, and both can run at the same time.
 
