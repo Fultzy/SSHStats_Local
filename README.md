@@ -582,7 +582,12 @@ Browse the server's folders in the desktop app and copy files both ways.
   Explorer (drop on a folder row to upload into it). **Download...** asks for a
   folder on the PC (remembered). Double-click a file to copy it to a temp folder
   and open it with its Windows program.
-- **New folder, Rename, Delete** run as your own login (`serverstat.py --files`,
+- **Move...** (or F6, or right-click) opens a window to pick another folder on
+  the server. On the same disk it's instant. To another disk it copies first,
+  with progress and Cancel, and removes the original only once the copy is
+  complete, so stopping halfway loses nothing. Moving never replaces anything:
+  names already taken in that folder stay where they are.
+- **New folder, Move, Rename, Delete** run as your own login (`serverstat.py --files`,
   request as JSON on stdin so odd names never pass through a shell). Delete
   confirms with the file count and size; top-level and system folders, your
   home, `~/.ssh` and `~/serverperf` are refused whatever the permissions say.

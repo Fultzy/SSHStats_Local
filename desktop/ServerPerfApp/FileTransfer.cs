@@ -11,12 +11,14 @@ namespace ServerPerf
 {
     /// <summary>Copies files and folders between this PC and the server through one ssh connection,
     /// as a tar stream: Windows' own tar.exe on the PC, and serverstat.py --recv / --send (GNU tar) on
-    /// the server. The same SSH key login as the rest of the app; nothing else to install.</summary>
+    /// the server. The same SSH key login as the rest of the app; nothing else to install.
+    /// With MoveTo set it moves items between two folders on the server instead (--files, op move).</summary>
     class FileTransfer
     {
         public bool Upload;
         public string Server, RemoteDir, LocalDir;
         public List<string> Names = new List<string>();   // items in LocalDir (upload) or RemoteDir (download)
+        public string MoveTo;                               // a folder on the server: move Names from RemoteDir to it
         public long Total;                                  // bytes of file data, for the percent
         public long Done;                                   // bytes through the pipe so far
         public DateTime Started;
@@ -32,9 +34,12 @@ namespace ServerPerf
             get
             {
                 string what = Names.Count == 1 ? Names[0] : Names.Count + " items";
+                if (Moving) return "Moving " + what + " to " + MoveTo;
                 return Upload ? "Uploading " + what + " to " + RemoteDir : "Downloading " + what + " to " + LocalDir;
             }
         }
+
+        public bool Moving { get { return MoveTo != null; } }
 
         static string LocalQuote(string s)
         {
@@ -102,6 +107,7 @@ namespace ServerPerf
                 Started = DateTime.Now;
                 try
                 {
+                    if (Moving) { DoMove(); return; }
                     if (!File.Exists(TarExe))
                         throw new Exception("Windows' tar.exe wasn't found (" + TarExe + "). It comes with Windows 10 (1803) and later.");
                     if (Upload) DoUpload(); else DoDownload();
@@ -110,7 +116,7 @@ namespace ServerPerf
                 {
                     Error = Cancelled ? "Cancelled" : e.Message;
                 }
-                if (Cancelled && Error == null) Error = "Cancelled";
+                if (Cancelled && Error == null && !Moving) Error = "Cancelled";
             });
         }
 
@@ -171,6 +177,32 @@ namespace ServerPerf
             if (local.ExitCode != 0 && le.Length > 0)
                 warn.Add("Some items couldn't be saved on this PC (names Windows doesn't allow, like ':' or '?', or links):\n" + Tail(le));
             Warnings = string.Join("\n\n", warn);
+        }
+
+        void DoMove()
+        {
+            var req = new Dictionary<string, object>
+            {
+                { "op", "move" }, { "to", MoveTo },
+                { "paths", Names.Select(n => RemoteDir == "/" ? "/" + n : RemoteDir.TrimEnd('/') + "/" + n).ToArray() },
+            };
+            // The server only sends progress when it has to copy to another disk; on one disk it just answers.
+            // Cancelling closes the connection: the server notices, removes the half-made copy and keeps the original.
+            string json = Ssh.RunStream(Server, Config.Python + " " + Config.RemoteScript + " --files", Json.Serialize(req), d =>
+            {
+                Interlocked.Exchange(ref Total, (long)(Json.Num(d, "total") ?? 0));
+                Interlocked.Exchange(ref Done, (long)(Json.Num(d, "done") ?? 0));
+            }, p =>
+            {
+                remote = p;
+                if (Cancelled) Cancel();
+            }).GetAwaiter().GetResult();
+            var r = Json.Parse(json);
+            if (Json.Get(r, "ok") is bool && (bool)Json.Get(r, "ok")) return;
+            string m = Json.Str(r, "message") ?? "The server couldn't move it.";
+            if (m == "unknown file action")
+                m = "The server script is too old to move files. Update it in PowerShell with:\n\n" + string.Format(MainWindow.ServerUpdateCmd, Server);
+            throw new Exception(m);
         }
 
         static string Tail(string s)

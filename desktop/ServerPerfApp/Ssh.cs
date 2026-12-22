@@ -67,13 +67,15 @@ namespace ServerPerf
         }
 
         /// <summary>Like RunLines, but hands on the whole progress object and can send one line on stdin
-        /// (for secrets, which then never appear on a command line).</summary>
-        public static Task<string> RunStream(string server, string remoteCmd, string stdinLine, Action<System.Collections.Generic.Dictionary<string, object>> onProgress)
+        /// (for secrets, which then never appear on a command line). started gets the ssh process, to kill it on cancel.</summary>
+        public static Task<string> RunStream(string server, string remoteCmd, string stdinLine, Action<System.Collections.Generic.Dictionary<string, object>> onProgress,
+            Action<Process> started = null)
         {
             return Task.Run(() =>
             {
                 using (var p = Process.Start(Start(server, remoteCmd)))
                 {
+                    if (started != null) started(p);
                     if (stdinLine != null) p.StandardInput.WriteLine(stdinLine);
                     p.StandardInput.Close();
                     var err = p.StandardError.ReadToEndAsync();

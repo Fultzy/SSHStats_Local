@@ -51,6 +51,12 @@ namespace ServerPerf
                 Environment.ExitCode = MainWindow.RenderSettingsPreview(args[1], args[2]);
                 return;
             }
+            // "--preview-move OUTDIR": draw the Files tab and its Move window from made-up folders (MoveFiles.cs).
+            if (args.Length >= 2 && args[0].Equals("--preview-move", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = MainWindow.RenderMovePreview(args[1]);
+                return;
+            }
             // "--render-history history.json sample.json out.png ...": a picture of History cards (Shots.cs).
             if (args.Length >= 4 && args[0].Equals("--render-history", StringComparison.OrdinalIgnoreCase))
             {
