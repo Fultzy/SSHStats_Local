@@ -188,6 +188,7 @@ class Live:
         self.instances = ss.InstanceWatcher(5.0)
         self.system = ss.SystemWatcher()
         self.backups = ss.BackupWatcher()
+        self.ai = ss.AiWatcher()
         self.started_bg = False
 
     def want(self):
@@ -204,6 +205,7 @@ class Live:
             self.instances.start()
             self.system.start()
             self.backups.start()
+            self.ai.start()
         sampler = ss.Sampler(self.instances, self.system, self.backups)
         engine = ss.AlertEngine(ss.DEFAULT_ALERTS_FILE)
         engine.seed(ss.DEFAULT_DB)
@@ -216,6 +218,7 @@ class Live:
             start = time.time()
             try:
                 r = sampler.sample()
+                self.ai.add_to(r)
                 r["alerts"], _ = engine.update(ss.summarize(r), time.time())
             except Exception as e:  # keep serving; show the problem instead
                 r = {"error": "reading failed: %s" % e, "time": int(time.time())}

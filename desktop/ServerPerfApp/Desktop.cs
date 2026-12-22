@@ -95,7 +95,7 @@ namespace ServerPerf
         }
 
         /// <summary>True when this PC can open a TCP connection straight to the VM's Remote Desktop port (a route to the VM network exists).</summary>
-        static Task<bool> CanReachDirect(string ip)
+        static Task<bool> CanReachDirect(string ip, int port = 3389)
         {
             return Task.Run(() =>
             {
@@ -103,7 +103,7 @@ namespace ServerPerf
                 {
                     using (var c = new TcpClient())
                     {
-                        var t = c.ConnectAsync(ip, 3389);
+                        var t = c.ConnectAsync(ip, port);
                         return t.Wait(800) && c.Connected;
                     }
                 }
@@ -111,9 +111,13 @@ namespace ServerPerf
             });
         }
 
-        async void OpenDesktop(string name, string ip, string user)
+        /// <param name="self">The server's own desktop instead of a VM's; ip is not used then.</param>
+        /// <param name="gnome">GNOME's Remote Login answers there: it hands the connection over, which mstsc must be told to accept.</param>
+        async void OpenDesktop(string name, string ip, string user, bool self = false, int rdpPort = 3389, bool gnome = false)
         {
             string srv = server;
+            if (self) ip = srv.Substring(srv.IndexOf('@') + 1);
+            else
             if (string.IsNullOrEmpty(ip) || !Ipv4Re.IsMatch(ip))
             {
                 Tell(name + " has no IP address yet. Wait for it to finish starting, then try again. (A VM without the incus agent gets its "
@@ -123,16 +127,16 @@ namespace ServerPerf
 
             // Direct: when this PC has a route to the VM network, Remote Desktop goes straight to the VM and can use UDP, which is
             // much smoother than RDP squeezed through an SSH tunnel (TCP only). Otherwise fall back to the tunnel.
-            bool direct = (settings == null || settings.RdpRoute != "tunnel") && await CanReachDirect(ip);
+            bool direct = (settings == null || settings.RdpRoute != "tunnel") && (!self || Ipv4Re.IsMatch(ip)) && await CanReachDirect(ip, rdpPort);
             Process tunnel = null;
-            string address = ip;
+            string address = rdpPort == 3389 ? ip : ip + ":" + rdpPort;
             if (!direct)
             {
                 int port = FreePort();
                 address = "127.0.0.1:" + port;
                 var psi = new ProcessStartInfo(Config.SshPath,
                     "-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ConnectTimeout=10 -o IPQoS=lowdelay -p " + Config.Port
-                    + " -L 127.0.0.1:" + port + ":" + ip + ":3389 \"" + srv.Replace("\"", "") + "\"")
+                    + " -L 127.0.0.1:" + port + ":" + (self ? "127.0.0.1" : ip) + ":" + rdpPort + " \"" + srv.Replace("\"", "") + "\"")
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, RedirectStandardInput = true,
                 };
@@ -166,6 +170,7 @@ namespace ServerPerf
             var sb = new StringBuilder();
             sb.AppendLine("full address:s:" + address);
             if (!string.IsNullOrEmpty(user)) sb.AppendLine("username:s:" + user);
+            if (gnome) sb.AppendLine("use redirection server name:i:1");
             foreach (var l in RdpSizeLines()) sb.AppendLine(l);
             foreach (var l in RdpSpeedLines(settings == null || settings.RdpFullLook)) sb.AppendLine(l);
             // xrdp's and Windows' certificates are self-signed. Through the tunnel SSH protects the link, so don't ask. Direct, warn about

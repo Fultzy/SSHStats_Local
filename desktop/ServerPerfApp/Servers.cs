@@ -68,6 +68,10 @@ namespace ServerPerf
                 menu.Items.Add(mi);
             };
             tool("Open a terminal on " + server, OpenServerTerminal);
+            tool("Open the desktop of " + server, OpenHostDesktop);
+            var rig = new MenuItem { Header = "AI rig: graphics cards and models first", IsChecked = ServerTypes.IsAi(server), Foreground = Theme.Text };
+            rig.Click += (s, e) => ToggleServerType();
+            menu.Items.Add(rig);
             if (ServerOs.IsWindows(server))
             {
                 // Services, updates, power and the rest drive systemd, apt and Incus: Linux only, for now.

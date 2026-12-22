@@ -136,10 +136,28 @@ namespace ServerPerf
             set(pi, null, "gpus", new object[0]);
             set(pi, null, "alerts", new object[0]);
 
+            var rig = copy();
+            var rigGpus = new object[]
+            {
+                new Dictionary<string, object> { { "index", 0 }, { "name", "NVIDIA GeForce RTX 4090" }, { "driver", "580.95" }, { "usage_percent", 91.0 }, { "mem_used_bytes", 22.1e9 }, { "mem_total_bytes", 25.76e9 }, { "celsius", 71.0 }, { "power_watts", 382.0 }, { "power_limit_watts", 450.0 }, { "fan_percent", 58.0 } },
+                new Dictionary<string, object> { { "index", 1 }, { "name", "NVIDIA GeForce RTX 4090" }, { "driver", "580.95" }, { "usage_percent", 64.0 }, { "mem_used_bytes", 18.4e9 }, { "mem_total_bytes", 25.76e9 }, { "celsius", 63.0 }, { "power_watts", 291.0 }, { "power_limit_watts", 450.0 }, { "fan_percent", 45.0 } },
+            };
+            set(rig, null, "host", "ai-rig");
+            set(rig, null, "gpus", rigGpus);
+            set(rig, null, "alerts", new object[0]);
+            foreach (var k in new[] { "instances", "storage_pools", "backup_sets", "ipmi", "disk_health" }) rig.Remove(k);
+            rig["remote_desktop"] = Json.Parse("{\"on\":true,\"server\":\"gnome\",\"port\":3389}");
+            rig["ai"] = Json.Parse("{\"servers\":[{\"name\":\"Ollama\",\"port\":11434,\"error\":null,\"models\":["
+                + "{\"name\":\"llama3.3:70b\",\"detail\":\"70.6B Q4_K_M\",\"size_bytes\":46000000000,\"vram_bytes\":36800000000,\"context\":8192},"
+                + "{\"name\":\"nomic-embed-text\",\"detail\":\"137M F16\",\"size_bytes\":600000000,\"vram_bytes\":600000000,\"context\":2048}]}],"
+                + "\"programs\":[{\"gpu\":0,\"pid\":4182,\"name\":\"ollama\",\"user\":\"ollama\",\"mem_bytes\":21400000000},{\"gpu\":1,\"pid\":4182,\"name\":\"ollama\",\"user\":\"ollama\",\"mem_bytes\":17900000000}]}");
+            ServerTypes.Preview("you@ai-rig");
+
             var w = new MainWindow("you@homelab");
             w.previewHome = new List<HomeEntry>
             {
                 new HomeEntry { Server = "you@homelab", Sample = homelab, State = Json.Arr(homelab, "alerts").Length > 0 ? "warn" : "ok" },
+                new HomeEntry { Server = "you@ai-rig", Sample = rig, State = "ok" },
                 new HomeEntry { Server = "you@nas.lan", Sample = nas, State = "crit" },
                 new HomeEntry { Server = "you@media-box", Sample = media, State = "warn" },
                 new HomeEntry { Server = "pi@backup-pi", Sample = pi, State = "lost", SeenAt = DateTime.Today.AddHours(21).AddMinutes(42) },
@@ -168,6 +186,26 @@ namespace ServerPerf
             w.UpdateAlertsPreview(homelab);
             Save(root, 1240, 420, Path.Combine(outDir, "server-path-1240.png"));
             Save(root, 760, 420, Path.Combine(outDir, "server-path-760.png"));
+
+            // An AI rig's Overview: two modern cards, then an old card on Ubuntu's open driver.
+            Action<string, int, int> drawRig = (file, width, height) =>
+            {
+                w.live.Clear();
+                for (int i = 0; i < 60; i++) w.PushGpus(Json.Arr(rig, "gpus"));
+                w.lastSample = rig;
+                w.ApplyServerType(rig);
+                w.RenderLive(rig);
+                w.UpdateAlertsPreview(rig);
+                Save(root, width, height, Path.Combine(outDir, file));
+            };
+            w.server = "you@ai-rig";
+            w.hostText.Text = "ai-rig";
+            w.titleHost.Text = "ai-rig  \u25BE";
+            drawRig("rig-1240.png", 1240, 1500);
+            drawRig("rig-560.png", 560, 1500);
+            rig["gpus"] = new object[] { new Dictionary<string, object> { { "index", 0 }, { "name", "Quadro K5200" }, { "driver", "nouveau" }, { "usage_percent", null }, { "celsius", 47.0 }, { "fan_percent", 30.0 }, { "fan_rpm", 1140.0 } } };
+            rig.Remove("ai");
+            drawRig("rig-open-driver-1240.png", 1240, 1000);
             return 0;
         }
 

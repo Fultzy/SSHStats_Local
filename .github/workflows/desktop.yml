@@ -74,7 +74,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: home-preview
-          path: preview/home-*.png
+          path: |
+            preview/home-*.png
+            preview/rig-*.png
       # The Security window drawn from a made-up answer (docs/demo/security.json).
       - name: Draw the Security preview
         shell: pwsh
