@@ -254,7 +254,7 @@ namespace ServerPerf
             nav.AddTab(navFiles);
             nav.AddTab(navSettings);
             MakeDraggable(header);
-            var remote = BuildRemoteButtons();
+            var remote = BuildDesktopButton();
             DockPanel.SetDock(remote, Dock.Right);
             header.Children.Add(remote);
             var who = new StackPanel();

@@ -135,7 +135,7 @@ It runs the same collector as any other server, with the same history and alerts
 - Overview and Home start with the graphics cards: usage, VRAM, temperature, power, fan, driver.
 - An **AI models** card lists the models loaded in Ollama, vLLM, llama.cpp, SGLang or LM Studio, warns
   when a model doesn't fit in VRAM and partly runs on the CPU, and shows which programs hold VRAM.
-- **Terminal** and **Remote desktop** buttons sit at the top right. Remote desktop shows the computer's
+- A **Remote desktop** button at the top right, next to the usual terminal button in the title bar. It shows the computer's
   own screen, through the SSH connection (or straight to it when its port 3389 can be reached).
 
 Setting up an Ubuntu desktop:

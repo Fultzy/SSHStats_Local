@@ -67,18 +67,14 @@ namespace ServerPerf
     {
         Button headerDesktop;
 
-        /// <summary>Terminal and Remote desktop, at the right of a server's header.</summary>
-        UIElement BuildRemoteButtons()
+        /// <summary>Remote desktop, at the right of a server's header (the terminal button is in the title bar).</summary>
+        UIElement BuildDesktopButton()
         {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var term = SmallButton("Terminal", "Open an SSH terminal on this computer");
-            term.Click += (s, e) => OpenServerTerminal();
-            sp.Children.Add(term);
             headerDesktop = SmallButton("Remote desktop", "See and use this computer's screen");
             headerDesktop.Visibility = Visibility.Collapsed;
             headerDesktop.Click += (s, e) => OpenHostDesktop();
-            sp.Children.Add(headerDesktop);
-            return sp;
+            headerDesktop.VerticalAlignment = VerticalAlignment.Center;
+            return headerDesktop;
         }
 
         /// <summary>Show what fits the current computer's type. Called when the server, its type or its abilities change.</summary>
@@ -205,7 +201,7 @@ namespace ServerPerf
             {
                 var open = TitledCard("GPU " + idx, Fmt.Temp(temp), Theme.TempColor(temp ?? 0), out body, note);
                 body.Children.Add(Live(90, 50, DegF, L("GPU", "gpu" + idx + "_temp", Theme.Orange)));
-                body.Children.Add(Caption("Ubuntu's open driver only reports temperature and fan. Usage, VRAM and power need NVIDIA's driver."));
+                body.Children.Add(Caption("This card runs on Ubuntu's open driver, which only reports temperature and fan."));
                 double? rpm = Json.Num(g, "fan_rpm");
                 body.Children.Add(Stats(tempStat, S("Fan", fan == null && rpm == null ? "?" : (fan != null ? Fmt.Num(fan, "0") + "%" : "")
                     + (rpm > 0 ? (fan != null ? "  " : "") + Fmt.Num(rpm, "0") + " rpm" : ""))));
