@@ -15,6 +15,7 @@ import argparse
 import fnmatch
 import calendar
 import csv
+import errno
 import io as _io
 import ipaddress
 import glob
@@ -26,6 +27,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -6223,19 +6225,19 @@ def _whoami():
 def _fs_path(p):
     if not isinstance(p, str) or not p.startswith("/") or "\0" in p:
         raise ValueError("bad path")
-    return os.path.normpath(p)
+    return "/" + os.path.normpath(p).lstrip("/")   # normpath keeps a leading "//", which would slip past _fs_guard
 
 
 def _fs_guard(p):
-    """Paths the app will never delete or rename, whatever the permissions say."""
+    """Paths the app will never delete, move or rename, whatever the permissions say."""
     home = os.path.expanduser("~")
     keep = {"/", home, "/home", "/root", "/etc", "/usr", "/var", "/boot", "/bin", "/sbin", "/lib", "/lib64",
             "/opt", "/srv", "/mnt", "/media", "/proc", "/sys", "/dev", "/run", "/tmp", "/snap"}
     if p in keep or p.count("/") < 2 and p not in ("/data", "/storage"):
-        raise ValueError("%s is protected: the app won't delete or rename it" % p)
+        raise ValueError("%s is protected: the app won't delete, move or rename it" % p)
     for k in (os.path.join(home, ".ssh"), os.path.join(home, "serverperf")):
         if p == k:
-            raise ValueError("%s is protected: the app won't delete or rename it" % p)
+            raise ValueError("%s is protected: the app won't delete, move or rename it" % p)
 
 
 def _disk(path):
@@ -6244,6 +6246,180 @@ def _disk(path):
         return {"total": v.f_blocks * v.f_frsize, "free": v.f_bavail * v.f_frsize}
     except OSError:
         return None
+
+
+class _Stopped(Exception):
+    """The app went away (cancelled or disconnected) in the middle of a move."""
+
+
+def _tell(done, total, text):
+    """One progress line for the app. False when nobody is listening any more."""
+    try:
+        sys.stdout.write(json.dumps({"line": text, "done": done, "total": total}, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _tree_check(src):
+    """(bytes of file data, bytes used on disk) under src; sparse files use less. Raises when src couldn't be removed again after copying it to
+    another disk, so a move never ends with half of it in both places."""
+    st = os.lstat(src)
+    if not os.path.isdir(src) or os.path.islink(src):
+        return st.st_size, min(st.st_size, st.st_blocks * 512)
+    total = used = 0
+
+    def fail(e):
+        raise ValueError("%s: %s" % (e.filename, e.strerror))
+    for root, dirs, files in os.walk(src, onerror=fail):
+        if os.lstat(root).st_dev != st.st_dev:
+            raise ValueError("%s is another disk mounted inside this folder" % root)
+        if (dirs or files) and not os.access(root, os.W_OK | os.X_OK):
+            raise ValueError("you can't remove things from %s" % root)
+        for f in files:
+            fs = os.lstat(os.path.join(root, f))
+            total += fs.st_size
+            used += min(fs.st_size, fs.st_blocks * 512)
+    return total, used
+
+
+def _tree_size(p):
+    """Bytes copied so far. Things may vanish or be unreadable: they just don't count."""
+    try:
+        total = os.lstat(p).st_size if not os.path.isdir(p) or os.path.islink(p) else 0
+    except OSError:
+        return 0
+    if os.path.isdir(p) and not os.path.islink(p):
+        for root, _, files in os.walk(p):
+            for f in files:
+                try:
+                    total += os.lstat(os.path.join(root, f)).st_size
+                except OSError:
+                    pass
+    return total
+
+
+def _remove_tree(p):
+    if os.path.isdir(p) and not os.path.islink(p):
+        shutil.rmtree(p)
+    else:
+        os.remove(p)
+
+
+def _move_across(src, dst, size, before, total):
+    """Move to another disk: copy under a temporary name, put it in place, then remove the original.
+    The original is only touched once the whole copy is safely on the other disk."""
+    tmp = os.path.join(os.path.dirname(dst), ".serverperf-move-%d-%d" % (os.getpid(), time.time()))
+    name = os.path.basename(src)
+    p = None
+    try:
+        with tempfile.TemporaryFile() as errf:
+            # cp -a keeps times, permissions, links and sparse files (VM disks).
+            p = subprocess.Popen(["cp", "-a", "-T", "--", src, tmp], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=errf, env=dict(os.environ, LC_ALL="C.UTF-8"))
+            wait = 0.5
+            while True:
+                try:
+                    p.wait(wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    t0 = time.time()
+                    done = min(size, _tree_size(tmp))
+                    wait = max(1.0, 10 * (time.time() - t0))   # counting a huge tree mustn't slow the copy
+                    if not _tell(before + done, total, name):
+                        raise _Stopped()
+            if p.returncode != 0:
+                errf.seek(0)
+                err = errf.read().decode("utf-8", "replace").replace(tmp, dst).strip().splitlines()
+                raise OSError("couldn't copy it: " + ("; ".join(err[:3]) or "cp exit code %d" % p.returncode))
+        subprocess.call(["sync", "-f", tmp], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not _tell(before + size, total, name):
+            raise _Stopped()
+        if os.path.lexists(dst):
+            raise OSError("%s already exists" % dst)
+        os.rename(tmp, dst)
+    except BaseException:
+        if p is not None and p.poll() is None:
+            p.kill()
+            p.wait()
+        if os.path.lexists(tmp):
+            try:
+                _remove_tree(tmp)
+            except OSError:
+                pass
+        raise
+    try:
+        _remove_tree(src)
+    except OSError as e:
+        raise OSError("it's now in %s, but the original couldn't be fully removed: %s" % (os.path.dirname(dst), e.strerror or e))
+
+
+def files_move(req):
+    """{"op": "move", "paths": [...], "to": DIR}. Never overwrites: if a name is taken in DIR nothing
+    moves and the answer lists them in "clash". On one disk it's a rename; to another disk it copies
+    first, with {"line", "done", "total"} progress lines."""
+    dest = _fs_path(req.get("to"))
+    paths = [_fs_path(p) for p in req.get("paths") or []]
+    if not paths:
+        return {"ok": False, "message": "nothing to move"}
+    if not os.path.isdir(dest):
+        return {"ok": False, "message": "%s isn't a folder (or doesn't exist)" % dest}
+    if not os.access(dest, os.W_OK | os.X_OK):
+        return {"ok": False, "message": "You can't write in %s." % dest}
+    real = os.path.realpath(dest)
+    clash = []
+    for p in paths:
+        _fs_guard(p)
+        os.lstat(p)
+        if os.path.realpath(os.path.dirname(p)) == real:
+            return {"ok": False, "message": "%s is already in %s" % (os.path.basename(p), dest)}
+        if os.path.isdir(p) and not os.path.islink(p) and (real + "/").startswith(os.path.realpath(p) + "/"):
+            return {"ok": False, "message": "%s can't be moved into itself" % os.path.basename(p)}
+        if os.path.lexists(os.path.join(dest, os.path.basename(p))):
+            clash.append(os.path.basename(p))
+    if clash:
+        return {"ok": False, "clash": clash, "message": "Already in %s:\n%s" % (dest, "\n".join(clash[:12]))}
+
+    moved, moved_bytes, errors, across = 0, 0, [], []
+    for p in paths:
+        dst = os.path.join(dest, os.path.basename(p))
+        try:
+            if os.path.lexists(dst):
+                raise OSError("%s already exists" % dst)
+            os.rename(p, dst)
+            moved += 1
+        except OSError as e:
+            if e.errno == errno.EXDEV:
+                across.append((p, dst))
+            else:
+                errors.append("%s: %s" % (os.path.basename(p), e.strerror or e))
+    todo = []
+    for p, dst in across:
+        try:
+            todo.append((p, dst) + _tree_check(p))
+        except (OSError, ValueError) as e:
+            errors.append("%s: %s" % (os.path.basename(p), getattr(e, "strerror", None) or e))
+    total = sum(t[2] for t in todo)
+    free = (_disk(dest) or {}).get("free")
+    need = sum(t[3] for t in todo)
+    if todo and free is not None and need > free:
+        errors.append("Not enough space in %s: %s needed, %s free" % (dest, human(need), human(free)))
+        todo = []
+    before = 0
+    for p, dst, size, _ in todo:
+        try:
+            _move_across(p, dst, size, before, total)
+            moved += 1
+            moved_bytes += size
+        except _Stopped:
+            return {"ok": False, "message": "Stopped", "moved": moved}
+        except OSError as e:
+            errors.append("%s: %s" % (os.path.basename(p), e.strerror or e))
+        before += size
+    return {"ok": not errors, "moved": moved, "bytes": moved_bytes,
+            "message": "Moved %d to %s" % (moved, dest) if not errors
+            else "Some items couldn't be moved:\n" + "\n".join(errors[:12])}
 
 
 def files_op(req):
@@ -6278,6 +6454,8 @@ def files_op(req):
                 return {"ok": False, "message": "%s already exists" % dst}
             os.rename(src, dst)
             return {"ok": True, "message": "Renamed to " + os.path.basename(dst)}
+        if op == "move":
+            return files_move(req)
         if op == "delete":
             done, errors = 0, []
             for p in req.get("paths") or []:

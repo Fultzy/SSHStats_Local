@@ -16,7 +16,7 @@ namespace ServerPerf
         Window toolsWindow;
         readonly HashSet<string> toolsOffered = new HashSet<string>();
 
-        const string ServerUpdateCmd = "ssh -t {0} \"curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash\"";
+        internal const string ServerUpdateCmd = "ssh -t {0} \"curl -fsSL https://raw.githubusercontent.com/Fultzy/SSHStats_Local/main/server/install.sh | bash\"";
 
         static async Task<Dictionary<string, object>> LoadTools(string srv)
         {

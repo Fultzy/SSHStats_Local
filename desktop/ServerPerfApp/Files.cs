@@ -12,7 +12,7 @@ using System.Windows.Threading;
 namespace ServerPerf
 {
     /// <summary>The Files tab: browse the server's folders, copy files and folders both ways
-    /// (buttons, or drag files in from Explorer), new folder / rename / delete, and what's using space.
+    /// (buttons, or drag files in from Explorer), new folder / move / rename / delete, and what's using space.
     /// Everything runs as your own login (serverstat.py --files), so folders only root may change stay
     /// read-only; folders only root may read can be listed read-only through the helper (ls PATH).</summary>
     partial class MainWindow
@@ -26,7 +26,7 @@ namespace ServerPerf
         StackPanel fTransfers, fSpaceBody;
         ColumnDefinition fSpaceCol;
         CheckBox fHidden;
-        Button fBackBtn, fNewBtn, fUpFiles, fUpFolder, fDownBtn, fRenBtn, fDelBtn, fSpaceBtn;
+        Button fBackBtn, fNewBtn, fUpFiles, fUpFolder, fDownBtn, fMoveBtn, fRenBtn, fDelBtn, fSpaceBtn;
         string fPath, fServer, fHome;
         bool fRootView, fWritable, fLoading;
         List<object> fEntries = new List<object>();
@@ -106,6 +106,8 @@ namespace ServerPerf
             fUpFolder.Click += (s, e) => PickUploadFolder();
             fDownBtn = SmallButton("Download...", "Copy the selected items to this PC");
             fDownBtn.Click += (s, e) => DownloadSelected();
+            fMoveBtn = SmallButton("Move...", MoveTip);
+            fMoveBtn.Click += (s, e) => MoveSelected();
             fRenBtn = SmallButton("Rename...", "Rename the selected item (F2)");
             fRenBtn.Click += (s, e) => RenameSelected();
             fDelBtn = SmallButton("Delete...", "Delete the selected items from the server (Del)");
@@ -117,7 +119,7 @@ namespace ServerPerf
                 Foreground = Theme.Title, FontSize = 12.5, ToolTip = "Show files and folders whose names start with a dot" };
             fHidden.Checked += (s, e) => FillList();
             fHidden.Unchecked += (s, e) => FillList();
-            foreach (var b in new UIElement[] { fUpFiles, fUpFolder, fDownBtn, fNewBtn, fRenBtn, fDelBtn, fSpaceBtn, fHidden }) acts.Children.Add(b);
+            foreach (var b in new UIElement[] { fUpFiles, fUpFolder, fDownBtn, fNewBtn, fMoveBtn, fRenBtn, fDelBtn, fSpaceBtn, fHidden }) acts.Children.Add(b);
             bar.Children.Add(acts);
             DockPanel.SetDock(bar, Dock.Top);
             dock.Children.Add(bar);
@@ -453,18 +455,20 @@ namespace ServerPerf
             fUpFiles.IsEnabled = canWrite;
             fUpFolder.IsEnabled = canWrite;
             fDownBtn.IsEnabled = !fRootView && sel.Count > 0;
+            fMoveBtn.IsEnabled = canWrite && sel.Count > 0;
             fRenBtn.IsEnabled = canWrite && sel.Count == 1;
             fDelBtn.IsEnabled = canWrite && sel.Count > 0;
             fBackBtn.IsEnabled = fBack.Count > 0;
             string why = fRootView ? "Read-only view: the app can't change root's files." : !fWritable ? "You can't write in this folder (it belongs to " + "someone else, usually root)." : null;
-            foreach (var b in new[] { fNewBtn, fUpFiles, fUpFolder, fRenBtn, fDelBtn })
+            foreach (var b in new[] { fNewBtn, fUpFiles, fUpFolder, fMoveBtn, fRenBtn, fDelBtn })
                 ToolTipService.SetShowOnDisabled(b, true);
-            if (why != null) { fNewBtn.ToolTip = why; fUpFiles.ToolTip = why; fUpFolder.ToolTip = why; fDelBtn.ToolTip = why; fRenBtn.ToolTip = why; }
+            if (why != null) { fNewBtn.ToolTip = why; fUpFiles.ToolTip = why; fUpFolder.ToolTip = why; fDelBtn.ToolTip = why; fRenBtn.ToolTip = why; fMoveBtn.ToolTip = why; }
             else
             {
                 fNewBtn.ToolTip = "Make a folder here";
                 fUpFiles.ToolTip = "Copy files from this PC into this folder (or drag them in from Explorer)";
                 fUpFolder.ToolTip = "Copy a whole folder from this PC into this folder";
+                fMoveBtn.ToolTip = MoveTip;
                 fRenBtn.ToolTip = "Rename the selected item (F2)";
                 fDelBtn.ToolTip = "Delete the selected items from the server (Del)";
             }
@@ -496,6 +500,7 @@ namespace ServerPerf
             else if (e.Key == Key.Back) GoUp();
             else if (e.Key == Key.Delete && fDelBtn.IsEnabled) DeleteSelected();
             else if (e.Key == Key.F2 && fRenBtn.IsEnabled) RenameSelected();
+            else if (e.Key == Key.F6 && fMoveBtn.IsEnabled) MoveSelected();
             else if (e.Key == Key.F5) Refresh();
             else return;
             e.Handled = true;
@@ -520,6 +525,7 @@ namespace ServerPerf
             };
             if (sel.Count == 1) add(Flag(sel[0], "dir") ? "Open" : "Open on this PC", !fRootView || Flag(sel[0], "dir"), () => OpenEntry(sel[0]));
             if (sel.Count > 0) add("Download...", fDownBtn.IsEnabled, DownloadSelected);
+            if (sel.Count > 0) add("Move...", fMoveBtn.IsEnabled, MoveSelected);
             if (sel.Count == 1) add("Rename...", fRenBtn.IsEnabled, RenameSelected);
             if (sel.Count > 0) add("Delete...", fDelBtn.IsEnabled, DeleteSelected);
             if (sel.Count > 0) menu.Items.Add(new Separator());
@@ -711,7 +717,7 @@ namespace ServerPerf
             var detail = Text("Measuring ...", 12.5, Theme.Title);
             var barEl = MakeBar(null, 8, p => Theme.Accent);
             barEl.Margin = new Thickness(0, 6, 0, 6);
-            var cancel = SmallButton("Cancel", "Stop this copy");
+            var cancel = SmallButton("Cancel", t.Moving ? "Stop this move" : "Stop this copy");
             cancel.Margin = new Thickness(12, 0, 0, 0);
             cancel.VerticalAlignment = VerticalAlignment.Center;
             var dp = new DockPanel();
@@ -748,11 +754,20 @@ namespace ServerPerf
                     string left = rate > 0 && d < t.Total ? "  ·  about " + Fmt.Span(Math.Max(1, (t.Total - d) / rate)) + " left" : "";
                     detail.Text = string.Format("{0:0}%  ·  {1} of {2}  ·  {3}{4}", pct, Fmt.Bytes(d), Fmt.Bytes(t.Total), Fmt.Rate(rate), left);
                 }
+                else if (t.Moving) detail.Text = "Moving ...";
                 else detail.Text = Fmt.Bytes(d) + " so far  ·  " + Fmt.Rate(rate) + "  ·  " + Fmt.Span(el);
             };
             var entry = Tuple.Create(t, row, update);
             cancel.Click += (s, e) =>
             {
+                if (finished) return;   // the button says Close by then
+                if (t.Moving)
+                {
+                    if (Confirm("Stop moving " + string.Join(", ", t.Names.Take(3)) + (t.Names.Count > 3 ? " ..." : "")
+                        + "?\n\nWhatever hasn't finished moving stays where it was.", "Cancel move", null, "Stop moving"))
+                        t.Cancel();
+                    return;
+                }
                 if (Confirm("Stop copying " + string.Join(", ", t.Names.Take(3)) + (t.Names.Count > 3 ? " ..." : "") + "?\n\nWhat was already copied stays"
                     + (t.Upload ? " on the server (the last file may be cut short)." : " on this PC (the last file may be cut short)."), "Cancel copy", null, "Stop copying"))
                     t.Cancel();
@@ -776,7 +791,8 @@ namespace ServerPerf
             {
                 barEl.Percent = 100;
                 barEl.ColorFor = p => Theme.Green;
-                detail.Text = "Done: " + Fmt.Bytes(t.Done) + " in " + Fmt.Span(took) + (took > 0 ? "  ·  " + Fmt.Rate(t.Done / took) : "")
+                if (t.Moving && t.Done == 0) detail.Text = "Moved";   // same disk: nothing had to be copied
+                else detail.Text = (t.Moving ? "Moved: " : "Done: ") + Fmt.Bytes(t.Done) + " in " + Fmt.Span(took) + (took > 0 ? "  ·  " + Fmt.Rate(t.Done / took) : "")
                     + (t.Warnings.Length > 0 ? "  ·  with warnings" : "");
                 detail.Foreground = Theme.B(t.Warnings.Length > 0 ? Theme.Yellow : Theme.Green);
                 if (t.Warnings.Length > 0) Tell(t.Title + "\n\n" + t.Warnings, "Copy finished with warnings");
@@ -791,9 +807,9 @@ namespace ServerPerf
                 detail.Text = t.Error == "Cancelled" ? "Cancelled after " + Fmt.Bytes(t.Done) : "Failed: " + t.Error.Split('\n')[0];
                 detail.Foreground = Theme.B(t.Error == "Cancelled" ? Theme.Yellow : Theme.Red);
                 detail.ToolTip = t.Error;
-                if (t.Error != "Cancelled") Tell(t.Title + "\n\n" + t.Error, "Copy failed");
+                if (t.Error != "Cancelled") Tell(t.Title + "\n\n" + t.Error, t.Moving ? "Move failed" : "Copy failed");
             }
-            if (t.Upload && t.Server == server && fPath == t.RemoteDir && !fRootView) Navigate(fPath, false);
+            if ((t.Upload || t.Moving) && t.Server == server && (fPath == t.RemoteDir || t.Moving && fPath == t.MoveTo) && !fRootView) Navigate(fPath, false);
             if (done != null) done(t);
         }
 
