@@ -170,6 +170,7 @@ namespace ServerPerf
             var vis = win ? Visibility.Collapsed : Visibility.Visible;
             foreach (var b in new[] { navInst, navNet, navBackups, navFiles })
                 if (b != null) b.Visibility = vis;
+            ApplyServerType(lastSample);
             // If one of those pages was open, go back to the overview.
             if (win && (instPage.Visibility == Visibility.Visible || netPage.Visibility == Visibility.Visible
                 || backupsPage.Visibility == Visibility.Visible || filesPage.Visibility == Visibility.Visible))

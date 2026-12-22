@@ -350,6 +350,7 @@ namespace ServerPerf
             head.Children.Add(name);
             string sub = host != e.Server ? e.Server : "";
             Action<string> addSub = t => sub += (sub.Length > 0 ? "  ·  " : "") + t;
+            if (ServerTypes.IsAi(srv)) addSub("AI rig");
             if (d != null && !lost) addSub("up " + UpText(Json.Num(d, "uptime_seconds") ?? 0));
             else if (d != null) addSub("last seen " + e.SeenAt.ToString(Fmt.Tf(e.SeenAt.Date == DateTime.Today ? "HH:mm" : "MMM d HH:mm")));
             else if (!e.Waiting) addSub("not reachable over SSH");
@@ -380,6 +381,8 @@ namespace ServerPerf
                 double? ct = Json.Num(Json.Obj(d, "temps"), "cpu_celsius");
                 var disks = RealDisks(d);
                 var row = CellRow();
+                bool aiRig = ServerTypes.IsAi(srv);
+                if (aiRig) AddGpuCells(row, Json.Arr(d, "gpus"), true);
                 row.Children.Add(Cell("CPU", Fmt.Num(cp, "0") + "%", Theme.B(Theme.PctColor(cp ?? 0)), cp, null,
                     "load " + Fmt.Num(Json.ToNum(Json.Arr(cpu, "load_avg").FirstOrDefault()), "0.00")));
                 row.Children.Add(Cell("Memory", Fmt.Num(mp, "0") + "%", Theme.B(Theme.PctColor(mp ?? 0)), mp, null,
@@ -393,14 +396,7 @@ namespace ServerPerf
                 }
                 if (ct != null)
                     row.Children.Add(Cell("CPU temp", Fmt.Num(ct, "0") + "°C", Theme.B(Theme.TempColor(ct.Value)), ct, Theme.TempColor, TempWord(ct.Value)));
-                var gpu = Json.Arr(d, "gpus").FirstOrDefault();
-                if (gpu != null)
-                {
-                    double? gp = Json.Num(gpu, "usage_percent");
-                    double? gt = Json.Num(gpu, "celsius");
-                    row.Children.Add(Cell("GPU", Fmt.Num(gp, "0") + "%", Theme.B(Theme.PctColor(gp ?? 0)), gp, null,
-                        gt != null ? Fmt.Num(gt, "0") + "°C" : Json.Str(gpu, "name")));
-                }
+                if (!aiRig) AddGpuCells(row, Json.Arr(d, "gpus"), false);
                 var inst = Json.Arr(d, "instances");
                 if (inst.Length > 0)
                 {

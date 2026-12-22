@@ -254,6 +254,9 @@ namespace ServerPerf
             nav.AddTab(navFiles);
             nav.AddTab(navSettings);
             MakeDraggable(header);
+            var remote = BuildDesktopButton();
+            DockPanel.SetDock(remote, Dock.Right);
+            header.Children.Add(remote);
             var who = new StackPanel();
             who.Children.Add(hostText);
             var status = new DockPanel { Margin = new Thickness(1, 2, 0, 0) };   // lets the status line trim in narrow windows
@@ -388,7 +391,8 @@ namespace ServerPerf
             Dictionary<string, object> h;
             try
             {
-                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write,inst_cpu,power",
+                string json = await Ssh.RunJson(srv, string.Format("{0} {1} --history 10m --points 40 --keys cpu,mem,swap,cpu_temp,net_rx,net_tx,io_read,io_write,inst_cpu,power,"
+                    + string.Join(",", Enumerable.Range(0, 8).Select(i => "gpu" + i + ",gpu" + i + "_temp,gpu" + i + "_vram")),
                     Config.Python, Config.RemoteScript));
                 h = Json.Parse(json);
             }
@@ -402,6 +406,7 @@ namespace ServerPerf
                 { "cpu", "cpu" }, { "mem", "mem" }, { "swap", "swap" }, { "cpu_temp", "cpu_temp" },
                 { "net_rx", "rx" }, { "net_tx", "tx" }, { "io_read", "rd" }, { "io_write", "wr" }, { "power", "power" },
             };
+            foreach (var k in series.Keys.Where(k => k.StartsWith("gpu"))) map[k] = k;
             foreach (var k in series.Keys.Where(k => k.StartsWith("inst_cpu:"))) map[k] = "i_cpu:" + k.Substring(9);
             foreach (var kv in map)
             {
@@ -470,11 +475,7 @@ namespace ServerPerf
             Push("wr", Json.Arr(d, "disk_io").Sum(x => Json.Num(x, "write_bps") ?? 0));
             var ipm = Json.Obj(d, "ipmi");
             if (ipm != null) Push("power", Json.Num(ipm, "power_watts"));
-            foreach (var g in Json.Arr(d, "gpus"))
-            {
-                Push("gpu" + Json.Str(g, "index"), Json.Num(g, "usage_percent"));
-                Push("gpu" + Json.Str(g, "index") + "_temp", Json.Num(g, "celsius"));
-            }
+            PushGpus(Json.Arr(d, "gpus"));
 
             string host = Json.Str(d, "host") ?? server;
             ServerSeen(server, host);
@@ -489,6 +490,7 @@ namespace ServerPerf
 
             UpdateAlerts(d, host);
             lastSample = d;
+            ApplyServerType(d);
             RememberSample(server, d);
             RefreshHome();
             PushInstances(d);
@@ -548,7 +550,9 @@ namespace ServerPerf
             double? ct = Json.Num(temps, "cpu_celsius");
 
             // ---- summary tiles
+            bool aiRig = ServerTypes.IsAi(server);
             tiles.Children.Clear();
+            if (aiRig) AddGpuTiles(gpus);
             tiles.Children.Add(Tile("CPU", cp, Fmt.Num(cp, "0") + "%", Theme.PctColor(cp ?? 0),
                 Fmt.Num(Json.Num(cpu, "freq_mhz") / 1000.0, "0.00") + " GHz", Json.Arr(cpu, "load_avg").Length == 0 ? Json.Num(cpu, "count") + " threads"
                     : "load " + Fmt.Num(Json.ToNum(Json.Arr(cpu, "load_avg").FirstOrDefault()), "0.00"),
@@ -571,6 +575,11 @@ namespace ServerPerf
             // ---- detail cards
             cards.Children.Clear();
             StackPanel body;
+            if (aiRig)
+            {
+                foreach (var g in gpus) cards.Children.Add(GpuCard(g));
+                cards.Children.Add(AiCard(Json.Obj(d, "ai")));
+            }
 
             // CPU
             var model = (Json.Str(cpu, "model") ?? "").Replace("(R)", "").Replace("(TM)", "").Replace(" CPU", "");
@@ -625,20 +634,9 @@ namespace ServerPerf
                 S("Cache", Fmt.Bytes(Json.Num(mem, "cached_bytes"))),
                 S("Swap", hasSwap ? Fmt.Bytes(Json.Num(mem, "swap_used_bytes")) + " (" + Fmt.Num(sp, "0") + "%)" : "none")));
 
-            // GPUs (only when there are any)
-            foreach (var g in gpus)
-            {
-                double? gp = Json.Num(g, "usage_percent");
-                string idx = Json.Str(g, "index");
-                cards.Children.Add(TitledCard("GPU " + idx, Fmt.Pct(gp), Theme.PctColor(gp ?? 0), out body, Json.Str(g, "name")));
-                body.Children.Add(Live(90, 20, PctF, L("GPU", "gpu" + idx, Theme.Green)));
-                double? vt = Json.Num(g, "mem_total_bytes"), vu = Json.Num(g, "mem_used_bytes");
-                double? gt = Json.Num(g, "celsius");
-                body.Children.Add(Stats(
-                    S("Temperature", Fmt.Temp(gt), gt == null ? null : Theme.B(Theme.TempColor(gt.Value))),
-                    S("Power", Fmt.Num(Json.Num(g, "power_watts"), "0") + " W"),
-                    S("VRAM", vt > 0 && vu != null ? Fmt.Bytes(vu) + " / " + Fmt.Bytes(vt) : "?")));
-            }
+            // GPUs (only when there are any; an AI rig has them at the top)
+            if (!aiRig) foreach (var g in gpus) cards.Children.Add(GpuCard(g));
+            if (!aiRig && Json.Obj(d, "ai") != null) cards.Children.Add(AiCard(Json.Obj(d, "ai")));
 
             // Network and disk activity
             var netLeft = Json.Arr(d, "network").Where(x => !Counted(x)).Select(x => Json.Str(x, "name")).ToList();
@@ -1375,13 +1373,21 @@ namespace ServerPerf
             p.Children.Add(Text(prompt, 12, Theme.Text));
             var box = new TextBox { Text = initial, Margin = new Thickness(0, 8, 0, 8), Padding = new Thickness(4) };
             p.Children.Add(box);
+            var type = new ComboBox { Margin = new Thickness(0, 6, 0, 12) };
+            type.Items.Add("Server (files, apps, VMs)");
+            type.Items.Add("AI rig (graphics cards and models first)");
+            type.SelectedIndex = ServerTypes.IsAi(initial) ? 1 : 0;
+            p.Children.Add(Text("What is it?", 12, Theme.Text));
+            p.Children.Add(type);
             var ok = new Button { Content = "OK", Width = 80, IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
             ok.Click += (s, e) => { dlg.DialogResult = true; };
             p.Children.Add(ok);
             dlg.Content = p;
             dlg.Loaded += (s, e) => { box.Focus(); box.SelectAll(); };
-            if (dlg.ShowDialog() == true && box.Text.Trim().Length > 0) return box.Text.Trim();
-            return null;
+            if (dlg.ShowDialog() != true || box.Text.Trim().Length == 0) return null;
+            string name = box.Text.Trim();
+            ServerTypes.Set(name, type.SelectedIndex == 1 ? ServerTypes.Ai : ServerTypes.Server);
+            return name;
         }
     }
 }

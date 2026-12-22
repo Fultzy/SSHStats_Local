@@ -496,6 +496,17 @@ function head(title, sub, value, cls) {
 }
 const DOTS = '<span class="sep">·</span>';
 
+// Loaded models and the programs using the graphics cards.
+function aiCard(ai) {
+  const servers = ai.servers || [], progs = ai.programs || [], n = servers.reduce((a, s) => a + s.models.length, 0);
+  const row = (a, b, c) => `<div style="display:flex;gap:10px;margin:5px 0"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(a)}<span class="faint"> ${esc(c)}</span></span><b>${b}</b></div>`;
+  return head("AI models", "Loaded models and programs on the graphics cards", n + " loaded", "good")
+    + servers.map(s => `<div class="lab" style="margin-top:8px">${esc(s.name)}</div>` + (s.error ? row(s.error, "", "")
+      : s.models.map(m => row(m.name, m.size_bytes ? bytes(m.size_bytes) : "", m.detail || "")).join("") || row("No model loaded", "", ""))).join("")
+    + (progs.length ? `<div class="lab" style="margin-top:10px">Using the graphics cards</div>` + progs.slice(0, 8).map(p => row(p.name, p.mem_bytes != null ? bytes(p.mem_bytes) : "–",
+      (p.gpu != null ? "GPU " + p.gpu : "") + (p.user ? " · " + p.user : ""))).join("") : "");
+}
+
 // A 270° gauge like the desktop app's, open at the bottom.
 function ring(v, color, size, text, label) {
   size = size || 64; const sw = size >= 80 ? 8 : 6, r = size / 2 - sw / 2 - 1, c = 2 * Math.PI * r, arc = c * .75, f = clamp(v) / 100, m = size / 2;
@@ -687,12 +698,15 @@ function renderOverview(r) {
   (r.gpus || []).forEach((g, gi) => {
     const gl = level(g.usage_percent, 95, 101), gt = tempLevel(g.celsius);
     cards.push({ k: "gpu" + gi, html: head("GPU " + g.index, esc(g.name || g.vendor), pct(g.usage_percent), tone(gl))
-      + liveChart([{ name: "GPU", values: recent.map(x => (x.gpus || [])[gi] || 0), color: COL.gpu }], { max: 100, floor: 10, h: 70, key: "gpu" + gi, times: recent.map(x => x.t) })
+      + (g.driver === "nouveau" ? `<div class="cs">On the open driver, which only reports temperature and fan</div>`
+        : liveChart([{ name: "GPU", values: recent.map(x => (x.gpus || [])[gi] || 0), color: COL.gpu }], { max: 100, floor: 10, h: 70, key: "gpu" + gi, times: recent.map(x => x.t) }))
       + `<div class="stats4">${stat(g.mem_total_bytes ? "VRAM of " + bytes(g.mem_total_bytes) : "VRAM", g.mem_total_bytes ? bytes(g.mem_used_bytes) : "–", "", "", true)}
         ${stat("Temperature", deg(g.celsius), gt ? tone(gt) : "")}
         ${stat("Power", g.power_watts != null ? Math.round(g.power_watts) + " W" + (g.power_limit_watts ? ` <span class="faint">/ ${Math.round(g.power_limit_watts)}</span>` : "") : "–")}
         ${stat("Fan", g.fan_percent != null ? pct(g.fan_percent) : "–")}</div>` });
   });
+
+  if (r.ai) cards.push({ k: "ai", html: aiCard(r.ai) });
 
   // Network and disk activity
   const peak = k => Math.max(0, ...recent.map(x => x[k] || 0));

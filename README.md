@@ -126,6 +126,33 @@ Files tabs, and the services, updates and power controls) are hidden for Windows
 Temperatures come from ACPI thermal zones, which many servers and all VMs don't have; NVIDIA GPUs
 show when `nvidia-smi` works. Windows has no load average, so the CPU card shows threads instead.
 
+## AI rig
+
+For a computer whose graphics cards matter most. Pick **AI rig** under *What is it?* when adding it in
+the desktop app (or tick *AI rig* in the server menu later; kept on this PC in `server-types.txt`).
+It runs the same collector as any other server, with the same history and alerts, but:
+
+- Overview and Home start with the graphics cards: usage, VRAM, temperature, power, fan, driver.
+- An **AI models** card lists the models loaded in Ollama, vLLM, llama.cpp, SGLang or LM Studio, warns
+  when a model doesn't fit in VRAM and partly runs on the CPU, and shows which programs hold VRAM.
+- A **Remote desktop** button at the top right, next to the usual terminal button in the title bar. It shows the computer's
+  own screen, through the SSH connection (or straight to it when its port 3389 can be reached).
+
+Setting up an Ubuntu desktop:
+
+1. On the rig: `sudo apt install -y openssh-server`
+2. On your PC, so SSH logs in without a password (use the rig's user and address):
+   ```
+   type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh you@rig "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+   ```
+3. In the app, *Add a server*, `you@rig`, type AI rig. It offers to install ServerPerf there.
+4. For Remote desktop, on the rig (Ubuntu 24.04 or newer): Settings > System > Remote Desktop >
+   Remote Login, unlock, turn it on, and choose a user name and password. xrdp works too.
+
+NVIDIA cards need NVIDIA's driver for usage, VRAM and power. On Ubuntu's open driver (nouveau) only
+temperature and fan show. Kepler cards (2012-2014, like the Quadro K5200) and older should stay on it:
+current NVIDIA drivers no longer support them, so Server tools doesn't offer the driver for those.
+
 ## Windows setup
 
 1. Windows 10 and 11 include the OpenSSH client. Check with `ssh -V` in a terminal.

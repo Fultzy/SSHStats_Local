@@ -19,6 +19,7 @@ import errno
 import io as _io
 import ipaddress
 import glob
+import http.client
 import json
 import os
 import re
@@ -218,7 +219,7 @@ def nvidia_gpus():
         return []
     fields = ["index", "name", "utilization.gpu", "utilization.memory",
               "memory.used", "memory.total", "temperature.gpu", "power.draw",
-              "power.limit", "fan.speed", "clocks.sm"]
+              "power.limit", "fan.speed", "clocks.sm", "uuid", "driver_version"]
     try:
         out = subprocess.run(
             [exe, "--query-gpu=" + ",".join(fields), "--format=csv,noheader,nounits"],
@@ -246,7 +247,7 @@ def nvidia_gpus():
             "mem_total_bytes": int(mt * 1048576) if mt is not None else None,
             "celsius": num(p[6]), "power_watts": num(p[7]),
             "power_limit_watts": num(p[8]), "fan_percent": num(p[9]),
-            "clock_mhz": num(p[10]),
+            "clock_mhz": num(p[10]), "uuid": p[11], "driver": p[12],
         })
     return gpus
 
@@ -290,8 +291,277 @@ def amd_gpus():
     return gpus
 
 
+_pci_names = {}
+
+
+def pci_name(addr):
+    """What lspci calls a PCI device: "NVIDIA GK110GL [Quadro K5200]" gives "Quadro K5200"."""
+    if addr not in _pci_names:
+        exe, name = shutil.which("lspci"), None
+        if exe:
+            try:
+                out = subprocess.run([exe, "-s", addr], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     universal_newlines=True, timeout=5).stdout.strip()
+                m = re.search(r"\[([^\]]+)\](?: \(rev \w+\))?$", out)
+                name = m.group(1) if m else (out.split(": ", 1)[1] if ": " in out else None)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        _pci_names[addr] = name
+    return _pci_names[addr]
+
+
+def nouveau_gpus(first_index=0):
+    """NVIDIA cards on nouveau, the open driver Ubuntu starts with: name, temperature and fan
+    from sysfs. It has no usage, VRAM or power numbers; those need NVIDIA's own driver."""
+    gpus = []
+    base = "/sys/class/drm"
+    try:
+        cards = sorted((c for c in os.listdir(base) if re.match(r"card\d+$", c)), key=lambda c: int(c[4:]))
+    except OSError:
+        return gpus
+    for c in cards:
+        dev = os.path.realpath(os.path.join(base, c, "device"))
+        if os.path.basename(os.path.realpath(os.path.join(dev, "driver"))) != "nouveau":
+            continue
+        temp = fan = rpm = None
+        for h in glob.glob(os.path.join(dev, "hwmon", "hwmon*")):
+            t, pwm = read_int(os.path.join(h, "temp1_input")), read_int(os.path.join(h, "pwm1"))
+            temp = round(t / 1000.0, 1) if t is not None else temp
+            fan = min(100, pwm) if pwm is not None else fan   # nouveau's pwm1 is already a percentage
+            rpm = read_int(os.path.join(h, "fan1_input"), rpm)
+        gpus.append({
+            "vendor": "nvidia", "index": first_index + len(gpus),
+            "name": pci_name(os.path.basename(dev)) or "NVIDIA GPU", "driver": "nouveau",
+            "usage_percent": None, "mem_busy_percent": None, "mem_used_bytes": None, "mem_total_bytes": None,
+            "celsius": temp, "power_watts": None, "power_limit_watts": None,
+            "fan_percent": fan, "fan_rpm": rpm, "clock_mhz": None,
+        })
+    return gpus
+
+
 def gpu_section():
-    return nvidia_gpus() + amd_gpus()
+    nv = nvidia_gpus()
+    return nv + nouveau_gpus(len(nv)) + amd_gpus()
+
+
+# ---------------------------------------------------------------- AI: loaded models, programs on the GPUs
+# (name, words in the command line, usual port, path that lists the models)
+AI_SERVERS = (
+    ("Ollama", ("ollama",), 11434, "/api/ps"),
+    ("vLLM", ("vllm",), 8000, "/v1/models"),
+    ("llama.cpp", ("llama-server",), 8080, "/v1/models"),
+    ("SGLang", ("sglang",), 30000, "/v1/models"),
+    ("LM Studio", ("lm-studio", "lmstudio", "llmster"), 1234, "/api/v0/models"),
+)
+
+
+def local_json(port, path, timeout=3):
+    """GET a JSON answer from a program on this computer. Returns (data, error)."""
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        c.request("GET", path)
+        r = c.getresponse()
+        if r.status in (401, 403):
+            return None, "needs an API key to list its models"
+        if r.status != 200:
+            return None, "answered with HTTP %d" % r.status
+        return json.loads(r.read(2000000).decode("utf-8", "replace")), None
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, "not answering on port %d" % port
+    finally:
+        c.close()
+
+
+def ai_models(data):
+    """The models in memory, from Ollama's /api/ps, LM Studio's /api/v0/models or an OpenAI-style /v1/models."""
+    out = []
+    if not isinstance(data, dict):
+        return out
+    if isinstance(data.get("models"), list) and not isinstance(data.get("data"), list):   # Ollama
+        for m in data["models"]:
+            if not isinstance(m, dict):
+                continue
+            det = m.get("details") or {}
+            out.append({"name": str(m.get("name") or m.get("model") or "?"),
+                        "detail": " ".join(x for x in (det.get("parameter_size"), det.get("quantization_level")) if x),
+                        "size_bytes": m.get("size"), "vram_bytes": m.get("size_vram"),
+                        "context": m.get("context_length")})
+        return out
+    for m in data.get("data") or []:
+        if not isinstance(m, dict):
+            continue
+        # LM Studio and llama.cpp's router also list models that are only on disk.
+        state = m.get("state")
+        if state is None and isinstance(m.get("status"), dict):
+            state = m["status"].get("value")
+        if state is not None and state != "loaded":
+            continue
+        meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+        out.append({"name": str(m.get("id") or "?").rsplit("/", 1)[-1], "detail": str(m.get("quantization") or ""),
+                    "size_bytes": meta.get("size"), "vram_bytes": None,
+                    "context": m.get("max_model_len") or m.get("loaded_context_length") or meta.get("n_ctx")})
+    return out
+
+
+def command_lines():
+    """{pid: [program, argument, ...]} for every process (Linux)."""
+    out = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open("/proc/%s/cmdline" % d, "rb") as f:
+                    a = [x.decode("utf-8", "replace") for x in f.read().split(b"\0")]
+            except OSError:
+                continue
+            if a[0]:
+                out[int(d)] = [x for x in a if x]
+    return out
+
+
+def program_words(args):
+    """The parts of a command line that say which program it is: the program itself and, for an
+    interpreter, its script or module. Never other arguments, which can hold passwords."""
+    words = [args[0]]
+    if re.match(r"(python|node|uv|bash|sh)", os.path.basename(args[0])):
+        rest = args[1:]
+        for i, a in enumerate(rest):
+            if a == "-m" and i + 1 < len(rest):
+                words.append(rest[i + 1])
+                break
+            if a == "-c":
+                break
+            if not a.startswith("-"):
+                words.append(a)
+                break
+    return words
+
+
+def program_name(args):
+    words = program_words(args)
+    return os.path.basename(words[-1].rstrip("/")) or words[-1]
+
+
+def find_ai_servers(cmds):
+    """[(name, port, path)] of the model servers that are running."""
+    ports = {}   # name -> ports given on a command line
+    for args in cmds.values():
+        words = program_words(args)
+        words = " ".join([os.path.basename(words[0])] + words[1:]).lower()
+        name = next((n for n, keys, _, _ in AI_SERVERS if any(k in words for k in keys)), None)
+        if name is None:
+            continue
+        ports.setdefault(name, set())
+        if name == "Ollama":
+            continue   # the --port of its worker processes is internal
+        for i, a in enumerate(args):
+            v = a[7:] if a.startswith("--port=") else args[i + 1] if a == "--port" and i + 1 < len(args) else ""
+            if v.isdigit() and 0 < int(v) < 65536:
+                ports[name].add(int(v))
+    return [(n, p, path) for n, _, usual, path in AI_SERVERS if n in ports for p in sorted(ports[n]) or [usual]]
+
+
+def gpu_programs(cmds):
+    """Programs computing on NVIDIA cards, with the VRAM each one holds (biggest first)."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return []
+
+    def query(what):
+        try:
+            out = subprocess.run([exe, what, "--format=csv,noheader,nounits"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, universal_newlines=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return [[x.strip() for x in ln.split(",")] for ln in out.strip().splitlines()]
+
+    index = {r[1]: int(r[0]) for r in query("--query-gpu=index,uuid") if len(r) == 2 and r[0].isdigit()}
+    procs = []
+    for r in query("--query-compute-apps=gpu_uuid,pid,used_memory,process_name"):
+        if len(r) < 4 or not r[1].isdigit():
+            continue
+        pid, user = int(r[1]), None
+        if not IS_WINDOWS:
+            try:
+                import pwd
+                user = pwd.getpwuid(os.stat("/proc/%d" % pid).st_uid).pw_name
+            except (OSError, KeyError):
+                pass
+        name = program_name(cmds[pid]) if pid in cmds else re.split(r"[\\/]", ",".join(r[3:]))[-1]
+        procs.append({"gpu": index.get(r[0]), "pid": pid, "name": name, "user": user,
+                      "mem_bytes": int(r[2]) * 1048576 if r[2].isdigit() else None})
+    return sorted(procs, key=lambda p: -(p["mem_bytes"] or 0))
+
+
+def listening_ports():
+    """TCP ports something listens on (Linux)."""
+    ports = set()
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for ln in (read(f) or "").splitlines()[1:]:
+            p = ln.split()
+            if len(p) > 3 and p[3] == "0A":
+                ports.add(int(p[1].rsplit(":", 1)[1], 16))
+    return ports
+
+
+def remote_desktop(cmds):
+    """Can Remote Desktop (RDP) reach this computer's own screen, and through which program?"""
+    if IS_WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Terminal Server") as k:
+                on = winreg.QueryValueEx(k, "fDenyTSConnections")[0] == 0
+        except OSError:
+            on = False
+        return {"on": on, "server": "windows", "port": 3389}
+    names = {os.path.basename(a[0]) for a in cmds.values()}
+    kind = "xrdp" if "xrdp" in names else "gnome" if "gnome-remote-desktop-daemon" in names else None
+    ports = listening_ports()
+    # GNOME uses the next port when 3389 is taken (Desktop Sharing beside Remote Login).
+    port = next((p for p in (3389, 3390) if p in ports), None) if kind else None
+    return {"on": port is not None, "server": kind, "port": port or 3389}
+
+
+class AiWatcher:
+    """Loaded models, programs on the GPUs and whether remote desktop is on, read in the
+    background every 10 seconds so a slow model server never holds up a reading."""
+
+    def __init__(self):
+        self.data = {}
+        self.lock = threading.Lock()
+
+    def start(self):
+        t = threading.Thread(target=self.loop, name="ai")
+        t.daemon = True
+        t.start()
+        return self
+
+    def loop(self):
+        while True:
+            try:
+                self.poll()
+            except Exception as e:  # never stop the readings
+                with self.lock:
+                    self.data = {"ai": {"servers": [], "programs": [], "error": str(e)}}
+            time.sleep(10)
+
+    def poll(self):
+        cmds = {} if IS_WINDOWS else command_lines()
+        servers = []
+        for name, port, path in (find_ai_servers(cmds) if not IS_WINDOWS else [(n, p, u) for n, _, p, u in AI_SERVERS[:1]]):
+            data, err = local_json(port, path)
+            if err and IS_WINDOWS:
+                continue   # there we only try Ollama's port, so no answer means not running
+            servers.append({"name": name, "port": port, "models": ai_models(data), "error": err})
+        programs = gpu_programs(cmds)
+        out = {"remote_desktop": remote_desktop(cmds)}
+        if servers or programs:
+            out["ai"] = {"servers": servers, "programs": programs}
+        with self.lock:
+            self.data = out
+
+    def add_to(self, report):
+        with self.lock:
+            report.update(self.data)
 
 
 # ---------------------------------------------------------------- disks
@@ -2266,11 +2536,32 @@ def _is_dell():
     return "dell" in read("/sys/class/dmi/id/sys_vendor", "").lower()
 
 
+def old_nvidia_only():
+    """True when every NVIDIA card is Kepler (2012-2014, like the Quadro K5200) or older. Current
+    drivers don't support those, and Ubuntu's package for them now installs one that doesn't
+    either, which can leave a desktop without a picture. Maxwell starts at device id 0x1340."""
+    ids = []
+    base = "/sys/bus/pci/devices"
+    try:
+        devs = os.listdir(base)
+    except OSError:
+        return False
+    for d in devs:
+        if read(os.path.join(base, d, "vendor"), "").lower() == "0x10de" and \
+                read(os.path.join(base, d, "class"), "").startswith("0x03"):
+            try:
+                ids.append(int(read(os.path.join(base, d, "device"), ""), 16))
+            except ValueError:
+                pass
+    return bool(ids) and max(ids) < 0x1340
+
+
 def tools_report():
     pci = _pci_vendors()
     megaraid = os.path.isdir("/sys/bus/pci/drivers/megaraid_sas") and bool(
         [x for x in os.listdir("/sys/bus/pci/drivers/megaraid_sas") if x.startswith("0000:")])
     nvidia_gpu = any(c.startswith("0x03") for c in pci.get("0x10de", []))
+    nvidia_old = nvidia_gpu and old_nvidia_only()
     bmc = any(os.path.exists(x) for x in ("/dev/ipmi0", "/dev/ipmi/0", "/dev/ipmidev/0")) or \
         os.path.isdir("/sys/module/ipmi_si") or _is_dell()
     raid_tool = next((t for t in RAID_TOOLS if (os.path.isabs(t) and os.access(t, os.X_OK)) or (not os.path.isabs(t) and find_exe(t))), None)
@@ -2309,7 +2600,9 @@ def tools_report():
          "desc": "NVIDIA cards need the driver's nvidia-smi. AMD and Intel GPUs work without anything extra.",
          "options": [
              opt("nvidia", "NVIDIA driver (recommended version)", "Installs the driver Ubuntu recommends for the card, which includes nvidia-smi. Needs a restart.",
-                 find_exe("nvidia-smi"), fits=nvidia_gpu, why="" if nvidia_gpu else "No NVIDIA GPU found",
+                 find_exe("nvidia-smi"), fits=nvidia_gpu and not nvidia_old,
+                 why="This card is too old for NVIDIA's current drivers; stay on the open driver (temperature and fan only)" if nvidia_old
+                 else "" if nvidia_gpu else "No NVIDIA GPU found",
                  how="apt" if find_exe("ubuntu-drivers") or apt else "manual"),
          ]},
         {"id": "bmc", "title": "Fans and power (IPMI)", "pick": "one",
@@ -6123,6 +6416,8 @@ def as_text(r):
         lines.append("GPU%d %s  %s%%  %s C  vram %s / %s" % (
             g["index"], g["name"], g["usage_percent"], g["celsius"],
             human(g["mem_used_bytes"]), human(g["mem_total_bytes"])))
+    for a in (r.get("ai") or {}).get("servers", []):
+        lines.append("AI   %s: %s" % (a["name"], a["error"] or ", ".join(m["name"] for m in a["models"]) or "no model loaded"))
     for d in r["disks"]:
         lines.append("DISK %-20s %5.1f%%  %s / %s  (%s free)" % (
             d["mount"], d["used_percent"], human(d["used_bytes"]),
@@ -6788,11 +7083,17 @@ def main():
         elif system.enabled:
             system.poll()
         s = Sampler(watcher, system, BackupWatcher().start() if args.stream else None)
+    ai = AiWatcher()
+    if args.stream:
+        ai.start()
+    else:
+        ai.poll()
     engine = AlertEngine(args.alerts_file)
     engine.seed(args.db)
 
     def sample():
         r = s.sample()
+        ai.add_to(r)
         r["alerts"], _ = engine.update(summarize(r), time.time())
         if engine.muted:
             r["muted_alerts"] = engine.muted
