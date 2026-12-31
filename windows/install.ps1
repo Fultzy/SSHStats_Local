@@ -20,6 +20,8 @@ param(
     [switch]$NoApp,
     # Don't start the desktop app at Windows login (it does by default, quietly in the tray).
     [switch]$NoStartup,
+    # Don't put a ServerPerf icon on the Desktop.
+    [switch]$NoDesktopIcon,
     # Used by the desktop app's Update button: the exact commit to install, the app's
     # process to wait for, start it again in the tray, and keep this window open on errors.
     [string]$Commit,
@@ -104,8 +106,22 @@ if (-not $NoApp) {
         $sh.TargetPath = $exe
         $sh.WorkingDirectory = $Dir
         $sh.Description = 'ServerPerf desktop app'
+        $sh.IconLocation = "$exe,0"
         $sh.Save()
         Write-Host 'Desktop app installed: search "ServerPerf" in the Start menu.'
+        # Desktop icon. The app's Update button leaves it alone if you deleted it.
+        $desk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ServerPerf.lnk'
+        if ($NoDesktopIcon) {
+            Remove-Item -Force $desk -ErrorAction SilentlyContinue
+        } elseif (-not $FromApp -or (Test-Path $desk)) {
+            $d = (New-Object -ComObject WScript.Shell).CreateShortcut($desk)
+            $d.TargetPath = $exe
+            $d.WorkingDirectory = $Dir
+            $d.IconLocation = "$exe,0"
+            $d.Description = 'ServerPerf desktop app'
+            $d.Save()
+            Write-Host 'Added a ServerPerf icon to your Desktop.'
+        }
         $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
         if ($NoStartup) {
             Remove-ItemProperty -Path $run -Name 'ServerPerf' -ErrorAction SilentlyContinue
